@@ -1751,69 +1751,11 @@ as $$
 $$;
 
 -- The same question for the backend, which holds an id rather than a row.
-create or replace function public.org_item_is_ownerless(
-  p_kind text,
-  p_item_id uuid
-)
-returns boolean
-language sql
-stable
-set search_path = public
-as $$
-  select case p_kind
-    when 'project' then coalesce((
-      select public.project_is_ownerless(p.id, p.user_id, p.org_id)
-      from public.projects p where p.id = p_item_id
-    ), false)
-    when 'skill' then coalesce((
-      select public.skill_is_ownerless(w.id, w.user_id, w.org_id)
-      from public.skills w where w.id = p_item_id
-    ), false)
-    else false
-  end;
-$$;
+-- (public.org_item_is_ownerless is defined with the user-mode functions below.)
 
 -- Every private item without an Owner in the given organizations, for the
 -- backend's list filters. Normally empty or close to it.
-create or replace function public.ownerless_org_item_ids(p_org_ids uuid[])
-returns table (kind text, item_id uuid)
-language sql
-stable
-set search_path = public
-as $$
-  -- project_is_ownerless / skill_is_ownerless, written as anti-joins so
-  -- the planner evaluates them for the whole set at once instead of calling
-  -- a function (three subqueries) per private item. Keep the conditions in
-  -- step with those functions: not archived, creator no longer a member of
-  -- the item's organization, and no 'owner' override.
-  select 'project'::text, p.id
-  from public.projects p
-  where p.org_id = any(p_org_ids)
-    and p.visibility <> 'organization'
-    and p.archived_at is null
-    and not exists (
-      select 1 from public.org_members creator
-      where creator.org_id = p.org_id and creator.user_id = p.user_id
-    )
-    and not exists (
-      select 1 from public.project_org_access_overrides o
-      where o.project_id = p.id and o.role = 'owner'
-    )
-  union all
-  select 'skill'::text, w.id
-  from public.skills w
-  where w.org_id = any(p_org_ids)
-    and w.visibility <> 'organization'
-    and w.archived_at is null
-    and not exists (
-      select 1 from public.org_members creator
-      where creator.org_id = w.org_id and creator.user_id = w.user_id
-    )
-    and not exists (
-      select 1 from public.skill_org_access_overrides o
-      where o.skill_id = w.id and o.role = 'owner'
-    );
-$$;
+-- (public.ownerless_org_item_ids is defined with the user-mode functions below.)
 
 create or replace function public.skill_access_role(
   p_skill_id uuid,
@@ -2444,7 +2386,6 @@ create index if not exists idx_skill_open_source_submissions_submitter
   on public.skill_open_source_submissions(submitted_by_user_id, submitted_at desc);
 
 alter table public.skill_open_source_submissions enable row level security;
-
 
 
 -- ---------------------------------------------------------------------------
@@ -3129,19 +3070,10 @@ revoke all on function public.project_is_ownerless(uuid, uuid, uuid)
   from public, anon, authenticated;
 revoke all on function public.skill_is_ownerless(uuid, uuid, uuid)
   from public, anon, authenticated;
-revoke all on function public.org_item_is_ownerless(text, uuid)
-  from public, anon, authenticated;
-revoke all on function public.ownerless_org_item_ids(uuid[])
-  from public, anon, authenticated;
 grant execute on function public.project_is_ownerless(uuid, uuid, uuid)
   to service_role;
 grant execute on function public.skill_is_ownerless(uuid, uuid, uuid)
   to service_role;
-grant execute on function public.org_item_is_ownerless(text, uuid)
-  to service_role;
-grant execute on function public.ownerless_org_item_ids(uuid[])
-  to service_role;
-
 
 
 create table if not exists public.tabular_review_rows (
@@ -3256,42 +3188,8 @@ begin
   return 'started';
 end;
 $$;
-
-create or replace function public.renew_tabular_review_generation(
-  target_review_id uuid,
-  target_generation_id uuid,
-  lease_seconds integer default 300
-)
-returns boolean
-language sql
-security definer
-set search_path = public, pg_temp
-as $$
-  update public.tabular_reviews
-     set generation_lease_expires_at = now()
-       + make_interval(secs => greatest(60, least(lease_seconds, 3600)))
-   where id = target_review_id
-     and active_generation_id = target_generation_id
-  returning true;
-$$;
-
-create or replace function public.finish_tabular_review_generation(
-  target_review_id uuid,
-  target_generation_id uuid
-)
-returns boolean
-language sql
-security definer
-set search_path = public, pg_temp
-as $$
-  update public.tabular_reviews
-     set updated_at = now(),
-         active_generation_id = null,
-         generation_lease_expires_at = null
-   where id = target_review_id
-     and active_generation_id = target_generation_id
-  returning true;
-$$;
+-- (public.renew_tabular_review_generation is defined with the user-mode functions below.)
+-- (public.finish_tabular_review_generation is defined with the user-mode functions below.)
 
 create index if not exists idx_tabular_cells_review
   on public.tabular_cells(review_id, document_id, column_index);
@@ -3350,8 +3248,6 @@ grant execute on function public.get_tabular_review_history_status(text, text, u
   to service_role;
 
 drop function if exists public.get_tabular_reviews_overview(text, text, text, text, integer, integer, text, text, text, text);
-
-
 
 
 drop function if exists public.get_tabular_review_ids_overview(text, text, text, text, text, integer, integer);
@@ -4292,7 +4188,7 @@ begin
   end if;
 
   -- cleaned_at means "this session's storage objects have been deleted"; see
-  -- 20261216_13's predecessor for why only a completed session stamps it, and
+  -- 20260828_02_upload_sessions.sql for why only a completed session stamps it, and
   -- why an already-terminal session's timestamps do not move.
   update public.upload_sessions
   set status = next_status,
@@ -6996,13 +6892,6 @@ begin
 end;
 $$;
 
-create trigger chats_sync_project_org before insert or update of project_id, org_id
-  on public.chats for each row execute procedure public.sync_project_child_org_id();
-create trigger tabular_reviews_sync_project_org before insert or update of project_id, org_id
-  on public.tabular_reviews for each row execute procedure public.sync_project_child_org_id();
-create trigger documents_sync_project_org before insert or update of project_id, org_id
-  on public.documents for each row execute procedure public.sync_project_child_org_id();
-
 create or replace function public.cleanup_inherited_direct_grants()
 returns trigger
 language plpgsql
@@ -7037,12 +6926,6 @@ $$;
 
 create trigger projects_cleanup_direct_grants after insert or update of org_id
   on public.projects for each row execute procedure public.cleanup_inherited_direct_grants();
-create trigger chats_cleanup_direct_grants after insert or update of project_id, org_id
-  on public.chats for each row execute procedure public.cleanup_inherited_direct_grants();
-create trigger tabular_reviews_cleanup_direct_grants after insert or update of project_id, org_id
-  on public.tabular_reviews for each row execute procedure public.cleanup_inherited_direct_grants();
-create trigger skills_cleanup_direct_grants after insert or update of org_id
-  on public.skills for each row execute procedure public.cleanup_inherited_direct_grants();
 
 -- Backend-only tables without an `enable row level security` beside their
 -- definition get it here. No policies exist, so anon and authenticated stay
@@ -7197,10 +7080,6 @@ revoke all on function public.sync_org_logo_updated_at()
   from public, anon, authenticated;
 revoke all on function public.begin_tabular_review_generation(uuid, timestamptz, uuid, integer)
   from public, anon, authenticated;
-revoke all on function public.renew_tabular_review_generation(uuid, uuid, integer)
-  from public, anon, authenticated;
-revoke all on function public.finish_tabular_review_generation(uuid, uuid)
-  from public, anon, authenticated;
 revoke all on function public.create_upload_session(uuid, uuid, text, jsonb, timestamptz, jsonb, integer)
   from public, anon, authenticated;
 revoke all on function public.extend_upload_session_expiry(uuid, integer, integer)
@@ -7242,12 +7121,6 @@ grant execute
   to service_role;
 grant execute
   on function public.begin_tabular_review_generation(uuid, timestamptz, uuid, integer)
-  to service_role;
-grant execute
-  on function public.renew_tabular_review_generation(uuid, uuid, integer)
-  to service_role;
-grant execute
-  on function public.finish_tabular_review_generation(uuid, uuid)
   to service_role;
 grant execute
   on function public.claim_db_jobs(integer, integer)
@@ -8171,9 +8044,6 @@ grant select, insert, update, delete
 -- Organization departure recovery and expiry.
 
 
-
-
-
 create or replace function public.assign_org_departure_item(p_org_id uuid,p_kind text,p_item_id uuid,p_to_user_id uuid,p_actor_id uuid)
 returns void language plpgsql set search_path = public as $$
 declare target_email text; target_role text; visibility text;
@@ -8206,9 +8076,6 @@ begin
   else raise exception 'Unknown item kind' using errcode='23514'; end if;
 end;
 $$;
-
-
-
 
 
 -- Both API removal and account erasure call this. Recheck roles while holding
@@ -8281,18 +8148,6 @@ end;
 $$;
 
 
-
-
-
-
-
-
-
-
-
-
-
-
 create or replace function public.org_archive_deleted_item()
 returns trigger
 language plpgsql
@@ -8307,18 +8162,6 @@ $$;
 
 drop trigger if exists org_archive_cleanup on public.projects;
 create trigger org_archive_cleanup after delete on public.projects for each row execute function public.org_archive_deleted_item('project');
-
-drop trigger if exists org_archive_cleanup on public.skills;
-create trigger org_archive_cleanup after delete on public.skills for each row execute function public.org_archive_deleted_item('skill');
-
-drop trigger if exists org_archive_cleanup on public.chats;
-create trigger org_archive_cleanup after delete on public.chats for each row execute function public.org_archive_deleted_item('chat');
-
-drop trigger if exists org_archive_cleanup on public.tabular_reviews;
-create trigger org_archive_cleanup after delete on public.tabular_reviews for each row execute function public.org_archive_deleted_item('tabular_review');
-
-drop trigger if exists org_archive_cleanup on public.documents;
-create trigger org_archive_cleanup after delete on public.documents for each row execute function public.org_archive_deleted_item('document');
 
 
 create or replace function public.resolve_org_departure_archive(p_org_id uuid, p_archive_id uuid, p_actor_id uuid, p_successor_id uuid default null::uuid, p_delete boolean default false)
@@ -8441,9 +8284,6 @@ grant execute on function public.resolve_org_departure_archive(uuid,uuid,uuid,uu
 
 revoke all on function public.expire_org_departure_archives(integer) from public,anon,authenticated;
 grant execute on function public.expire_org_departure_archives(integer) to service_role;
-
-
-
 
 
 create or replace function public.list_org_departure_archives(p_org_id uuid, p_actor_id uuid, p_limit integer DEFAULT 51, p_offset integer DEFAULT 0)
@@ -9070,6 +8910,7 @@ as $$
     )
   end;
 $$;
+-- (public.ensure_user_memory_file: defined once, above.)
 
 create or replace function public.memory_source_allows_app_memory(
   p_surface text,
@@ -9964,6 +9805,8 @@ grant execute on function public.organization_audit_actors(uuid,uuid,text,intege
 
 -- Migration date: 2026-10-14
 -- Preserve lifecycle serialization without blocking ordinary organization updates.
+-- (public.require_active_organization: defined once, above.)
+
 -- Account deletion may cascade memberships while an organization is deleted.
 create or replace function public.cleanup_removed_org_member_overrides()
 returns trigger language plpgsql set search_path = public as $$
@@ -10525,6 +10368,8 @@ create index if not exists document_versions_pdf_storage_path_idx
   on public.document_versions(pdf_storage_path) where deleted_at is null and pdf_storage_path is not null;
 
 -- Migration date: 2026-10-30
+-- (public.organization_audit_actors: defined once, above.)
+
 -- Migration date: 2026-11-01
 -- The reverse of org_item_document_ids: the chats and reviews whose stored
 -- references name one document, each with its project. Same reference
@@ -10603,6 +10448,7 @@ returns boolean language sql stable set search_path=public,pg_temp as $$
         where public.can_access_org_private_content(p_org_id,a.user_id))
     ));
 $$;
+-- (public.list_org_private_content_access: defined once, above.)
 
 -- Migration date: 2026-10-30
 -- Walk forward from the item to its references, then verify existence by PK.
@@ -11900,7 +11746,13 @@ end;
 $$;
 
 -- Migration date: 2026-10-30
+-- (public.search_library_documents: defined once, above.)
+-- (public.get_library_document_ids: defined once, above.)
+-- (public.get_library_filter_options: defined once, above.)
+
 -- Migration date: 2026-10-30
+-- (public.find_document_text: defined once, above.)
+
 -- Migration date: 2026-10-30
 -- Audit history may contain many events for the same resource. Resolve live
 -- permissions per distinct resource and join the verdict back to each event.
@@ -12501,32 +12353,82 @@ revoke all on function public.publish_playbook_review(uuid, uuid, text, jsonb, u
 grant execute on function public.publish_playbook_review(uuid, uuid, text, jsonb, uuid, uuid, text, jsonb, jsonb)
   to service_role;
 
--- >>> User-scoped database access (backend/migrations/20261216_*.sql)
+-- The members of an organization that have these addresses, and whether each has
+-- confirmed theirs. user_profiles has an address from the moment it is entered;
+-- auth.users, which the backend cannot read, settles whether it is theirs.
+create or replace function public.org_members_by_email(p_org_id uuid, p_emails text[])
+returns table (email text, user_id uuid, role text, confirmed boolean)
+language plpgsql stable security definer set search_path = ''
+as $$
+-- Not `language sql`, which Postgres would check against auth.users when this
+-- file is loaded: what that table has is the sign-in's business, not this one's.
+begin
+  -- A signed-in caller is answered about an organization it belongs to, and
+  -- about no other.
+  if not authz.is_trusted_caller() and authz.org_role(p_org_id) is null then
+    return;
+  end if;
+  return query
+  select p.email, m.user_id, m.role, u.email_confirmed_at is not null and lower(u.email) = p.email
+  from public.user_profiles p
+  join public.org_members m on m.user_id = p.user_id and m.org_id = p_org_id
+  join auth.users u on u.id = p.user_id
+  where p.email = any (p_emails);
+end;
+$$;
+
+revoke all on function public.org_members_by_email(uuid, text[])
+  from public, anon, authenticated;
+grant execute on function public.org_members_by_email(uuid, text[])
+  to service_role;
+
+-- Owner-rights trigger functions run from the triggers above and nowhere else.
+-- Firing one takes no EXECUTE; attaching it to another table does, and so
+-- nobody has it.
+revoke all on function
+  public.handle_new_user(),
+  public.handle_user_email_updated(),
+  public.initialize_new_user_memory(),
+  public.org_members_protect_last_owner(),
+  public.capture_upload_session_user_email(),
+  public.touch_chat_from_message(),
+  public.fence_memory_conversation_delete(),
+  public.cleanup_removed_org_member_overrides(),
+  public.queue_document_version_cleanup(),
+  public.queue_playbook_storage_cleanup(),
+  public.document_text_revision_changed(),
+  public.document_text_changed(),
+  public.document_text_job_failed()
+from public, anon, authenticated, service_role;
+
+
+-- >>> User-scoped database access (backend/migrations/20261229_11 to _24)
 --
 -- Row-level security, the request gate and the guarded functions that let the
--- API act as the signed-in user (DB_ACCESS_MODE=user). Each file below is the
--- migration of the same name, in the order an upgrade applies them. A function
--- that a later file (or this section) replaces appears once, in its final form,
--- where it is first defined.
+-- API act as the signed-in user (DB_ACCESS_MODE=user), by domain. A function
+-- or trigger that already existed is not repeated here: it stands in its final
+-- form where this file first defines it, above.
 
--- ---- 20261216_01_authz_foundation.sql ----
 
+-- ---- 20261229_11_authz_request_identity.sql ----
 -- Foundation for running user requests as the signed-in user instead of with
--- the secret key.
+-- the secret key (DB_ACCESS_MODE=user). Nothing in this file opens a table.
 --
--- Nothing in this file opens a table. It adds:
---
---   1. The `authz` schema: identity helpers (who is calling, is the caller the
---      backend's own privileged path) and the assertions guarded functions use.
---   2. A request gate. PostgREST runs authz.check_request() before every
---      request. A signed-in user's request passes only when it carries the
---      backend's gate header, so a user cannot reach the data API directly
---      with their own token even once later migrations add policies. Until a
---      gate key is registered every such request is refused, which is what
---      the absence of policies meant before.
---
--- `authz` is not an exposed API schema: its functions are reachable from
--- policies and from other functions, never as /rpc endpoints.
+--   1. Schema `authz`: who is calling, the assertions guarded functions use,
+--      and the caller's role in each kind of resource. It is not an exposed
+--      API schema: its functions are reached from policies and from other
+--      functions, never as /rpc endpoints.
+--   2. The request gate of the Data API. PostgREST runs authz.check_request()
+--      before every request; a signed-in user's request passes only with the
+--      backend's gate secret, so a user cannot reach the Data API with their
+--      own token. Until a gate key is registered every such request is refused.
+--   3. The same for a direct connection. A login that can only become
+--      `authenticated` says whose credential it carries with
+--      authz.begin_request(); the database verifies the credential itself and
+--      leaves a signed note, for that transaction, of who it acts for.
+--      authz.uid() believes nothing else from such a login.
+--   4. The sign-in rules (an account pending deletion, a second factor owed),
+--      enforced by the database on both paths.
 --
 -- Safe to re-run.
 
@@ -12543,6 +12445,7 @@ alter default privileges in schema authz revoke execute on functions from public
 -- Who is calling
 -- ---------------------------------------------------------------------------
 
+
 -- The role PostgREST switched to for this request: 'authenticated', 'anon' or
 -- 'service_role'. A direct database session (migrations, psql) has no request
 -- role and reads as 'none'. Read from the `role` setting rather than
@@ -12556,9 +12459,33 @@ as $$
   select coalesce(nullif(current_setting('role', true), ''), 'none');
 $$;
 
--- True for the backend's privileged path: the secret key (service_role) or a
--- direct database session. False for anything that arrived through PostgREST
--- as a signed-in or anonymous user. Unknown combinations are not trusted.
+-- A login is confined when it can become `authenticated` or `anon`, bypasses
+-- nothing and owns nothing here: it reaches rows only as a user, so who that
+-- user is must not be its own to say. PostgREST's login is told apart by
+-- name; a superuser, a login that bypasses row-level security (the backend's
+-- privileged one) and the owner of this schema are trusted.
+create or replace function authz.login_is_confined()
+returns boolean
+language sql
+stable
+set search_path = ''
+as $$
+  select case
+    when session_user = 'authenticator' then false
+    else (pg_catalog.pg_has_role(session_user, 'authenticated', 'MEMBER')
+          or pg_catalog.pg_has_role(session_user, 'anon', 'MEMBER'))
+      and not exists (
+        select 1 from pg_catalog.pg_roles r
+        where r.rolname = session_user and (r.rolsuper or r.rolbypassrls))
+      and not exists (
+        select 1 from pg_catalog.pg_namespace n
+        where n.nspname = 'authz'
+          and pg_catalog.pg_has_role(session_user, n.nspowner, 'USAGE'))
+  end;
+$$;
+
+-- The worker, migrations and the secret key: no request role, or
+-- service_role. A confined login is never trusted, whatever role it took.
 create or replace function authz.is_trusted_caller()
 returns boolean
 language sql
@@ -12569,9 +12496,168 @@ as $$
     when 'service_role' then true
     when 'authenticated' then false
     when 'anon' then false
-    else session_user <> 'authenticator'
+    else session_user <> 'authenticator' and not authz.login_is_confined()
   end;
 $$;
+
+-- ---------------------------------------------------------------------------
+-- The signed note of who a transaction acts for
+-- ---------------------------------------------------------------------------
+
+
+-- The key the note is signed with. Made here, never leaves the database, and
+-- no role but the owner reads it.
+create table if not exists authz.identity_keys (
+  id boolean primary key default true check (id),
+  key bytea not null,
+  created_at timestamptz not null default now()
+);
+
+alter table authz.identity_keys enable row level security;
+revoke all on authz.identity_keys from public, anon, authenticated, service_role;
+
+insert into authz.identity_keys (key)
+values (sha256(convert_to(
+  gen_random_uuid()::text || gen_random_uuid()::text || gen_random_uuid()::text || gen_random_uuid()::text,
+  'UTF8')))
+on conflict (id) do nothing;
+
+-- HMAC-SHA256 (RFC 2104) from the built-in sha256, so that neither the note
+-- nor a token's signature depends on where pgcrypto is installed.
+create or replace function authz.hmac_sha256(p_key bytea, p_message bytea)
+returns bytea
+language plpgsql
+immutable
+set search_path = ''
+as $$
+declare
+  v_key bytea := p_key;
+  v_inner bytea := decode(repeat('36', 64), 'hex');
+  v_outer bytea := decode(repeat('5c', 64), 'hex');
+  v_at integer;
+begin
+  if length(v_key) > 64 then
+    v_key := sha256(v_key);
+  end if;
+  v_key := v_key || decode(repeat('00', 64 - length(v_key)), 'hex');
+  for v_at in 0..63 loop
+    v_inner := set_byte(v_inner, v_at, get_byte(v_key, v_at) # 54);
+    v_outer := set_byte(v_outer, v_at, get_byte(v_key, v_at) # 92);
+  end loop;
+  return sha256(v_outer || sha256(v_inner || p_message));
+end;
+$$;
+revoke all on function authz.hmac_sha256(bytea, bytea) from public, anon, authenticated, service_role;
+
+create or replace function authz.sign_identity(p_payload text)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select encode(authz.hmac_sha256(k.key, convert_to(p_payload, 'UTF8')), 'hex')
+  from authz.identity_keys k;
+$$;
+revoke all on function authz.sign_identity(text) from public, anon, authenticated, service_role;
+
+-- How long a note is believed.
+create or replace function authz.identity_max_age()
+returns interval
+language sql
+immutable
+set search_path = ''
+as $$
+  select interval '5 minutes';
+$$;
+revoke all on function authz.identity_max_age() from public, anon, authenticated, service_role;
+
+-- The note of this transaction, if its signature is the database's and it is
+-- no older than identity_max_age(); null otherwise.
+create or replace function authz.verified_identity()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_note text := nullif(current_setting('authz.identity', true), '');
+  v_signature text;
+  v_payload text;
+  v_identity jsonb;
+begin
+  if v_note is null then
+    return null;
+  end if;
+  v_signature := split_part(v_note, '.', 1);
+  v_payload := substr(v_note, length(v_signature) + 2);
+  if v_signature = '' or v_payload = '' then
+    return null;
+  end if;
+  -- Hashed before they are compared, so how long the comparison takes says
+  -- nothing about how much of a guess was right.
+  if sha256(convert_to(v_signature, 'UTF8'))
+     is distinct from sha256(convert_to(authz.sign_identity(v_payload), 'UTF8')) then
+    return null;
+  end if;
+  v_identity := v_payload::jsonb;
+  if v_identity ->> 'pid' is distinct from pg_backend_pid()::text
+     or v_identity ->> 'at' is distinct from
+        to_char(transaction_timestamp() at time zone 'UTC', 'YYYYMMDDHH24MISSUS') then
+    return null;
+  end if;
+  if clock_timestamp() > transaction_timestamp() + authz.identity_max_age() then
+    return null;
+  end if;
+  return v_identity;
+end;
+$$;
+revoke all on function authz.verified_identity() from public, anon;
+grant execute on function authz.verified_identity() to authenticated, service_role;
+
+-- A confined login that asks who it acts for before saying whose credential
+-- it carries is refused, as the request gate refuses a request that did not
+-- come through the backend.
+create or replace function authz.no_identity()
+returns uuid
+language plpgsql
+stable
+set search_path = ''
+as $$
+begin
+  raise exception 'direct access to the database is not allowed'
+    using errcode = '42501';
+end;
+$$;
+revoke all on function authz.no_identity() from public, anon;
+grant execute on function authz.no_identity() to authenticated, service_role;
+
+-- The caller of a confined login, from its note. p_path is what the asker
+-- is: null for anything at all, which a limited note is refused for under
+-- the name of the rule its session owes.
+create or replace function authz.confined_uid(p_path text)
+returns uuid
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_identity jsonb := authz.verified_identity();
+begin
+  if v_identity is null then
+    return authz.no_identity();
+  end if;
+  if v_identity ? 'scope' and (p_path is null or v_identity ->> 'scope' is distinct from p_path) then
+    raise exception '%', coalesce(v_identity ->> 'owes', 'mfa_verification_required')
+      using errcode = '42501';
+  end if;
+  return (v_identity ->> 'sub')::uuid;
+end;
+$$;
+revoke all on function authz.confined_uid(text) from public, anon;
+grant execute on function authz.confined_uid(text) to authenticated, service_role;
 
 -- The signed-in user's id, or null.
 -- Read from the request's verified token claims, as Supabase's auth.uid()
@@ -12584,11 +12670,47 @@ language sql
 stable
 set search_path = ''
 as $$
-  select coalesce(
-    nullif(current_setting('request.jwt.claim.sub', true), ''),
-    nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'
-  )::uuid;
+  select case
+    when not authz.login_is_confined() then
+      coalesce(
+        nullif(current_setting('request.jwt.claim.sub', true), ''),
+        nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'
+      )::uuid
+    else authz.confined_uid(null)
+  end;
 $$;
+
+-- The same, for the one table a limited note may be for.
+create or replace function authz.uid_in(p_path text)
+returns uuid
+language sql
+stable
+set search_path = ''
+as $$
+  select case
+    when not authz.login_is_confined() then authz.uid()
+    else authz.confined_uid(p_path)
+  end;
+$$;
+revoke all on function authz.uid_in(text) from public, anon;
+grant execute on function authz.uid_in(text) to authenticated, service_role;
+
+-- One claim of the caller's token (`aal`, `session_id`): PostgREST's, or the
+-- note's for a confined login.
+create or replace function authz.claim(p_name text)
+returns text
+language sql
+stable
+set search_path = ''
+as $$
+  select case
+    when not authz.login_is_confined() then
+      nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> p_name
+    else authz.verified_identity() ->> p_name
+  end;
+$$;
+revoke all on function authz.login_is_confined(), authz.claim(text) from public, anon;
+grant execute on function authz.login_is_confined(), authz.claim(text) to authenticated, service_role;
 
 -- The signed-in user's confirmed email address, lowercased, or '' when the
 -- account has not confirmed one. This is the only address grants and
@@ -12616,11 +12738,22 @@ $$;
 -- ---------------------------------------------------------------------------
 -- Guards for functions that take the acting user as a parameter
 -- ---------------------------------------------------------------------------
---
+
+
 -- Most of the schema's functions were written for the secret key and trust
 -- p_user_id / p_user_email. A function that becomes callable by signed-in
 -- users must first bind those parameters to the caller. The trusted path
 -- (worker, migrations) passes unchanged.
+
+create or replace function authz.actor_is(p_user_id text)
+returns boolean
+language sql
+stable
+set search_path = ''
+as $$
+  select authz.is_trusted_caller()
+    or coalesce(p_user_id = authz.uid()::text, false);
+$$;
 
 create or replace function authz.actor_is(p_user_id uuid)
 returns boolean
@@ -12632,16 +12765,6 @@ as $$
   -- that reads `if not actor_is(...)` would let an unknown pass.
   select authz.is_trusted_caller()
     or coalesce(p_user_id = authz.uid(), false);
-$$;
-
-create or replace function authz.actor_is(p_user_id text)
-returns boolean
-language sql
-stable
-set search_path = ''
-as $$
-  select authz.is_trusted_caller()
-    or coalesce(p_user_id = authz.uid()::text, false);
 $$;
 
 -- An empty address is accepted: it matches no grant, which is how the backend
@@ -12709,21 +12832,6 @@ begin
 end;
 $$;
 
--- For functions only the worker or a deployment step may call.
-create or replace function authz.assert_trusted()
-returns void
-language plpgsql
-stable
-set search_path = ''
-as $$
-begin
-  if not authz.is_trusted_caller() then
-    raise exception 'this function is not available to user requests'
-      using errcode = '42501';
-  end if;
-end;
-$$;
-
 -- Role ladder shared by projects, chats, reviews, skills and playbooks.
 create or replace function authz.role_rank(p_role text)
 returns integer
@@ -12748,7 +12856,6 @@ as $$
   select authz.role_rank(p_role) > 0
     and authz.role_rank(p_role) >= authz.role_rank(p_minimum);
 $$;
-
 grant execute on function
   authz.request_role(),
   authz.is_trusted_caller(),
@@ -12761,14 +12868,177 @@ grant execute on function
   authz.assert_actor(text),
   authz.assert_actor(uuid, text),
   authz.assert_actor(text, text),
-  authz.assert_trusted(),
   authz.role_rank(text),
   authz.role_at_least(text, text)
 to authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
--- Request gate
+-- Sessions, second factors and the sign-in rules
 -- ---------------------------------------------------------------------------
+
+
+-- Supabase Auth and the backend's own sign-in keep them in different tables
+-- (auth.builtin_auth marks the second). plpgsql, so that each is read only
+-- where it exists.
+create or replace function authz.has_verified_factor(p_user_id uuid, p_totp_only boolean default false)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if to_regclass('auth.builtin_auth') is not null then
+    return exists (
+      select 1 from auth.two_factors f
+      where f.user_id = p_user_id and f.verified
+    );
+  end if;
+  return exists (
+    select 1 from auth.mfa_factors f
+    where f.user_id = p_user_id
+      and f.status = 'verified'
+      and (not coalesce(p_totp_only, false) or f.factor_type = 'totp')
+  );
+end;
+$$;
+revoke all on function authz.has_verified_factor(uuid, boolean) from public, anon, authenticated, service_role;
+
+-- Whether the caller's session still exists. A confined login's was looked up
+-- by authz.begin_request, in this transaction.
+create or replace function authz.session_alive()
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := authz.uid();
+begin
+  if v_uid is null then
+    return false;
+  end if;
+  if authz.login_is_confined() then
+    return true;
+  end if;
+  return exists (
+    select 1
+    from auth.sessions s
+    where s.id = nullif(authz.claim('session_id'), '')::uuid
+      and s.user_id = v_uid
+      and (s.not_after is null or s.not_after > now())
+  );
+end;
+$$;
+revoke all on function authz.session_alive() from public, anon;
+grant execute on function authz.session_alive() to authenticated, service_role;
+
+-- The rule the caller's session owes, or null. The session itself must still
+-- exist.
+create or replace function authz.owed_sign_in_rule()
+returns text
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := authz.uid();
+  v_deletion timestamptz;
+  v_mfa boolean;
+begin
+  -- The token's session must still exist, so signing out, "sign out
+  -- everywhere", deleting the account or ending the session in the
+  -- dashboard refuses every token it issued on its next request, however
+  -- long the token itself has left.
+  if not authz.session_alive() then
+    raise exception 'session_not_found' using errcode = '42501';
+  end if;
+
+  select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
+    into v_deletion, v_mfa
+  from public.user_profiles p
+  where p.user_id = v_uid;
+
+  if v_deletion is not null then
+    return 'account_deletion_pending';
+  end if;
+  -- The backend's rule (requireAuth): the setting is on, the account has a
+  -- verified second factor, and this session has not used it.
+  if v_mfa
+     and coalesce(authz.claim('aal'), '') <> 'aal2'
+     and authz.has_verified_factor(v_uid) then
+    return 'mfa_verification_required';
+  end if;
+  return null;
+end;
+$$;
+revoke all on function authz.owed_sign_in_rule() from public, anon, authenticated, service_role;
+
+-- The requests a session that owes its second factor may still make: the
+-- ones the profile read is made of. Reads only, apart from the credit reset,
+-- which changes nothing but the caller's own due counter.
+create or replace function authz.is_sign_in_profile_read(p_method text, p_path text)
+returns boolean
+language sql
+immutable
+set search_path = ''
+as $$
+  select coalesce(
+    (p_method in ('GET', 'HEAD') and p_path in ('/user_profiles', '/user_router_models'))
+    or (p_method = 'POST' and p_path in (
+      '/rpc/own_api_key_status', '/rpc/reset_own_message_credits')),
+    false);
+$$;
+revoke all on function authz.is_sign_in_profile_read(text, text) from public, anon;
+grant execute on function authz.is_sign_in_profile_read(text, text) to authenticated, service_role;
+
+-- What a session that owes p_owes may still ask. The calls that report the
+-- rules, say whose session this is, or end it, whatever it owes; its own
+-- profile, while it owes only its second factor.
+create or replace function authz.sign_in_rule_spares(p_owes text, p_method text, p_path text)
+returns boolean
+language sql
+immutable
+set search_path = ''
+as $$
+  select coalesce(
+    (p_method = 'POST' and p_path in (
+      '/rpc/auth_session_state', '/rpc/auth_session_identity', '/rpc/auth_end_own_sessions'))
+    or (p_owes = 'mfa_verification_required' and authz.is_sign_in_profile_read(p_method, p_path)),
+    false);
+$$;
+revoke all on function authz.sign_in_rule_spares(text, text, text) from public, anon, authenticated, service_role;
+
+-- Refuses a request whose session owes a sign-in rule, unless the rule
+-- spares it. p_method and p_path are PostgREST's, or what begin_request was
+-- given.
+create or replace function authz.enforce_sign_in_rules(p_method text, p_path text)
+returns void
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_owes text;
+begin
+  if p_path in ('/rpc/auth_session_state', '/rpc/auth_session_identity', '/rpc/auth_end_own_sessions') then
+    return;
+  end if;
+  v_owes := authz.owed_sign_in_rule();
+  if v_owes is not null and not authz.sign_in_rule_spares(v_owes, p_method, p_path) then
+    raise exception '%', v_owes using errcode = '42501';
+  end if;
+end;
+$$;
+revoke all on function authz.enforce_sign_in_rules(text, text) from public, anon, authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- The request gate of the Data API
+-- ---------------------------------------------------------------------------
+
 
 -- SHA-256 of each gate secret the backend may present. Only the hash is
 -- stored, so reading this table does not let anyone pass the gate. More than
@@ -12805,6 +13075,7 @@ begin
   on conflict (key_sha256) do update set label = excluded.label;
 end;
 $$;
+revoke all on function authz.register_gate_key(text, text) from public, anon, authenticated, service_role;
 
 -- Remove every gate key except the one for p_keep_secret (rotation), or all
 -- of them when p_keep_secret is null.
@@ -12824,8 +13095,6 @@ begin
   return v_removed;
 end;
 $$;
-
-revoke all on function authz.register_gate_key(text, text) from public, anon, authenticated, service_role;
 revoke all on function authz.revoke_gate_keys(text) from public, anon, authenticated, service_role;
 
 -- Runs before every PostgREST request (see pgrst.db_pre_request below).
@@ -12833,7 +13102,7 @@ revoke all on function authz.revoke_gate_keys(text) from public, anon, authentic
 --   service_role   passes: the worker and the backend's privileged path.
 --   authenticated  passes only with a registered gate secret in the
 --                  x-mike-backend header, which the browser never has.
---   anon           refused: nothing in Mike reads the database anonymously.
+--   anon           passes: it holds no privilege here to be kept from.
 create or replace function authz.check_request()
 returns void
 language plpgsql
@@ -12845,11 +13114,10 @@ declare
   v_role text := authz.request_role();
   v_headers text;
   v_secret text;
-  v_uid uuid;
-  v_deletion timestamptz;
-  v_mfa boolean;
 begin
-  if v_role = 'service_role' then
+  -- The secret key bypasses row-level security, and nobody anonymous holds
+  -- anything: neither has something here to be kept from.
+  if v_role = 'service_role' or v_role = 'anon' then
     return;
   end if;
 
@@ -12867,50 +13135,10 @@ begin
         using errcode = '42501';
     end if;
 
-    -- Through the backend. The sign-in rules follow, except for the call
-    -- that reports them.
-    if current_setting('request.path', true) = '/rpc/auth_session_state' then
-      return;
-    end if;
-
-    v_uid := authz.uid();
-
-    -- The token's session must still exist, so signing out, "sign out
-    -- everywhere", deleting the account or ending the session in the
-    -- dashboard refuses every token it issued on its next request, however
-    -- long the token itself has left.
-    if not exists (
-      select 1
-      from auth.sessions s
-      where s.id = nullif(auth.jwt() ->> 'session_id', '')::uuid
-        and s.user_id = v_uid
-        and (s.not_after is null or s.not_after > now())
-    ) then
-      raise exception 'session_not_found' using errcode = '42501';
-    end if;
-
-    select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
-      into v_deletion, v_mfa
-    from public.user_profiles p
-    where p.user_id = v_uid;
-
-    if v_deletion is not null then
-      raise exception 'account_deletion_pending' using errcode = '42501';
-    end if;
-
-    -- The backend's rule (requireAuth): the setting is on, the account has a
-    -- verified second factor, and this session has not used it.
-    if v_mfa
-       and coalesce(auth.jwt() ->> 'aal', '') <> 'aal2'
-       and not authz.is_sign_in_profile_read(
-         current_setting('request.method', true),
-         current_setting('request.path', true))
-       and exists (
-         select 1 from auth.mfa_factors f
-         where f.user_id = v_uid and f.status = 'verified'
-       ) then
-      raise exception 'mfa_verification_required' using errcode = '42501';
-    end if;
+    -- Through the backend. The sign-in rules follow.
+    perform authz.enforce_sign_in_rules(
+      current_setting('request.method', true),
+      current_setting('request.path', true));
     return;
   end if;
 
@@ -12919,8 +13147,10 @@ begin
 end;
 $$;
 
-revoke all on function authz.check_request() from public;
-grant execute on function authz.check_request() to anon, authenticated, service_role;
+-- The gate runs as the request's own role, anon included
+-- (20261229_24_authz_finalize.sql grants anon, after closing the schema to it).
+revoke all on function authz.check_request() from public, anon;
+grant execute on function authz.check_request() to authenticated, service_role;
 
 -- A no-op the backend calls at startup to prove its gate secret is accepted.
 -- It is an /rpc endpoint, so it lives in public; it returns nothing useful.
@@ -12932,7 +13162,6 @@ set search_path = ''
 as $$
   select true;
 $$;
-
 revoke all on function public.authz_ping() from public, anon;
 grant execute on function public.authz_ping() to authenticated, service_role;
 
@@ -12947,28 +13176,545 @@ begin
 end;
 $$;
 
-notify pgrst, 'reload config';
-notify pgrst, 'reload schema';
+-- ---------------------------------------------------------------------------
+-- Direct connections: tokens of Supabase Auth
+-- ---------------------------------------------------------------------------
 
--- ---- 20261216_02_authz_verdicts.sql ----
 
--- Access verdicts for the signed-in user.
---
+-- A direct connection has no PostgREST to verify a Supabase Auth token, so
+-- the database does: HS256, with the project's JWT secret, which the owner
+-- registers (scripts/migrate.sh jwt-secret). Only the owner reads it.
+create table if not exists authz.jwt_secrets (
+  secret text primary key,
+  created_at timestamptz not null default now()
+);
+
+alter table authz.jwt_secrets enable row level security;
+revoke all on authz.jwt_secrets from public, anon, authenticated, service_role;
+
+-- Register the secret tokens are verified with, replacing any other unless
+-- p_keep_others (for the time both an old and a new secret sign tokens).
+create or replace function authz.register_jwt_secret(p_secret text, p_keep_others boolean default false)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if p_secret is null or length(p_secret) < 32 then
+    raise exception 'the JWT secret must be at least 32 characters';
+  end if;
+  if not coalesce(p_keep_others, false) then
+    delete from authz.jwt_secrets s where s.secret <> p_secret;
+  end if;
+  insert into authz.jwt_secrets (secret) values (p_secret)
+  on conflict (secret) do nothing;
+end;
+$$;
+revoke all on function authz.register_jwt_secret(text, boolean) from public, anon, authenticated, service_role;
+
+create or replace function authz.base64url_decode(p_text text)
+returns bytea
+language sql
+immutable
+set search_path = ''
+as $$
+  select decode(
+    translate(p_text, '-_', '+/') || repeat('=', (4 - length(p_text) % 4) % 4),
+    'base64');
+$$;
+revoke all on function authz.base64url_decode(text) from public, anon, authenticated, service_role;
+
+-- The claims of a token signed with a registered secret, or null. Both sides
+-- of the signature are hashed before they are compared, as the note's is, so
+-- how long the comparison takes says nothing about how much of a guess was
+-- right.
+create or replace function authz.verified_jwt(p_token text)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_parts text[] := string_to_array(coalesce(p_token, ''), '.');
+  v_signature bytea;
+  v_claims jsonb;
+begin
+  if array_length(v_parts, 1) is distinct from 3 then
+    return null;
+  end if;
+  begin
+    if convert_from(authz.base64url_decode(v_parts[1]), 'UTF8')::jsonb ->> 'alg' is distinct from 'HS256' then
+      return null;
+    end if;
+    v_signature := authz.base64url_decode(v_parts[3]);
+    v_claims := convert_from(authz.base64url_decode(v_parts[2]), 'UTF8')::jsonb;
+  exception when others then
+    return null;
+  end;
+  if not exists (
+    select 1 from authz.jwt_secrets s
+    where sha256(authz.hmac_sha256(
+      convert_to(s.secret, 'UTF8'),
+      convert_to(v_parts[1] || '.' || v_parts[2], 'UTF8'))) = sha256(v_signature)
+  ) then
+    return null;
+  end if;
+  if jsonb_typeof(v_claims -> 'exp') is distinct from 'number'
+     or (v_claims ->> 'exp')::numeric <= extract(epoch from now()) then
+    return null;
+  end if;
+  return v_claims;
+end;
+$$;
+revoke all on function authz.verified_jwt(text) from public, anon, authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Direct connections: sessions of the built-in sign-in
+-- ---------------------------------------------------------------------------
+
+-- One row. Only the owner reads it.
+create table if not exists authz.session_secrets (
+  id boolean primary key default true check (id),
+  secret bytea not null,
+  updated_at timestamptz not null default now(),
+  -- AUTH_SESSION_MAX_DAYS, in seconds: one day to 9,999 days.
+  max_seconds integer not null default 2592000
+    constraint session_secrets_max_seconds_check check (max_seconds between 86400 and 863913600)
+);
+
+alter table authz.session_secrets enable row level security;
+revoke all on authz.session_secrets from public, anon, authenticated, service_role;
+
+-- Register AUTH_SESSION_SECRET, in place of any other: the sign-in seals with
+-- one secret at a time, and a new one ends every session there is.
+create or replace function authz.register_session_secret(p_secret text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_secret text := btrim(coalesce(p_secret, ''));
+begin
+  if length(v_secret) < 32 then
+    raise exception 'the session secret must be at least 32 characters';
+  end if;
+  insert into authz.session_secrets (id, secret)
+  values (true, convert_to(v_secret, 'UTF8'))
+  on conflict (id) do update set secret = excluded.secret, updated_at = now();
+end;
+$$;
+revoke all on function authz.register_session_secret(text) from public, anon, authenticated, service_role;
+
+-- AUTH_SESSION_MAX_DAYS, in days as the backend takes it.
+create or replace function authz.set_session_max_days(p_days integer)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if p_days is null or p_days < 1 or p_days > 9999 then
+    raise exception 'the longest a session lasts must be from 1 to 9999 days';
+  end if;
+  update authz.session_secrets set max_seconds = p_days * 86400, updated_at = now();
+  if not found then
+    raise exception 'register the session secret first';
+  end if;
+end;
+$$;
+revoke all on function authz.set_session_max_days(integer) from public, anon, authenticated, service_role;
+
+-- What is registered. Thirty days where no secret is: nothing is looked up
+-- by a token there anyway. A signed-in login may read it, so that a backend
+-- can tell at startup that the database goes by the number it was given.
+create or replace function authz.session_max_seconds()
+returns integer
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce((select k.max_seconds from authz.session_secrets k), 2592000);
+$$;
+revoke all on function authz.session_max_seconds() from public, anon;
+grant execute on function authz.session_max_seconds() to authenticated, service_role;
+
+-- A session token as auth.sessions.token has it
+-- (sealedToken in backend/src/lib/auth/builtin/betterAuth.ts): base64url,
+-- unpadded, of HMAC-SHA256 over 'mike-session-v2:' and the token. Null while
+-- no secret is registered.
+create or replace function authz.sealed_session(p_token text)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select translate(
+    rtrim(encode(authz.hmac_sha256(k.secret, convert_to('mike-session-v2:' || p_token, 'UTF8')), 'base64'), '='),
+    '+/', '-_')
+  from authz.session_secrets k;
+$$;
+revoke all on function authz.sealed_session(text) from public, anon, authenticated, service_role;
+
+-- Whether the secret a process holds is the one registered here, asked with
+-- what that process makes of a word everybody knows. A sign-in process checks
+-- at startup, so that a secret changed in one place and not the other is a
+-- refusal to start and not everybody signed out on their next request.
+create or replace function authz.session_secret_is(p_sealed_probe text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce(authz.sealed_session('mike-session-secret-probe') = p_sealed_probe, false);
+$$;
+revoke all on function authz.session_secret_is(text) from public, anon;
+grant execute on function authz.session_secret_is(text) to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- Direct connections: who a transaction acts for
+-- ---------------------------------------------------------------------------
+
+
+-- Says whose credential a confined login's transaction carries: 'session'
+-- for a token of the built-in sign-in, 'jwt' for one of Supabase Auth. The
+-- database finds the session itself and leaves the signed note that
+-- authz.uid() believes, for this transaction and this backend process only. A
+-- call that is refused leaves no note, so nothing later in the transaction
+-- reads a row.
+create or replace function authz.begin_request(
+  p_scheme text,
+  p_credential text,
+  p_method text,
+  p_path text
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user uuid;
+  v_aal text;
+  v_session text;
+  v_claims jsonb;
+  v_payload text;
+  v_sealed text;
+  v_owes text;
+begin
+  if authz.request_role() <> 'authenticated' then
+    raise exception 'begin_request is for a signed-in user''s request'
+      using errcode = '42501';
+  end if;
+  perform set_config('authz.identity', '', true);
+
+  if p_scheme = 'session' then
+    -- Only where the accounts are the backend's own: Supabase Auth keeps
+    -- other things in a table of the same name.
+    if to_regclass('auth.builtin_auth') is not null then
+      v_sealed := authz.sealed_session(coalesce(p_credential, ''));
+      if v_sealed is null then
+        raise exception 'session_secret_not_registered' using errcode = '55000';
+      end if;
+      select s.user_id, s.aal, s.id::text
+        into v_user, v_aal, v_session
+      from auth.sessions s
+      where s.token = v_sealed
+        and s.expires_at > now()
+        and s.created_at > now() - make_interval(secs => authz.session_max_seconds());
+    end if;
+  elsif p_scheme = 'jwt' then
+    v_claims := authz.verified_jwt(p_credential);
+    if v_claims is not null
+       and v_claims ->> 'role' = 'authenticated'
+       and to_regclass('auth.builtin_auth') is null then
+      select s.user_id, coalesce(v_claims ->> 'aal', 'aal1'), s.id::text
+        into v_user, v_aal, v_session
+      from auth.sessions s
+      where s.id = nullif(v_claims ->> 'session_id', '')::uuid
+        and s.user_id = nullif(v_claims ->> 'sub', '')::uuid
+        and (s.not_after is null or s.not_after > now());
+    end if;
+  else
+    raise exception 'unknown credential scheme' using errcode = '22023';
+  end if;
+
+  if v_user is null then
+    raise exception 'session_not_found' using errcode = '42501';
+  end if;
+
+  v_payload := jsonb_build_object(
+    'sub', v_user,
+    'aal', v_aal,
+    'session_id', v_session,
+    'pid', pg_backend_pid(),
+    'at', to_char(transaction_timestamp() at time zone 'UTC', 'YYYYMMDDHH24MISSUS')
+  )::text;
+  perform set_config('authz.identity', authz.sign_identity(v_payload) || '.' || v_payload, true);
+
+  -- A session that owes a sign-in rule is refused, or, for the few things
+  -- such a session may still ask, noted as good for that one thing only.
+  -- What is asked is the caller's word, so it must not be worth more.
+  v_owes := authz.owed_sign_in_rule();
+  if v_owes is null then
+    return;
+  end if;
+  if not authz.sign_in_rule_spares(v_owes, p_method, p_path) then
+    perform set_config('authz.identity', '', true);
+    raise exception '%', v_owes using errcode = '42501';
+  end if;
+  v_payload := (v_payload::jsonb || jsonb_build_object('scope', p_path, 'owes', v_owes))::text;
+  perform set_config('authz.identity', authz.sign_identity(v_payload) || '.' || v_payload, true);
+end;
+$$;
+revoke all on function authz.begin_request(text, text, text, text) from public, anon;
+grant execute on function authz.begin_request(text, text, text, text) to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- What a session may ask about itself
+-- ---------------------------------------------------------------------------
+
+
+-- What public.sync_own_profile_email does, for an account its caller has
+-- already established. The owner's to call.
+create or replace function authz.sync_profile_email(p_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_email text;
+begin
+  if p_user_id is null then
+    return;
+  end if;
+  select lower(btrim(u.email)) into v_email from auth.users u where u.id = p_user_id;
+  if coalesce(v_email, '') = '' then
+    return;
+  end if;
+  insert into public.user_profiles as p (user_id, email)
+  values (p_user_id, v_email)
+  on conflict (user_id) do update
+    set email = excluded.email,
+        updated_at = now()
+    where p.email is distinct from excluded.email;
+end;
+$$;
+revoke all on function authz.sync_profile_email(uuid) from public, anon, authenticated, service_role;
+
+
+-- The one call the gate lets a signed-in session make before it has met the
+-- sign-in rules: it reports what those rules need. It copies the caller's
+-- address into their profile on the way, as sync_own_profile_email does, so
+-- the backend's per-request checks stay one round trip.
+create or replace function public.auth_session_state()
+returns table (
+  account_deletion_requested_at timestamptz,
+  mfa_on_login boolean
+)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid;
+begin
+  v_uid := authz.uid_in('/rpc/auth_session_state');
+  if v_uid is null then
+    raise exception 'auth_session_state needs a signed-in caller'
+      using errcode = '42501';
+  end if;
+  perform authz.sync_profile_email(v_uid);
+  return query
+    select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
+    from public.user_profiles p
+    where p.user_id = v_uid;
+end;
+$$;
+revoke all on function public.auth_session_state() from public, anon;
+grant execute on function public.auth_session_state() to authenticated, service_role;
+
+-- Which providers the caller has stored a key for, and whether each is
+-- switched on: what the key status needs, without the keys. source is 'key'
+-- for a provider key and 'courtlistener' for the caller's personal
+-- CourtListener connection (has_secret: a token is stored).
+create or replace function public.own_api_key_status()
+returns table (
+  source text,
+  provider text,
+  settings jsonb,
+  enabled boolean,
+  has_secret boolean
+)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  return query
+    select 'key'::text, k.provider, k.settings, k.enabled,
+           k.encrypted_key is not null
+    from public.user_api_keys k
+    where k.user_id = (select authz.uid_in('/rpc/own_api_key_status'))
+    union all
+    select 'courtlistener'::text, 'courtlistener'::text, null::jsonb, c.enabled,
+           c.encrypted_key is not null and c.iv is not null and c.auth_tag is not null
+    from public.user_courtlistener_connections c
+    where c.user_id = (select authz.uid_in('/rpc/own_api_key_status'))
+      and c.org_id is null;
+end;
+$$;
+revoke all on function public.own_api_key_status() from public, anon;
+grant execute on function public.own_api_key_status() to authenticated, service_role;
+
+-- Whose session the caller's credential is, for the sign-in process: it finds
+-- no session older than the registered limit (authz.session_max_seconds),
+-- whatever p_max_seconds says.
+create or replace function public.auth_session_identity(p_max_seconds integer default null)
+returns table (
+  user_id uuid,
+  email text,
+  email_confirmed boolean,
+  aal text,
+  second_factor boolean,
+  session_created_at timestamptz
+)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid;
+  v_session uuid;
+  v_created timestamptz;
+  v_max integer := authz.session_max_seconds();
+begin
+  v_uid := authz.uid_in('/rpc/auth_session_identity');
+  v_session := nullif(authz.claim('session_id'), '')::uuid;
+  if v_uid is null or v_session is null then
+    raise exception 'auth_session_identity needs a signed-in caller'
+      using errcode = '42501';
+  end if;
+  if to_regclass('auth.builtin_auth') is null then
+    raise exception 'auth_session_identity is for the built-in sign-in'
+      using errcode = '0A000';
+  end if;
+
+  select s.created_at into v_created
+  from auth.sessions s
+  where s.id = v_session and s.user_id = v_uid and s.expires_at > now();
+  if v_created is null then
+    raise exception 'session_not_found' using errcode = '42501';
+  end if;
+  -- The caller may ask for less than the database allows, never for more.
+  if p_max_seconds is not null and p_max_seconds < v_max then
+    v_max := p_max_seconds;
+  end if;
+  if v_created < now() - make_interval(secs => v_max) then
+    delete from auth.sessions s where s.id = v_session;
+    return;
+  end if;
+
+  update auth.sessions s
+  set expires_at = now() + interval '30 days', updated_at = now()
+  where s.id = v_session
+    and s.expires_at < now() + interval '29 days';
+
+  return query
+    select u.id,
+           u.email::text,
+           u.email_verified,
+           s.aal,
+           (select f.verified from auth.two_factors f where f.user_id = u.id limit 1),
+           s.created_at
+    from auth.sessions s
+    join auth.users u on u.id = s.user_id
+    where s.id = v_session;
+end;
+$$;
+revoke all on function public.auth_session_identity(integer) from public, anon;
+grant execute on function public.auth_session_identity(integer) to authenticated;
+
+-- End every session of the caller's account, as "sign out everywhere" and a
+-- request to delete the account do. Like the sign-in, it asks for the second
+-- factor where the account has one.
+create or replace function public.auth_end_own_sessions()
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid;
+  v_ended integer;
+begin
+  v_uid := authz.uid_in('/rpc/auth_end_own_sessions');
+  if v_uid is null then
+    raise exception 'auth_end_own_sessions needs a signed-in caller'
+      using errcode = '42501';
+  end if;
+  if to_regclass('auth.builtin_auth') is null then
+    raise exception 'auth_end_own_sessions is for the built-in sign-in'
+      using errcode = '0A000';
+  end if;
+  if coalesce(authz.claim('aal'), '') <> 'aal2' and authz.has_verified_factor(v_uid) then
+    raise exception 'insufficient_aal' using errcode = '42501';
+  end if;
+  delete from auth.sessions s where s.user_id = v_uid;
+  get diagnostics v_ended = row_count;
+  return v_ended;
+end;
+$$;
+revoke all on function public.auth_end_own_sessions() from public, anon;
+grant execute on function public.auth_end_own_sessions() to authenticated;
+
+-- The built-in sign-in keeps a record of who asked, which the worker reads
+-- before it deletes an account (builtin_auth_request_deletion, in
+-- backend/scripts/builtin-auth.sql). That function is the accounts login's,
+-- which a request acting as its user does not use and an API beside a
+-- sign-in process does not hold. This is the same request for the caller's
+-- own account: request_account_deletion still checks who is asking and
+-- their second factor.
+create or replace function public.auth_request_own_deletion()
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := authz.uid();
+begin
+  if v_uid is null then
+    raise exception 'auth_request_own_deletion needs a signed-in caller'
+      using errcode = '42501';
+  end if;
+  if to_regclass('auth.builtin_auth') is null then
+    raise exception 'auth_request_own_deletion is for the built-in sign-in'
+      using errcode = '0A000';
+  end if;
+  return public.builtin_auth_request_deletion(v_uid);
+end;
+$$;
+revoke all on function public.auth_request_own_deletion() from public, anon;
+grant execute on function public.auth_request_own_deletion() to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- Verdicts: the caller's role in each kind of resource
+-- ---------------------------------------------------------------------------
+
 -- Row-level security policies and guarded functions ask one question: what
 -- may the caller do with this organization, project, skill, chat, review or
--- document? These helpers answer it with the schema's existing rules
+-- document? These answer it with the schema's existing rules
 -- (public.project_access_role and its siblings), bound to the caller's own id
--- and confirmed address so no parameter can name somebody else.
---
--- Each is security definer: the rules read membership, grant and override
--- tables the caller cannot read directly. Each returns only a verdict about
--- the caller, never another user's data.
---
--- Depends on 20261216_01_authz_foundation.sql. Safe to re-run.
-
--- ---------------------------------------------------------------------------
--- Organizations
--- ---------------------------------------------------------------------------
+-- and confirmed address so no parameter can name somebody else. Each is
+-- security definer: the rules read membership, grant and override tables the
+-- caller cannot read directly. Each returns only a verdict about the caller.
 
 -- The caller's role in an organization that has not been deleted, or null.
 create or replace function authz.org_role(p_org_id uuid)
@@ -13022,9 +13768,6 @@ as $$
   select coalesce(authz.org_role(p_org_id) = 'owner', false);
 $$;
 
--- ---------------------------------------------------------------------------
--- Projects
--- ---------------------------------------------------------------------------
 
 -- 'owner', 'editor', 'viewer' or null.
 create or replace function authz.project_role(p_project_id uuid)
@@ -13041,22 +13784,6 @@ as $$
   where p.id = p_project_id;
 $$;
 
--- Every project the caller can open, for set-based policies:
---   using (project_id in (select authz.project_ids()))
-create or replace function authz.project_ids()
-returns setof uuid
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select a.project_id
-  from public.project_list_access(authz.uid()::text, authz.email(), null) a;
-$$;
-
--- ---------------------------------------------------------------------------
--- Skills
--- ---------------------------------------------------------------------------
 
 create or replace function authz.skill_role(p_skill_id uuid)
 returns text
@@ -13083,9 +13810,6 @@ as $$
   from public.skill_list_access(authz.uid()::text, authz.email(), null) a;
 $$;
 
--- ---------------------------------------------------------------------------
--- Chats and tabular reviews
--- ---------------------------------------------------------------------------
 
 create or replace function authz.chat_role(p_chat_id uuid)
 returns text
@@ -13126,9 +13850,6 @@ as $$
   from public.review_list_access(authz.uid()::text, authz.email(), null, null) a;
 $$;
 
--- ---------------------------------------------------------------------------
--- Documents
--- ---------------------------------------------------------------------------
 
 -- The SQL twin of ensureDocAccess (src/lib/access.ts). A document in a
 -- project or skill takes that container's role. A document in neither is its
@@ -13179,14 +13900,12 @@ as $$
   from public.documents d
   where d.id = p_document_id;
 $$;
-
 grant execute on function
   authz.org_role(uuid),
   authz.org_ids(),
   authz.is_org_admin(uuid),
   authz.is_org_owner(uuid),
   authz.project_role(uuid),
-  authz.project_ids(),
   authz.skill_role(uuid),
   authz.skill_ids(),
   authz.chat_role(uuid),
@@ -13195,7 +13914,7 @@ grant execute on function
   authz.document_role(uuid)
 to authenticated, service_role;
 
--- ---- 20261216_03_jobs_enqueue.sql ----
+-- ---- 20261229_12_jobs_enqueue.sql ----
 
 -- The background job queue under user-scoped database access.
 --
@@ -13224,7 +13943,7 @@ to authenticated, service_role;
 -- stamps it, and its default stamps rows that triggers insert inside a user's
 -- request.
 --
--- Depends on 20261216_01_authz_foundation.sql and 20261216_02_authz_verdicts.sql.
+-- Depends on 20261229_11_authz_request_identity.sql.
 -- Safe to re-run.
 
 -- ---------------------------------------------------------------------------
@@ -13232,6 +13951,7 @@ to authenticated, service_role;
 -- ---------------------------------------------------------------------------
 
 alter table public.db_jobs add column if not exists requested_by uuid;
+
 -- Set apart from the add so existing rows keep null without a rewrite.
 alter table public.db_jobs alter column requested_by set default authz.uid();
 
@@ -14320,925 +15040,7 @@ $$;
 revoke all on function public.cancel_extraction_jobs(uuid, text[]) from public, anon;
 grant execute on function public.cancel_extraction_jobs(uuid, text[]) to authenticated, service_role;
 
-notify pgrst, 'reload schema';
-
--- ---- 20261216_10_rls_accounts.sql ----
-
--- Row-level security for the accounts domain: profiles, personal settings,
--- personal provider keys, the CourtListener connector, quick actions, usage
--- totals, the Word sign-in handoff and the CourtListener reference index.
---
--- With DB_ACCESS_MODE=user each request reaches the database as the signed-in
--- user. What a user may touch here:
---
---   user_profiles                    open: own row; a column list of
---                                    preferences is writable, everything the
---                                    server decides (email, deletion fence,
---                                    login MFA, credits, tier, password
---                                    capability) is not
---   user_router_models               read own rows; written through
---                                    replace_user_router_models
---   quick_actions                    open: own rows, pointing at an assistant
---                                    skill the caller can use
---   api_key_usage_daily              read: own rows (Personal and live
---                                    organizations) and, for an organization's
---                                    owners and admins, all of its rows
---   courtlistener_*_index            read: public reference data
---   user_api_keys,
---   user_courtlistener_connections,
---   auth_handoff_tickets             closed: encrypted secrets, reached only
---                                    through the functions below, which hand
---                                    a user's own ciphertext only to that user
---   api_key_usage_batches,
---   schema_migrations                closed
---
--- Other people's profiles are reached only through lookup_profiles_by_ids and
--- lookup_profiles_by_emails, which take exact inputs and return the minimum.
---
--- Depends on 20261216_01 and 20261216_02. Safe to re-run.
-
--- ---------------------------------------------------------------------------
--- Helpers (schema authz: verdicts about the caller only)
--- ---------------------------------------------------------------------------
-
--- When the caller has a verified second factor, the session must have used
--- it (aal2). The HTTP layer applies the same rule (requireMfaIfEnrolled) to
--- the routes that reach the functions using this; here it also binds a
--- caller who goes to the data API directly. The trusted path passes.
-create or replace function authz.assert_mfa_if_enrolled()
-returns void
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-begin
-  if authz.is_trusted_caller() then
-    return;
-  end if;
-  if exists (
-    select 1 from auth.mfa_factors f
-    where f.user_id = authz.uid() and f.status = 'verified'
-  ) and coalesce(auth.jwt() ->> 'aal', '') <> 'aal2' then
-    raise exception 'mfa_verification_required' using errcode = '42501';
-  end if;
-end;
-$$;
-
--- A quick action may point only at an assistant skill the caller can use
--- (checkSkillAccess in quickActions.service.ts).
-create or replace function authz.quick_action_skill_usable(p_skill_id uuid)
-returns boolean
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select exists (
-    select 1 from public.skills s
-    where s.id = p_skill_id and s.type = 'assistant'
-  ) and authz.skill_role(p_skill_id) is not null;
-$$;
-
--- The organizations whose usage the caller administers.
-create or replace function authz.admin_org_ids()
-returns setof uuid
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select m.org_id
-  from public.org_members m
-  join public.organizations o on o.id = m.org_id
-  where m.user_id = authz.uid()
-    and m.role in ('owner', 'admin')
-    and o.deleted_at is null;
-$$;
-
--- Of p_user_ids, the people the caller shares something with: themself, a
--- fellow member of a live organization, someone invited to one of the
--- caller's organizations (or who invited the caller), or the owner of or a
--- grantee on a project, tabular review, skill or chat the caller can reach.
--- Only these get an address and photo from lookup_profiles_by_*. Set based:
--- the caller's reachable projects, reviews and skills are computed once.
-create or replace function authz.related_user_ids(p_user_ids uuid[])
-returns setof uuid
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  with me as (
-    select authz.uid() as uid, authz.email() as email
-  ),
-  targets as (
-    select p.user_id, lower(nullif(btrim(p.email), '')) as email
-    from public.user_profiles p
-    where p.user_id = any (p_user_ids)
-  ),
-  my_orgs as materialized (select o as org_id from authz.org_ids() o),
-  my_projects as materialized (select x as project_id from authz.project_ids() x),
-  my_reviews as materialized (select x as review_id from authz.review_ids() x),
-  my_skills as materialized (select x as skill_id from authz.skill_ids() x)
-  select t.user_id
-  from targets t cross join me
-  where me.uid is not null
-    and (
-      t.user_id = me.uid
-      or exists (
-        select 1 from public.org_members m
-        where m.user_id = t.user_id
-          and m.org_id in (select org_id from my_orgs)
-      )
-      or exists (
-        select 1 from public.org_invitations i
-        where i.status = 'pending'
-          and i.org_id in (select org_id from my_orgs)
-          and lower(i.email) = t.email
-      )
-      or exists (
-        select 1 from public.org_invitations i
-        where i.status = 'pending'
-          and me.email <> ''
-          and lower(i.email) = me.email
-          and i.invited_by = t.user_id
-      )
-      or exists (
-        select 1 from public.projects pr
-        where pr.user_id = t.user_id
-          and pr.id in (select project_id from my_projects)
-      )
-      or exists (
-        select 1 from public.project_access_grants g
-        where g.email = t.email
-          and g.project_id in (select project_id from my_projects)
-      )
-      or exists (
-        select 1 from public.tabular_reviews r
-        where r.user_id = t.user_id
-          and r.id in (select review_id from my_reviews)
-      )
-      or exists (
-        select 1 from public.tabular_review_access_grants g
-        where g.email = t.email
-          and g.tabular_review_id in (select review_id from my_reviews)
-      )
-      or exists (
-        select 1 from public.skills s
-        where s.user_id = t.user_id
-          and s.id in (select skill_id from my_skills)
-      )
-      or exists (
-        select 1 from public.skill_shares sh
-        where sh.skill_id in (select skill_id from my_skills)
-          and (sh.shared_by_user_id = t.user_id or lower(sh.shared_with_email) = t.email)
-      )
-      or exists (
-        select 1 from public.chat_access_grants g
-        join public.chats c on c.id = g.chat_id
-        where c.user_id = me.uid and g.email = t.email
-      )
-      or exists (
-        select 1 from public.chat_access_grants g
-        join public.chats c on c.id = g.chat_id
-        where me.email <> '' and g.email = me.email and c.user_id = t.user_id
-      )
-    );
-$$;
-
-revoke all on function authz.assert_mfa_if_enrolled() from public, anon;
-revoke all on function authz.quick_action_skill_usable(uuid) from public, anon;
-revoke all on function authz.admin_org_ids() from public, anon;
-revoke all on function authz.related_user_ids(uuid[]) from public, anon;
-grant execute on function
-  authz.assert_mfa_if_enrolled(),
-  authz.quick_action_skill_usable(uuid),
-  authz.admin_org_ids(),
-  authz.related_user_ids(uuid[])
-to authenticated, service_role;
-
--- ---------------------------------------------------------------------------
--- user_profiles
--- ---------------------------------------------------------------------------
---
--- Server-owned columns (never written by a user): id, user_id (after
--- insert), email (an authorization and lookup input, copied from auth.users
--- by sync_own_profile_email), account_deletion_requested_at (the deletion
--- fence requireAuth reads), mfa_on_login (set_own_mfa_on_login, which needs
--- the second factor), password_set_at (sync_user_password_set, verified
--- against auth.users), tier, message_credits_used, credits_reset_date
--- (reset_own_message_credits), response_style and web_search
--- (merge_user_*), created_at.
-
-alter table public.user_profiles enable row level security;
-
-revoke all on public.user_profiles from anon, authenticated;
-grant select on public.user_profiles to authenticated;
-grant insert (user_id) on public.user_profiles to authenticated;
-grant update (
-  display_name,
-  profile_photo,
-  organisation,
-  jurisdiction,
-  practice_setting,
-  professional_title,
-  practice_areas,
-  onboarding_version,
-  title_model,
-  tabular_model,
-  memory_curator_model,
-  last_selected_chat_model,
-  last_selected_reasoning_level,
-  subagent_model,
-  subagent_reasoning,
-  quote_model,
-  legal_research_us,
-  quick_actions_visible,
-  response_details_visible,
-  dark_mode,
-  project_memory_default,
-  custom_instructions,
-  updated_at
-) on public.user_profiles to authenticated;
-
-drop policy if exists user_profiles_select_own on public.user_profiles;
-create policy user_profiles_select_own on public.user_profiles
-  for select to authenticated
-  using (user_id = (select authz.uid()));
-
-drop policy if exists user_profiles_insert_own on public.user_profiles;
-create policy user_profiles_insert_own on public.user_profiles
-  for insert to authenticated
-  with check (user_id = (select authz.uid()));
-
-drop policy if exists user_profiles_update_own on public.user_profiles;
-create policy user_profiles_update_own on public.user_profiles
-  for update to authenticated
-  using (user_id = (select authz.uid()))
-  with check (user_id = (select authz.uid()));
-
--- Copy the caller's address from auth.users into their own profile row,
--- creating the row if it is missing (syncProfileEmail in lib/userLookup.ts,
--- for user mode; requireAuth calls it on every request).
-create or replace function public.sync_own_profile_email()
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_uid uuid := authz.uid();
-  v_email text;
-begin
-  if v_uid is null then
-    raise exception 'sync_own_profile_email needs a signed-in caller'
-      using errcode = '42501';
-  end if;
-  select lower(btrim(u.email)) into v_email from auth.users u where u.id = v_uid;
-  if coalesce(v_email, '') = '' then
-    return;
-  end if;
-  insert into public.user_profiles as p (user_id, email)
-  values (v_uid, v_email)
-  on conflict (user_id) do update
-    set email = excluded.email,
-        updated_at = now()
-    where p.email is distinct from excluded.email;
-end;
-$$;
-
-revoke all on function public.sync_own_profile_email() from public, anon;
-grant execute on function public.sync_own_profile_email() to authenticated, service_role;
-
--- Name, address and photo of exact user ids (loadCreatorProfiles,
--- loadProfileUsersByEmail). Any id gets its display name; the address and
--- photo only for people related to the caller (authz.related_user_ids). The
--- trusted path gets everything, as before. At most 200 ids per call.
-create or replace function public.lookup_profiles_by_ids(p_user_ids uuid[])
-returns table (user_id uuid, display_name text, email text, profile_photo text)
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-begin
-  if coalesce(cardinality(p_user_ids), 0) > 200 then
-    raise exception 'at most 200 ids per lookup' using errcode = '22023';
-  end if;
-  if coalesce(cardinality(p_user_ids), 0) = 0 then
-    return;
-  end if;
-  if authz.is_trusted_caller() then
-    return query
-      select p.user_id, p.display_name, p.email, p.profile_photo
-      from public.user_profiles p
-      where p.user_id = any (p_user_ids);
-    return;
-  end if;
-  if authz.uid() is null then
-    raise exception 'lookup needs a signed-in caller' using errcode = '42501';
-  end if;
-  return query
-    with related as materialized (
-      select r as user_id from authz.related_user_ids(p_user_ids) r
-    )
-    select p.user_id,
-           p.display_name,
-           case when rel.user_id is not null then p.email end,
-           case when rel.user_id is not null then p.profile_photo end
-    from public.user_profiles p
-    left join related rel on rel.user_id = p.user_id
-    where p.user_id = any (p_user_ids);
-end;
-$$;
-
--- People by exact address (findProfileUserByEmail, findMissingUserEmails,
--- loadProfileUsersByEmail). GET /user/lookup already tells any signed-in
--- user whether an address has an account and its display name; this adds
--- the account id. The photo only for people related to the caller. At most
--- 200 addresses per call; matching is case-insensitive and exact.
-create or replace function public.lookup_profiles_by_emails(p_emails text[])
-returns table (user_id uuid, email text, display_name text, profile_photo text)
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-declare
-  v_emails text[];
-begin
-  if coalesce(cardinality(p_emails), 0) > 200 then
-    raise exception 'at most 200 addresses per lookup' using errcode = '22023';
-  end if;
-  select coalesce(array_agg(distinct lower(btrim(e))), '{}')
-    into v_emails
-  from unnest(coalesce(p_emails, '{}')) e
-  where coalesce(btrim(e), '') <> '';
-  if cardinality(v_emails) = 0 then
-    return;
-  end if;
-  if authz.is_trusted_caller() then
-    return query
-      select p.user_id, lower(p.email), p.display_name, p.profile_photo
-      from public.user_profiles p
-      where lower(p.email) = any (v_emails)
-        and p.email is not null and btrim(p.email) <> '';
-    return;
-  end if;
-  if authz.uid() is null then
-    raise exception 'lookup needs a signed-in caller' using errcode = '42501';
-  end if;
-  return query
-    with found as materialized (
-      select p.user_id, lower(p.email) as email, p.display_name, p.profile_photo
-      from public.user_profiles p
-      where lower(p.email) = any (v_emails)
-        and p.email is not null and btrim(p.email) <> ''
-    ),
-    related as materialized (
-      select r as user_id
-      from authz.related_user_ids((select coalesce(array_agg(f.user_id), '{}') from found f)) r
-    )
-    select f.user_id, f.email, f.display_name,
-           case when rel.user_id is not null then f.profile_photo end
-    from found f
-    left join related rel on rel.user_id = f.user_id;
-end;
-$$;
-
-revoke all on function public.lookup_profiles_by_ids(uuid[]) from public, anon;
-revoke all on function public.lookup_profiles_by_emails(text[]) from public, anon;
-grant execute on function public.lookup_profiles_by_ids(uuid[]) to authenticated, service_role;
-grant execute on function public.lookup_profiles_by_emails(text[]) to authenticated, service_role;
-
--- The monthly message-credit reset loadProfile performs when the reset date
--- has passed. Credits are server-owned, so a user cannot reset them at will.
-create or replace function public.reset_own_message_credits(p_user_id uuid)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  perform authz.assert_actor(p_user_id);
-  update public.user_profiles
-     set message_credits_used = 0,
-         credits_reset_date = now() + interval '30 days',
-         updated_at = now()
-   where user_id = p_user_id
-     and credits_reset_date < now();
-end;
-$$;
-
-revoke all on function public.reset_own_message_credits(uuid) from public, anon;
-grant execute on function public.reset_own_message_credits(uuid) to authenticated, service_role;
-
--- Turn login MFA on or off (setMfaOnLogin). Needs the second factor when the
--- caller has one (PATCH /user/security/mfa-login carries
--- requireMfaIfEnrolled); turning it on needs a verified TOTP factor, which
--- is read from auth.mfa_factors rather than the Auth admin API. Returns false
--- when there is none; the row is created if missing.
-create or replace function public.set_own_mfa_on_login(p_user_id uuid, p_enabled boolean)
-returns boolean
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  perform authz.assert_actor(p_user_id);
-  perform authz.assert_mfa_if_enrolled();
-  if p_enabled is null then
-    raise exception 'p_enabled is required' using errcode = '22023';
-  end if;
-  if p_enabled and not exists (
-    select 1 from auth.mfa_factors f
-    where f.user_id = p_user_id
-      and f.factor_type = 'totp'
-      and f.status = 'verified'
-  ) then
-    return false;
-  end if;
-  insert into public.user_profiles (user_id) values (p_user_id)
-  on conflict (user_id) do nothing;
-  update public.user_profiles
-     set mfa_on_login = p_enabled, updated_at = now()
-   where user_id = p_user_id;
-  return true;
-end;
-$$;
-
-revoke all on function public.set_own_mfa_on_login(uuid, boolean) from public, anon;
-grant execute on function public.set_own_mfa_on_login(uuid, boolean) to authenticated, service_role;
-
--- Same signature and result as before; now bound to the caller.
-revoke all on function public.merge_user_response_style(uuid, jsonb) from public, anon;
-revoke all on function public.merge_user_web_search(uuid, jsonb) from public, anon;
-grant execute on function public.merge_user_response_style(uuid, jsonb) to authenticated, service_role;
-grant execute on function public.merge_user_web_search(uuid, jsonb) to authenticated, service_role;
-
-revoke all on function public.sync_user_password_set(uuid) from public, anon;
-grant execute on function public.sync_user_password_set(uuid) to authenticated, service_role;
-
--- Queue the account's deletion (deleteUserAccount). Writes the job queue and
--- hands over organizations, so it runs as definer, bound to the caller and
--- the caller's confirmed address; the job's email deletes grants by address.
--- Needs the second factor when the caller has one (DELETE /user/account
--- carries requireMfaIfEnrolled).
-revoke all on function public.request_account_deletion(uuid, text) from public, anon;
-grant execute on function public.request_account_deletion(uuid, text) to authenticated, service_role;
-
--- Trigger functions on auth.users. A trigger fires whatever EXECUTE says;
--- nobody needs to call these directly.
-revoke all on function public.handle_new_user() from public, anon, authenticated;
-revoke all on function public.handle_user_email_updated() from public, anon, authenticated;
-
--- ---------------------------------------------------------------------------
--- user_router_models: read own rows; replaced only through the function
--- ---------------------------------------------------------------------------
-
-alter table public.user_router_models enable row level security;
-
-revoke all on public.user_router_models from anon, authenticated;
-grant select on public.user_router_models to authenticated;
-
-drop policy if exists user_router_models_select_own on public.user_router_models;
-create policy user_router_models_select_own on public.user_router_models
-  for select to authenticated
-  using (user_id = (select authz.uid()));
-
-revoke all on function public.replace_user_router_models(uuid, text, text[]) from public, anon;
-grant execute on function public.replace_user_router_models(uuid, text, text[]) to authenticated, service_role;
-
--- ---------------------------------------------------------------------------
--- quick_actions: open, own rows, pointing at a usable assistant skill
--- ---------------------------------------------------------------------------
-
-alter table public.quick_actions enable row level security;
-
-revoke all on public.quick_actions from anon, authenticated;
-grant select, delete on public.quick_actions to authenticated;
-grant insert (
-  user_id, skill_id, name, prompt, document_upload, enabled, sort_order, surface
-) on public.quick_actions to authenticated;
-grant update (
-  skill_id, name, prompt, document_upload, enabled, sort_order, surface, updated_at
-) on public.quick_actions to authenticated;
-
-drop policy if exists quick_actions_select_own on public.quick_actions;
-create policy quick_actions_select_own on public.quick_actions
-  for select to authenticated
-  using (user_id = (select authz.uid()));
-
-drop policy if exists quick_actions_insert_own on public.quick_actions;
-create policy quick_actions_insert_own on public.quick_actions
-  for insert to authenticated
-  with check (
-    user_id = (select authz.uid())
-    and authz.quick_action_skill_usable(skill_id)
-  );
-
-drop policy if exists quick_actions_update_own on public.quick_actions;
-create policy quick_actions_update_own on public.quick_actions
-  for update to authenticated
-  using (user_id = (select authz.uid()))
-  with check (
-    user_id = (select authz.uid())
-    and authz.quick_action_skill_usable(skill_id)
-  );
-
-drop policy if exists quick_actions_delete_own on public.quick_actions;
-create policy quick_actions_delete_own on public.quick_actions
-  for delete to authenticated
-  using (user_id = (select authz.uid()));
-
--- ---------------------------------------------------------------------------
--- api_key_usage_daily: read only; written by record_api_key_usage
--- ---------------------------------------------------------------------------
-
-alter table public.api_key_usage_daily enable row level security;
-alter table public.api_key_usage_batches enable row level security;
-
-revoke all on public.api_key_usage_daily from anon, authenticated;
-revoke all on public.api_key_usage_batches from anon, authenticated;
-grant select on public.api_key_usage_daily to authenticated;
-
--- Own usage in Personal and in organizations the caller still belongs to;
--- every member's usage in an organization the caller owns or administers
--- (viewerScope in usage.service.ts).
-drop policy if exists api_key_usage_daily_select_visible on public.api_key_usage_daily;
-create policy api_key_usage_daily_select_visible on public.api_key_usage_daily
-  for select to authenticated
-  using (
-    (
-      user_id = (select authz.uid())
-      and (org_id is null or org_id in (select authz.org_ids()))
-    )
-    or org_id in (select authz.admin_org_ids())
-  );
-
--- record_api_key_usage stays the worker's and the secret key's: a user could
--- otherwise write any totals for anyone. It is already executable by
--- service_role only; this keeps it that way on a re-run.
-revoke all on function public.record_api_key_usage(uuid, jsonb) from public, anon, authenticated;
-
--- ---------------------------------------------------------------------------
--- CourtListener reference index: public data, read only
--- ---------------------------------------------------------------------------
-
-alter table public.courtlistener_citation_index enable row level security;
-alter table public.courtlistener_opinion_cluster_index enable row level security;
-
-revoke all on public.courtlistener_citation_index from anon, authenticated;
-revoke all on public.courtlistener_opinion_cluster_index from anon, authenticated;
-grant select on public.courtlistener_citation_index to authenticated;
-grant select on public.courtlistener_opinion_cluster_index to authenticated;
-
-drop policy if exists courtlistener_citation_index_select_all on public.courtlistener_citation_index;
-create policy courtlistener_citation_index_select_all on public.courtlistener_citation_index
-  for select to authenticated
-  using (true);
-
-drop policy if exists courtlistener_opinion_cluster_index_select_all on public.courtlistener_opinion_cluster_index;
-create policy courtlistener_opinion_cluster_index_select_all on public.courtlistener_opinion_cluster_index
-  for select to authenticated
-  using (true);
-
--- ---------------------------------------------------------------------------
--- Closed tables
--- ---------------------------------------------------------------------------
-
-alter table public.user_api_keys enable row level security;
-alter table public.user_courtlistener_connections enable row level security;
-alter table public.auth_handoff_tickets enable row level security;
-alter table public.schema_migrations enable row level security;
-
-revoke all on public.user_api_keys from anon, authenticated;
-revoke all on public.user_courtlistener_connections from anon, authenticated;
-revoke all on public.auth_handoff_tickets from anon, authenticated;
-revoke all on public.schema_migrations from anon, authenticated;
-
--- ---------------------------------------------------------------------------
--- Personal provider keys (lib/providerCredentials/store.ts, enabled.ts)
--- ---------------------------------------------------------------------------
---
--- The key is encrypted by the backend (AES-256-GCM, a secret the database
--- never sees); these functions store and return the ciphertext of the
--- caller's own rows only.
-
-create or replace function public.user_api_key_rows(p_user_id uuid)
-returns table (
-  id uuid,
-  provider text,
-  encrypted_key text,
-  iv text,
-  auth_tag text,
-  settings jsonb,
-  enabled boolean
-)
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-begin
-  perform authz.assert_actor(p_user_id);
-  return query
-    select k.id, k.provider, k.encrypted_key, k.iv, k.auth_tag, k.settings, k.enabled
-    from public.user_api_keys k
-    where k.user_id = p_user_id;
-end;
-$$;
-
--- Save or replace a key; a new key is a request to use it, so it is enabled.
-create or replace function public.save_user_api_key(
-  p_user_id uuid,
-  p_provider text,
-  p_encrypted_key text,
-  p_iv text,
-  p_auth_tag text,
-  p_settings jsonb
-)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  perform authz.assert_actor(p_user_id);
-  if coalesce(p_encrypted_key, '') = '' or coalesce(p_iv, '') = '' or coalesce(p_auth_tag, '') = '' then
-    raise exception 'an encrypted key, iv and tag are required' using errcode = '22023';
-  end if;
-  insert into public.user_api_keys as k (
-    user_id, provider, encrypted_key, iv, auth_tag, settings, enabled, updated_at
-  )
-  values (
-    p_user_id, p_provider, p_encrypted_key, p_iv, p_auth_tag, p_settings, true, now()
-  )
-  on conflict (user_id, provider) do update
-    set encrypted_key = excluded.encrypted_key,
-        iv = excluded.iv,
-        auth_tag = excluded.auth_tag,
-        settings = excluded.settings,
-        enabled = true,
-        updated_at = now();
-end;
-$$;
-
-create or replace function public.delete_user_api_key(p_user_id uuid, p_provider text)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  perform authz.assert_actor(p_user_id);
-  delete from public.user_api_keys
-  where user_id = p_user_id and provider = p_provider;
-end;
-$$;
-
--- Change the setting saved with a key; false when there is no saved key.
-create or replace function public.update_user_api_key_settings(
-  p_user_id uuid,
-  p_provider text,
-  p_settings jsonb
-)
-returns boolean
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_count integer;
-begin
-  perform authz.assert_actor(p_user_id);
-  if p_settings is null then
-    raise exception 'settings are required' using errcode = '22023';
-  end if;
-  update public.user_api_keys
-     set settings = p_settings, updated_at = now()
-   where user_id = p_user_id and provider = p_provider;
-  get diagnostics v_count = row_count;
-  return v_count > 0;
-end;
-$$;
-
--- Turn a saved key on or off (setApiKeyEnabledFor). Only a row that still has
--- its key can be turned on; turning on a row whose key the idle cleanup
--- erased removes it. Returns 'updated', 'removed' or 'not_found'.
-create or replace function public.set_user_api_key_enabled(
-  p_user_id uuid,
-  p_provider text,
-  p_enabled boolean
-)
-returns text
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_count integer;
-begin
-  perform authz.assert_actor(p_user_id);
-  if p_enabled is null then
-    raise exception 'p_enabled is required' using errcode = '22023';
-  end if;
-  update public.user_api_keys
-     set enabled = p_enabled, updated_at = now()
-   where user_id = p_user_id
-     and provider = p_provider
-     and (not p_enabled or encrypted_key is not null);
-  get diagnostics v_count = row_count;
-  if v_count > 0 then
-    return 'updated';
-  end if;
-  if p_enabled then
-    delete from public.user_api_keys
-     where user_id = p_user_id
-       and provider = p_provider
-       and encrypted_key is null;
-    get diagnostics v_count = row_count;
-    if v_count > 0 then
-      return 'removed';
-    end if;
-  end if;
-  return 'not_found';
-end;
-$$;
-
--- ---------------------------------------------------------------------------
--- CourtListener connector (user_courtlistener_connections)
--- ---------------------------------------------------------------------------
-
--- The caller's connection for one workspace (p_org_id null is Personal).
-create or replace function public.courtlistener_connection_row(p_user_id uuid, p_org_id uuid)
-returns table (id uuid, enabled boolean, encrypted_key text, iv text, auth_tag text)
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-begin
-  perform authz.assert_actor(p_user_id);
-  return query
-    select c.id, c.enabled, c.encrypted_key, c.iv, c.auth_tag
-    from public.user_courtlistener_connections c
-    where c.user_id = p_user_id
-      and c.org_id is not distinct from p_org_id;
-end;
-$$;
-
--- Change the switch (p_enabled, null keeps it), the token (p_set_token: the
--- three encrypted parts, or all null to remove it), or both, creating the
--- connection on first use. An organization must be one the caller belongs
--- to (the membership foreign key requires it too).
-create or replace function public.save_courtlistener_connection(
-  p_user_id uuid,
-  p_org_id uuid,
-  p_enabled boolean,
-  p_set_token boolean,
-  p_encrypted_key text,
-  p_iv text,
-  p_auth_tag text
-)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  perform authz.assert_actor(p_user_id);
-  if p_org_id is not null
-     and not authz.is_trusted_caller()
-     and p_org_id not in (select authz.org_ids()) then
-    raise exception 'not a member of this organization' using errcode = '42501';
-  end if;
-  if coalesce(p_set_token, false)
-     and not ((p_encrypted_key is null and p_iv is null and p_auth_tag is null)
-          or (coalesce(p_encrypted_key, '') <> '' and coalesce(p_iv, '') <> '' and coalesce(p_auth_tag, '') <> '')) then
-    raise exception 'a token is all three encrypted parts or none' using errcode = '22023';
-  end if;
-  insert into public.user_courtlistener_connections as c (
-    user_id, org_id, enabled, encrypted_key, iv, auth_tag, updated_at
-  )
-  values (
-    p_user_id,
-    p_org_id,
-    coalesce(p_enabled, true),
-    case when coalesce(p_set_token, false) then p_encrypted_key end,
-    case when coalesce(p_set_token, false) then p_iv end,
-    case when coalesce(p_set_token, false) then p_auth_tag end,
-    now()
-  )
-  on conflict (user_id, org_id) do update
-    set enabled = coalesce(p_enabled, c.enabled),
-        encrypted_key = case when coalesce(p_set_token, false) then excluded.encrypted_key else c.encrypted_key end,
-        iv = case when coalesce(p_set_token, false) then excluded.iv else c.iv end,
-        auth_tag = case when coalesce(p_set_token, false) then excluded.auth_tag else c.auth_tag end,
-        updated_at = now();
-end;
-$$;
-
--- Record that a stored credential of the caller's was used (at most once an
--- hour; recordStoredCredentialUse in lib/storedCredentials.ts). Only the
--- accounts domain's credential tables.
-create or replace function public.record_own_credential_use(p_table text, p_id uuid)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_trusted boolean := authz.is_trusted_caller();
-  v_uid uuid := authz.uid();
-begin
-  if not v_trusted and v_uid is null then
-    raise exception 'needs a signed-in caller' using errcode = '42501';
-  end if;
-  if p_table = 'user_api_keys' then
-    update public.user_api_keys
-       set last_used_at = now()
-     where id = p_id
-       and (v_trusted or user_id = v_uid)
-       and (last_used_at is null or last_used_at < now() - interval '1 hour');
-  elsif p_table = 'user_courtlistener_connections' then
-    update public.user_courtlistener_connections
-       set last_used_at = now()
-     where id = p_id
-       and (v_trusted or user_id = v_uid)
-       and (last_used_at is null or last_used_at < now() - interval '1 hour');
-  else
-    raise exception 'unknown credential table' using errcode = '22023';
-  end if;
-end;
-$$;
-
--- ---------------------------------------------------------------------------
--- Word add-in sign-in handoff (lib/authHandoff.ts)
--- ---------------------------------------------------------------------------
-
--- Store a one-shot ticket for the caller's own session (issueAuthHandoff).
--- The session is encrypted by the backend with a secret the database never
--- sees; only the ticket's SHA-256 is stored. Expired tickets are cleared.
-create or replace function public.issue_auth_handoff(
-  p_user_id uuid,
-  p_ticket_hash text,
-  p_request_id text,
-  p_origin text,
-  p_encrypted_session text,
-  p_session_iv text,
-  p_session_tag text,
-  p_ttl_seconds integer
-)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  perform authz.assert_actor(p_user_id);
-  if p_ticket_hash is null or p_ticket_hash !~ '^[0-9a-f]{64}$' then
-    raise exception 'invalid ticket hash' using errcode = '22023';
-  end if;
-  delete from public.auth_handoff_tickets where expires_at < now();
-  insert into public.auth_handoff_tickets (
-    user_id, ticket_hash, request_id, origin,
-    encrypted_session, session_iv, session_tag, expires_at
-  )
-  values (
-    p_user_id, p_ticket_hash, p_request_id, p_origin,
-    p_encrypted_session, p_session_iv, p_session_tag,
-    now() + make_interval(secs => least(300, greatest(30, coalesce(p_ttl_seconds, 120))))
-  );
-end;
-$$;
-
-revoke all on function public.user_api_key_rows(uuid) from public, anon;
-revoke all on function public.save_user_api_key(uuid, text, text, text, text, jsonb) from public, anon;
-revoke all on function public.delete_user_api_key(uuid, text) from public, anon;
-revoke all on function public.update_user_api_key_settings(uuid, text, jsonb) from public, anon;
-revoke all on function public.set_user_api_key_enabled(uuid, text, boolean) from public, anon;
-revoke all on function public.courtlistener_connection_row(uuid, uuid) from public, anon;
-revoke all on function public.save_courtlistener_connection(uuid, uuid, boolean, boolean, text, text, text) from public, anon;
-revoke all on function public.record_own_credential_use(text, uuid) from public, anon;
-revoke all on function public.issue_auth_handoff(uuid, text, text, text, text, text, text, integer) from public, anon;
-
-grant execute on function
-  public.user_api_key_rows(uuid),
-  public.save_user_api_key(uuid, text, text, text, text, jsonb),
-  public.delete_user_api_key(uuid, text),
-  public.update_user_api_key_settings(uuid, text, jsonb),
-  public.set_user_api_key_enabled(uuid, text, boolean),
-  public.courtlistener_connection_row(uuid, uuid),
-  public.save_courtlistener_connection(uuid, uuid, boolean, boolean, text, text, text),
-  public.record_own_credential_use(text, uuid),
-  public.issue_auth_handoff(uuid, text, text, text, text, text, text, integer)
-to authenticated, service_role;
-
-notify pgrst, 'reload schema';
-
--- ---- 20261216_11_rls_orgs.sql ----
+-- ---- 20261229_13_rls_orgs.sql ----
 
 -- Organizations and audit, as the signed-in user.
 --
@@ -15283,7 +15085,7 @@ notify pgrst, 'reload schema';
 -- The trusted path (secret key: the worker, and the backend in service mode)
 -- passes the guards unchanged, so DB_ACCESS_MODE=service behaves as before.
 --
--- Depends on 20261216_01_authz_foundation.sql and 20261216_02_authz_verdicts.sql.
+-- Depends on 20261229_11_authz_request_identity.sql.
 -- Safe to re-run.
 
 -- ===========================================================================
@@ -15437,12 +15239,10 @@ begin
 end;
 $$;
 
-drop trigger if exists organizations_guard_owner_columns on public.organizations;
 create trigger organizations_guard_owner_columns
   before update of allow_member_exports, allow_member_deletes on public.organizations
   for each row execute function public.organizations_guard_owner_columns();
 
-drop policy if exists organizations_select_member on public.organizations;
 create policy organizations_select_member on public.organizations
   for select to authenticated
   using (
@@ -15455,7 +15255,6 @@ create policy organizations_select_member on public.organizations
     ))
   );
 
-drop policy if exists organizations_update_admin on public.organizations;
 create policy organizations_update_admin on public.organizations
   for update to authenticated
   using (authz.is_team_org_admin(id))
@@ -15471,7 +15270,6 @@ create policy organizations_update_admin on public.organizations
 grant select on public.org_members to authenticated;
 grant select on public.active_org_members to authenticated;
 
-drop policy if exists org_members_select_member on public.org_members;
 create policy org_members_select_member on public.org_members
   for select to authenticated
   using (
@@ -15489,16 +15287,15 @@ create policy org_members_select_member on public.org_members
 grant select, delete on public.org_logos to authenticated;
 grant insert (org_id, content_type, data_base64, updated_by, updated_at)
   on public.org_logos to authenticated;
+
 -- An upsert sets every column it sends, org_id included.
 grant update (org_id, content_type, data_base64, updated_by, updated_at)
   on public.org_logos to authenticated;
 
-drop policy if exists org_logos_select_member on public.org_logos;
 create policy org_logos_select_member on public.org_logos
   for select to authenticated
   using (org_id = any (array(select authz.org_ids())));
 
-drop policy if exists org_logos_insert_admin on public.org_logos;
 create policy org_logos_insert_admin on public.org_logos
   for insert to authenticated
   with check (
@@ -15506,7 +15303,6 @@ create policy org_logos_insert_admin on public.org_logos
     and updated_by = (select authz.uid())
   );
 
-drop policy if exists org_logos_update_admin on public.org_logos;
 create policy org_logos_update_admin on public.org_logos
   for update to authenticated
   using (authz.is_team_org_admin(org_id))
@@ -15515,7 +15311,6 @@ create policy org_logos_update_admin on public.org_logos
     and updated_by = (select authz.uid())
   );
 
-drop policy if exists org_logos_delete_admin on public.org_logos;
 create policy org_logos_delete_admin on public.org_logos
   for delete to authenticated
   using (authz.is_team_org_admin(org_id));
@@ -15529,7 +15324,6 @@ create policy org_logos_delete_admin on public.org_logos
 
 grant select on public.org_router_models to authenticated;
 
-drop policy if exists org_router_models_select_member on public.org_router_models;
 create policy org_router_models_select_member on public.org_router_models
   for select to authenticated
   using (org_id = any (array(select authz.org_ids())));
@@ -15542,7 +15336,6 @@ create policy org_router_models_select_member on public.org_router_models
 
 grant select on public.org_departure_archives to authenticated;
 
-drop policy if exists org_departure_archives_select_owner on public.org_departure_archives;
 create policy org_departure_archives_select_owner on public.org_departure_archives
   for select to authenticated
   using (authz.is_org_owner(org_id));
@@ -15557,50 +15350,13 @@ create policy org_departure_archives_select_owner on public.org_departure_archiv
 
 grant select on public.audit_events to authenticated;
 
-drop policy if exists audit_events_select_own on public.audit_events;
 create policy audit_events_select_own on public.audit_events
   for select to authenticated
   using (user_id = (select authz.uid()));
 
--- org_invitations, org_api_keys, org_departure_events and
--- org_private_content_access stay closed: no grant to authenticated and no
--- policy (any policy was dropped above), so a later grant alone cannot open
--- them.
-
--- ===========================================================================
--- Trigger functions that now fire as the signed-in user
--- ===========================================================================
---
--- These fire on writes users are allowed to make (their own projects, chats,
--- documents, skills, reviews and memory files once those domains open them,
--- and org_logos here) and touch tables the user cannot. Each one acts only on
--- the row being written, so running it as the owner cannot be steered at
--- another user's rows. The bodies are unchanged.
-
--- Locks the organization row (for key share needs UPDATE rights the user
--- does not hold) to refuse work in a deleted organization.
-alter function public.require_active_organization() security definer;
-alter function public.require_active_organization() set search_path = '';
-
--- Withdraws opened private-content access when its item moves, changes hands,
--- is archived or deleted.
-alter function public.clear_org_private_item_access() security definer;
-alter function public.clear_org_private_item_access() set search_path = '';
-
--- Drops the departure archive entry of an item being deleted.
-alter function public.org_archive_deleted_item() security definer;
-alter function public.org_archive_deleted_item() set search_path = '';
-
 -- Keeps organizations.logo_updated_at, which admins cannot write directly.
 alter function public.sync_org_logo_updated_at() security definer;
 alter function public.sync_org_logo_updated_at() set search_path = '';
-
--- Validates an access override against its resource and the member's role
--- (locks the resource row and the membership). Fires on the override tables,
--- which belong to the projects, skills and playbooks domains; made definer
--- here because it locks org_members, which no user can update.
-alter function public.validate_org_access_override() security definer;
-alter function public.validate_org_access_override() set search_path = '';
 
 -- ===========================================================================
 -- Internal helper
@@ -15677,8 +15433,6 @@ begin
 end;
 $$;
 
--- Owner-only soft deletion (live definition, guarded).
--- Owner-only restore within the recovery period (live definition, guarded).
 -- Which of these organizations are somebody's personal organization. Answers
 -- isPersonalOrg / teamOrgIdsAmong for any id, as the backend does today: a
 -- document shared from another person's Personal workspace must still be
@@ -15746,8 +15500,6 @@ begin
 end;
 $$;
 
--- removeMember (live definition, guarded). Callers other than the trusted
--- path must also hold a role in the LIVE organization, as getOrgRole requires.
 -- What removing these members would hand over and archive (getMemberHandover,
 -- and removeMember before it removes). The guarded entry point over the
 -- internal org_members_departure_items, which the departure trigger calls for
@@ -16236,19 +15988,13 @@ begin
 end;
 $$;
 
--- ===========================================================================
--- Router model lists
--- ===========================================================================
-
--- replace_org_router_models (live definition, guarded): owners and admins of
--- a live team organization.
--- ===========================================================================
--- Ownerless organization items (lib/access.ts)
--- ===========================================================================
+-- ---------------------------------------------------------------------------
+-- Ownerless organization items
+-- ---------------------------------------------------------------------------
 --
--- Whether a private project or skill has no Owner left matters only to an
--- organization owner (resolveOrgContentRole). Anyone else is told "no", which
--- is also what they are told when the check fails.
+-- checkProjectAccess, the accessible-project list and the organization's
+-- resource list ask these only for organizations the caller owns. A
+-- signed-in caller gets an answer only there: elsewhere false / nothing.
 
 create or replace function public.org_item_is_ownerless(p_kind text, p_item_id uuid)
 returns boolean
@@ -16257,27 +16003,28 @@ stable
 security definer
 set search_path = ''
 as $$
-  select case
-    when not (
-      authz.is_trusted_caller()
-      or authz.is_org_owner(case p_kind
-        when 'project' then (select p.org_id from public.projects p where p.id = p_item_id)
-        when 'skill' then (select w.org_id from public.skills w where w.id = p_item_id)
-      end)
-    ) then false
-    else case p_kind
-      when 'project' then coalesce((
-        select public.project_is_ownerless(p.id, p.user_id, p.org_id)
-        from public.projects p where p.id = p_item_id
-      ), false)
-      when 'skill' then coalesce((
-        select public.skill_is_ownerless(w.id, w.user_id, w.org_id)
-        from public.skills w where w.id = p_item_id
-      ), false)
-      else false
-    end
+  select case p_kind
+    when 'project' then coalesce((
+      select public.project_is_ownerless(p.id, p.user_id, p.org_id)
+      from public.projects p
+      where p.id = p_item_id
+        and (authz.is_trusted_caller() or authz.is_org_owner(p.org_id))
+    ), false)
+    when 'skill' then coalesce((
+      select public.skill_is_ownerless(w.id, w.user_id, w.org_id)
+      from public.skills w
+      where w.id = p_item_id
+        and (authz.is_trusted_caller() or authz.is_org_owner(w.org_id))
+    ), false)
+    else false
   end;
 $$;
+
+revoke all on function public.org_item_is_ownerless(text, uuid)
+  from public, anon, authenticated;
+
+grant execute on function public.org_item_is_ownerless(text, uuid)
+  to service_role;
 
 create or replace function public.ownerless_org_item_ids(p_org_ids uuid[])
 returns table(kind text, item_id uuid)
@@ -16290,15 +16037,15 @@ as $$
   -- the planner evaluates them for the whole set at once instead of calling
   -- a function (three subqueries) per private item. Keep the conditions in
   -- step with those functions: not archived, creator no longer a member of
-  -- the item's organization, and no 'owner' override. Only organizations the
-  -- caller owns are answered for.
-  with owned as materialized (
-    select o.id from unnest(p_org_ids) o(id)
-    where authz.is_trusted_caller() or authz.is_org_owner(o.id)
+  -- the item's organization, and no 'owner' override.
+  with orgs as materialized (
+    select distinct requested.id
+    from unnest(p_org_ids) as requested(id)
+    where authz.is_trusted_caller() or authz.is_org_owner(requested.id)
   )
   select 'project'::text, p.id
   from public.projects p
-  where p.org_id in (select id from owned)
+  where p.org_id in (select orgs.id from orgs)
     and p.visibility <> 'organization'
     and p.archived_at is null
     and not exists (
@@ -16312,7 +16059,7 @@ as $$
   union all
   select 'skill'::text, w.id
   from public.skills w
-  where w.org_id in (select id from owned)
+  where w.org_id in (select orgs.id from orgs)
     and w.visibility <> 'organization'
     and w.archived_at is null
     and not exists (
@@ -16325,15 +16072,12 @@ as $$
     );
 $$;
 
--- ===========================================================================
--- Departure archives
--- ===========================================================================
+revoke all on function public.ownerless_org_item_ids(uuid[])
+  from public, anon, authenticated;
 
--- ===========================================================================
--- Private content (owners and permitted admins opening a member's item)
--- ===========================================================================
+grant execute on function public.ownerless_org_item_ids(uuid[])
+  to service_role;
 
--- listOrgPrivateContentAccess: the items the caller has opened (live verdict).
 -- hasOrgPrivateContentAccess: the guarded entry point over the internal
 -- verdicts org_private_access_role / org_private_document_access, which the
 -- schema's role functions call for any user and so stay unguarded and closed.
@@ -16359,15 +16103,6 @@ begin
 end;
 $$;
 
--- ===========================================================================
--- Audit
--- ===========================================================================
-
--- organization_audit_events_page (live definition, guarded). The caller's
--- address must be their confirmed one or empty: it decides which grants the
--- page's access verdicts honour.
--- organization_audit_actors (live definition, guarded; plpgsql so a foreign
--- actor id raises).
 -- The names of the organizations the caller's own events happened in, for
 -- the personal activity view (they acted there, so the name is theirs to see
 -- even after leaving).
@@ -16609,10 +16344,17 @@ grant execute on function
   public.audit_organization_names(uuid[], uuid),
   public.record_audit_event(uuid, text, text, text, text, uuid, uuid, uuid, uuid, uuid, text, jsonb, text)
 to authenticated;
+revoke all on function public.ownerless_org_item_ids(uuid[]) from public, anon;
+grant execute on function public.ownerless_org_item_ids(uuid[]) to authenticated, service_role;
+revoke all on function public.org_item_is_ownerless(text, uuid) from public, anon;
+grant execute on function public.org_item_is_ownerless(text, uuid) to authenticated, service_role;
 
-notify pgrst, 'reload schema';
+revoke all on function public.org_members_by_email(uuid, text[])
+  from public, anon;
+grant execute on function public.org_members_by_email(uuid, text[])
+  to authenticated, service_role;
 
--- ---- 20261216_12_rls_projects.sql ----
+-- ---- 20261229_14_rls_projects.sql ----
 
 -- Projects as the signed-in user.
 --
@@ -16636,7 +16378,7 @@ notify pgrst, 'reload schema';
 -- Organization owners own what is public and what has no owner left. An
 -- archived project, or one in a deleted organization, grants nothing.
 --
--- Depends on 20261216_01_authz_foundation.sql and 20261216_02_authz_verdicts.sql.
+-- Depends on 20261229_11_authz_request_identity.sql.
 -- Safe to re-run.
 
 -- ---------------------------------------------------------------------------
@@ -16866,22 +16608,6 @@ grant execute on function
   public.project_access_scope(uuid, uuid, text)
 to service_role;
 
--- ---------------------------------------------------------------------------
--- Trigger functions on the project tables
--- ---------------------------------------------------------------------------
---
--- Triggers now fire as the user. Each of these reads or writes a table the
--- user has no rights on (or locks a row FOR UPDATE / KEY SHARE, which needs
--- UPDATE privilege), so each runs as its owner with a fixed search_path. None
--- takes direction from a column the user controls beyond the row being
--- written: each touches only rows keyed by that row's own id, or validates.
-
--- Fires on documents, chats and tabular_reviews: a child of a project takes
--- the project's organization. Reading (and key-share locking) the project
--- must not depend on the writer's own rights to the project row; the child
--- table's own policies decide whether the write is allowed at all.
--- Fires on org_members: a member promoted to organization owner needs no
--- override on a public item any more.
 revoke all on function
   public.clear_org_private_item_access(),
   public.org_archive_deleted_item(),
@@ -16909,18 +16635,15 @@ revoke all on public.projects from anon, authenticated;
 grant select, delete on public.projects to authenticated;
 grant update (name, cm_number, practice, visibility, updated_at) on public.projects to authenticated;
 
-drop policy if exists projects_select_member on public.projects;
 create policy projects_select_member on public.projects
   for select to authenticated
   using (id in (select authz.accessible_project_ids()));
 
-drop policy if exists projects_update_owner on public.projects;
 create policy projects_update_owner on public.projects
   for update to authenticated
   using (authz.project_role(id) = 'owner')
   with check (authz.project_role(id) = 'owner');
 
-drop policy if exists projects_delete_owner on public.projects;
 create policy projects_delete_owner on public.projects
   for delete to authenticated
   using (authz.project_role(id) = 'owner');
@@ -16941,12 +16664,10 @@ grant select, delete on public.project_subfolders to authenticated;
 grant insert (project_id, user_id, name, parent_folder_id) on public.project_subfolders to authenticated;
 grant update (name, parent_folder_id, updated_at) on public.project_subfolders to authenticated;
 
-drop policy if exists project_subfolders_select_member on public.project_subfolders;
 create policy project_subfolders_select_member on public.project_subfolders
   for select to authenticated
   using (project_id in (select authz.accessible_project_ids()));
 
-drop policy if exists project_subfolders_insert_editor on public.project_subfolders;
 create policy project_subfolders_insert_editor on public.project_subfolders
   for insert to authenticated
   with check (
@@ -16955,7 +16676,6 @@ create policy project_subfolders_insert_editor on public.project_subfolders
     and authz.project_folder_parent_ok(project_id, parent_folder_id, id)
   );
 
-drop policy if exists project_subfolders_update_editor on public.project_subfolders;
 create policy project_subfolders_update_editor on public.project_subfolders
   for update to authenticated
   using (authz.role_at_least(authz.project_role(project_id), 'editor'))
@@ -16964,7 +16684,6 @@ create policy project_subfolders_update_editor on public.project_subfolders
     and authz.project_folder_parent_ok(project_id, parent_folder_id, id)
   );
 
-drop policy if exists project_subfolders_delete_editor on public.project_subfolders;
 create policy project_subfolders_delete_editor on public.project_subfolders
   for delete to authenticated
   using (authz.project_folder_delete_allowed(id));
@@ -16984,7 +16703,6 @@ alter table public.project_access_grants enable row level security;
 revoke all on public.project_access_grants from anon, authenticated;
 grant select (id, project_id, email, role, created_at) on public.project_access_grants to authenticated;
 
-drop policy if exists project_access_grants_select_member on public.project_access_grants;
 create policy project_access_grants_select_member on public.project_access_grants
   for select to authenticated
   using (
@@ -17004,7 +16722,6 @@ alter table public.project_org_access_overrides enable row level security;
 revoke all on public.project_org_access_overrides from anon, authenticated;
 grant select (id, project_id, org_id, user_id, role, created_at) on public.project_org_access_overrides to authenticated;
 
-drop policy if exists project_org_access_overrides_select_member on public.project_org_access_overrides;
 create policy project_org_access_overrides_select_member on public.project_org_access_overrides
   for select to authenticated
   using (
@@ -17238,124 +16955,12 @@ grant execute on function
   public.delete_project_org_access_override(uuid, uuid, uuid)
 to authenticated, service_role;
 
--- ---------------------------------------------------------------------------
--- Creating a project
--- ---------------------------------------------------------------------------
---
--- The only way a user creates a project (createProject). It inserts the
--- project and its memory setting in one transaction. A signed-in user creates
--- only as themselves, with a non-blank name, and only in a live team
--- organization they belong to (or personally, with no organization). The row
--- is always created private; createProject opens it afterwards as its owner.
-
 revoke all on function public.create_project_with_memory(uuid, text, text, text, uuid, boolean) from public, anon;
 grant execute on function public.create_project_with_memory(uuid, text, text, text, uuid, boolean) to authenticated, service_role;
-
--- ---------------------------------------------------------------------------
--- Folder paths (folder uploads)
--- ---------------------------------------------------------------------------
---
--- Runs as the caller: every folder it reads or creates passes the
--- project_subfolders policies. It creates folders only as the caller, and
--- only for an editor of the project.
 
 revoke all on function public.resolve_project_folder_path(uuid, uuid, uuid, text[], text) from public, anon;
 grant execute on function public.resolve_project_folder_path(uuid, uuid, uuid, text[], text) to authenticated, service_role;
 
--- ---------------------------------------------------------------------------
--- Ownerless organization items
--- ---------------------------------------------------------------------------
---
--- checkProjectAccess, the accessible-project list and the organization's
--- resource list ask these only for organizations the caller owns. A
--- signed-in caller gets an answer only there: elsewhere false / nothing.
-
-create or replace function public.org_item_is_ownerless(p_kind text, p_item_id uuid)
-returns boolean
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select case p_kind
-    when 'project' then coalesce((
-      select public.project_is_ownerless(p.id, p.user_id, p.org_id)
-      from public.projects p
-      where p.id = p_item_id
-        and (authz.is_trusted_caller() or authz.is_org_owner(p.org_id))
-    ), false)
-    when 'skill' then coalesce((
-      select public.skill_is_ownerless(w.id, w.user_id, w.org_id)
-      from public.skills w
-      where w.id = p_item_id
-        and (authz.is_trusted_caller() or authz.is_org_owner(w.org_id))
-    ), false)
-    else false
-  end;
-$$;
-
-create or replace function public.ownerless_org_item_ids(p_org_ids uuid[])
-returns table(kind text, item_id uuid)
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  -- project_is_ownerless / skill_is_ownerless, written as anti-joins so
-  -- the planner evaluates them for the whole set at once instead of calling
-  -- a function (three subqueries) per private item. Keep the conditions in
-  -- step with those functions: not archived, creator no longer a member of
-  -- the item's organization, and no 'owner' override.
-  with orgs as materialized (
-    select distinct requested.id
-    from unnest(p_org_ids) as requested(id)
-    where authz.is_trusted_caller() or authz.is_org_owner(requested.id)
-  )
-  select 'project'::text, p.id
-  from public.projects p
-  where p.org_id in (select orgs.id from orgs)
-    and p.visibility <> 'organization'
-    and p.archived_at is null
-    and not exists (
-      select 1 from public.org_members creator
-      where creator.org_id = p.org_id and creator.user_id = p.user_id
-    )
-    and not exists (
-      select 1 from public.project_org_access_overrides o
-      where o.project_id = p.id and o.role = 'owner'
-    )
-  union all
-  select 'skill'::text, w.id
-  from public.skills w
-  where w.org_id in (select orgs.id from orgs)
-    and w.visibility <> 'organization'
-    and w.archived_at is null
-    and not exists (
-      select 1 from public.org_members creator
-      where creator.org_id = w.org_id and creator.user_id = w.user_id
-    )
-    and not exists (
-      select 1 from public.skill_org_access_overrides o
-      where o.skill_id = w.id and o.role = 'owner'
-    );
-$$;
-
-revoke all on function public.org_item_is_ownerless(text, uuid) from public, anon;
-revoke all on function public.ownerless_org_item_ids(uuid[]) from public, anon;
-grant execute on function public.org_item_is_ownerless(text, uuid) to authenticated, service_role;
-grant execute on function public.ownerless_org_item_ids(uuid[]) to authenticated, service_role;
-
--- ---------------------------------------------------------------------------
--- Project lists
--- ---------------------------------------------------------------------------
---
--- The overview, id, summary, filter and directory-search lists. Each was an
--- invoker function trusting p_user_id / p_user_email, reading membership,
--- grant and override tables the caller cannot read in full. Each now runs as
--- its owner, is bound to the caller first (42501 otherwise), and returns
--- exactly what it returned before for the same user.
-
--- The unpaginated list (sidebar and legacy pickers).
 revoke all on function
   public.get_projects_overview(text, text, text, integer, integer, text, text, text, text, text, text, boolean),
   public.get_projects_overview(text, text),
@@ -17373,9 +16978,903 @@ grant execute on function
   public.search_project_directory(text, text, text, integer, integer, text)
 to authenticated, service_role;
 
-notify pgrst, 'reload schema';
+-- Every project the caller can open, for set-based policies:
+--   using (project_id in (select authz.project_ids()))
+create or replace function authz.project_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select authz.accessible_project_ids();
+$$;
+revoke all on function authz.project_ids() from public, anon;
+grant execute on function authz.project_ids() to authenticated, service_role;
 
--- ---- 20261216_13_rls_documents.sql ----
+-- ---- 20261229_15_rls_accounts.sql ----
+
+-- Row-level security for the accounts domain: profiles, personal settings,
+-- personal provider keys, the CourtListener connector, quick actions, usage
+-- totals, the Word sign-in handoff and the CourtListener reference index.
+--
+-- With DB_ACCESS_MODE=user each request reaches the database as the signed-in
+-- user. What a user may touch here:
+--
+--   user_profiles                    open: own row; a column list of
+--                                    preferences is writable, everything the
+--                                    server decides (email, deletion fence,
+--                                    login MFA, credits, tier, password
+--                                    capability) is not
+--   user_router_models               read own rows; written through
+--                                    replace_user_router_models
+--   quick_actions                    open: own rows, pointing at an assistant
+--                                    skill the caller can use
+--   api_key_usage_daily              read: own rows (Personal and live
+--                                    organizations) and, for an organization's
+--                                    owners and admins, all of its rows
+--   courtlistener_*_index            read: public reference data
+--   user_api_keys,
+--   user_courtlistener_connections,
+--   auth_handoff_tickets             closed: encrypted secrets, reached only
+--                                    through the functions below, which hand
+--                                    a user's own ciphertext only to that user
+--   api_key_usage_batches,
+--   schema_migrations                closed
+--
+-- Other people's profiles are reached only through lookup_profiles_by_ids and
+-- lookup_profiles_by_emails, which take exact inputs and return the minimum.
+--
+-- Depends on 20261229_11_authz_request_identity.sql. Safe to re-run.
+
+-- ---------------------------------------------------------------------------
+-- Helpers (schema authz: verdicts about the caller only)
+-- ---------------------------------------------------------------------------
+
+-- When the caller has a verified second factor, the session must have used
+-- it (aal2). The HTTP layer applies the same rule (requireMfaIfEnrolled) to
+-- the routes that reach the functions using this; here it also binds a
+-- caller who goes to the data API directly. The trusted path passes.
+create or replace function authz.assert_mfa_if_enrolled()
+returns void
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if authz.is_trusted_caller() then
+    return;
+  end if;
+  if authz.has_verified_factor(authz.uid())
+     and coalesce(authz.claim('aal'), '') <> 'aal2' then
+    raise exception 'mfa_verification_required' using errcode = '42501';
+  end if;
+end;
+$$;
+
+-- A quick action may point only at an assistant skill the caller can use
+-- (checkSkillAccess in quickActions.service.ts).
+create or replace function authz.quick_action_skill_usable(p_skill_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1 from public.skills s
+    where s.id = p_skill_id and s.type = 'assistant'
+  ) and authz.skill_role(p_skill_id) is not null;
+$$;
+
+-- The organizations whose usage the caller administers.
+create or replace function authz.admin_org_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select m.org_id
+  from public.org_members m
+  join public.organizations o on o.id = m.org_id
+  where m.user_id = authz.uid()
+    and m.role in ('owner', 'admin')
+    and o.deleted_at is null;
+$$;
+
+-- Of p_user_ids, the people the caller shares something with: themself, a
+-- fellow member of a live organization, someone invited to one of the
+-- caller's organizations (or who invited the caller), or the owner of or a
+-- grantee on a project, tabular review, skill or chat the caller can reach.
+-- Only these get an address and photo from lookup_profiles_by_*. Set based:
+-- the caller's reachable projects, reviews and skills are computed once.
+create or replace function authz.related_user_ids(p_user_ids uuid[])
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  with me as (
+    select authz.uid() as uid, authz.email() as email
+  ),
+  targets as (
+    select p.user_id, lower(nullif(btrim(p.email), '')) as email
+    from public.user_profiles p
+    where p.user_id = any (p_user_ids)
+  ),
+  my_orgs as materialized (select o as org_id from authz.org_ids() o),
+  my_projects as materialized (select x as project_id from authz.project_ids() x),
+  my_reviews as materialized (select x as review_id from authz.review_ids() x),
+  my_skills as materialized (select x as skill_id from authz.skill_ids() x)
+  select t.user_id
+  from targets t cross join me
+  where me.uid is not null
+    and (
+      t.user_id = me.uid
+      or exists (
+        select 1 from public.org_members m
+        where m.user_id = t.user_id
+          and m.org_id in (select org_id from my_orgs)
+      )
+      or exists (
+        select 1 from public.org_invitations i
+        where i.status = 'pending'
+          and i.org_id in (select org_id from my_orgs)
+          and lower(i.email) = t.email
+      )
+      or exists (
+        select 1 from public.org_invitations i
+        where i.status = 'pending'
+          and me.email <> ''
+          and lower(i.email) = me.email
+          and i.invited_by = t.user_id
+      )
+      or exists (
+        select 1 from public.projects pr
+        where pr.user_id = t.user_id
+          and pr.id in (select project_id from my_projects)
+      )
+      or exists (
+        select 1 from public.project_access_grants g
+        where g.email = t.email
+          and g.project_id in (select project_id from my_projects)
+      )
+      or exists (
+        select 1 from public.tabular_reviews r
+        where r.user_id = t.user_id
+          and r.id in (select review_id from my_reviews)
+      )
+      or exists (
+        select 1 from public.tabular_review_access_grants g
+        where g.email = t.email
+          and g.tabular_review_id in (select review_id from my_reviews)
+      )
+      or exists (
+        select 1 from public.skills s
+        where s.user_id = t.user_id
+          and s.id in (select skill_id from my_skills)
+      )
+      or exists (
+        select 1 from public.skill_shares sh
+        where sh.skill_id in (select skill_id from my_skills)
+          and (sh.shared_by_user_id = t.user_id or lower(sh.shared_with_email) = t.email)
+      )
+      or exists (
+        select 1 from public.chat_access_grants g
+        join public.chats c on c.id = g.chat_id
+        where c.user_id = me.uid and g.email = t.email
+      )
+      or exists (
+        select 1 from public.chat_access_grants g
+        join public.chats c on c.id = g.chat_id
+        where me.email <> '' and g.email = me.email and c.user_id = t.user_id
+      )
+    );
+$$;
+
+revoke all on function authz.assert_mfa_if_enrolled() from public, anon;
+revoke all on function authz.quick_action_skill_usable(uuid) from public, anon;
+revoke all on function authz.admin_org_ids() from public, anon;
+revoke all on function authz.related_user_ids(uuid[]) from public, anon;
+grant execute on function
+  authz.assert_mfa_if_enrolled(),
+  authz.quick_action_skill_usable(uuid),
+  authz.admin_org_ids(),
+  authz.related_user_ids(uuid[])
+to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- user_profiles
+-- ---------------------------------------------------------------------------
+--
+-- Server-owned columns (never written by a user): id, user_id (after
+-- insert), email (an authorization and lookup input, copied from auth.users
+-- by sync_own_profile_email), account_deletion_requested_at (the deletion
+-- fence requireAuth reads), mfa_on_login (set_own_mfa_on_login, which needs
+-- the second factor), password_set_at (sync_user_password_set, verified
+-- against auth.users), tier, message_credits_used, credits_reset_date
+-- (reset_own_message_credits), response_style and web_search
+-- (merge_user_*), created_at.
+
+alter table public.user_profiles enable row level security;
+
+revoke all on public.user_profiles from anon, authenticated;
+grant select on public.user_profiles to authenticated;
+grant insert (user_id) on public.user_profiles to authenticated;
+grant update (
+  display_name,
+  profile_photo,
+  organisation,
+  jurisdiction,
+  practice_setting,
+  professional_title,
+  practice_areas,
+  onboarding_version,
+  title_model,
+  tabular_model,
+  memory_curator_model,
+  last_selected_chat_model,
+  last_selected_reasoning_level,
+  subagent_model,
+  subagent_reasoning,
+  quote_model,
+  legal_research_us,
+  quick_actions_visible,
+  response_details_visible,
+  dark_mode,
+  project_memory_default,
+  custom_instructions,
+  updated_at
+) on public.user_profiles to authenticated;
+
+create policy user_profiles_select_own on public.user_profiles
+  for select to authenticated
+  using (user_id = (select authz.uid_in('/user_profiles')));
+
+create policy user_profiles_insert_own on public.user_profiles
+  for insert to authenticated
+  with check (user_id = (select authz.uid()));
+
+create policy user_profiles_update_own on public.user_profiles
+  for update to authenticated
+  using (user_id = (select authz.uid()))
+  with check (user_id = (select authz.uid()));
+
+-- Copy the caller's address from auth.users into their own profile row,
+-- creating the row if it is missing (syncProfileEmail in lib/userLookup.ts,
+-- for user mode; requireAuth calls it on every request).
+create or replace function public.sync_own_profile_email()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := authz.uid();
+begin
+  if v_uid is null then
+    raise exception 'sync_own_profile_email needs a signed-in caller'
+      using errcode = '42501';
+  end if;
+  perform authz.sync_profile_email(v_uid);
+end;
+$$;
+
+revoke all on function public.sync_own_profile_email() from public, anon;
+grant execute on function public.sync_own_profile_email() to authenticated, service_role;
+
+-- Name, address and photo of exact user ids (loadCreatorProfiles,
+-- loadProfileUsersByEmail). Any id gets its display name; the address and
+-- photo only for people related to the caller (authz.related_user_ids). The
+-- trusted path gets everything, as before. At most 200 ids per call.
+create or replace function public.lookup_profiles_by_ids(p_user_ids uuid[])
+returns table (user_id uuid, display_name text, email text, profile_photo text)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if coalesce(cardinality(p_user_ids), 0) > 200 then
+    raise exception 'at most 200 ids per lookup' using errcode = '22023';
+  end if;
+  if coalesce(cardinality(p_user_ids), 0) = 0 then
+    return;
+  end if;
+  if authz.is_trusted_caller() then
+    return query
+      select p.user_id, p.display_name, p.email, p.profile_photo
+      from public.user_profiles p
+      where p.user_id = any (p_user_ids);
+    return;
+  end if;
+  if authz.uid() is null then
+    raise exception 'lookup needs a signed-in caller' using errcode = '42501';
+  end if;
+  return query
+    with related as materialized (
+      select r as user_id from authz.related_user_ids(p_user_ids) r
+    )
+    select p.user_id,
+           p.display_name,
+           case when rel.user_id is not null then p.email end,
+           case when rel.user_id is not null then p.profile_photo end
+    from public.user_profiles p
+    left join related rel on rel.user_id = p.user_id
+    where p.user_id = any (p_user_ids);
+end;
+$$;
+
+-- People by exact address (findProfileUserByEmail, findMissingUserEmails,
+-- loadProfileUsersByEmail). GET /user/lookup already tells any signed-in
+-- user whether an address has an account and its display name; this adds
+-- the account id. The photo only for people related to the caller. At most
+-- 200 addresses per call; matching is case-insensitive and exact.
+create or replace function public.lookup_profiles_by_emails(p_emails text[])
+returns table (user_id uuid, email text, display_name text, profile_photo text)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_emails text[];
+begin
+  if coalesce(cardinality(p_emails), 0) > 200 then
+    raise exception 'at most 200 addresses per lookup' using errcode = '22023';
+  end if;
+  select coalesce(array_agg(distinct lower(btrim(e))), '{}')
+    into v_emails
+  from unnest(coalesce(p_emails, '{}')) e
+  where coalesce(btrim(e), '') <> '';
+  if cardinality(v_emails) = 0 then
+    return;
+  end if;
+  if authz.is_trusted_caller() then
+    return query
+      select p.user_id, lower(p.email), p.display_name, p.profile_photo
+      from public.user_profiles p
+      where lower(p.email) = any (v_emails)
+        and p.email is not null and btrim(p.email) <> '';
+    return;
+  end if;
+  if authz.uid() is null then
+    raise exception 'lookup needs a signed-in caller' using errcode = '42501';
+  end if;
+  return query
+    with found as materialized (
+      select p.user_id, lower(p.email) as email, p.display_name, p.profile_photo
+      from public.user_profiles p
+      where lower(p.email) = any (v_emails)
+        and p.email is not null and btrim(p.email) <> ''
+    ),
+    related as materialized (
+      select r as user_id
+      from authz.related_user_ids((select coalesce(array_agg(f.user_id), '{}') from found f)) r
+    )
+    select f.user_id, f.email, f.display_name,
+           case when rel.user_id is not null then f.profile_photo end
+    from found f
+    left join related rel on rel.user_id = f.user_id;
+end;
+$$;
+
+revoke all on function public.lookup_profiles_by_ids(uuid[]) from public, anon;
+revoke all on function public.lookup_profiles_by_emails(text[]) from public, anon;
+grant execute on function public.lookup_profiles_by_ids(uuid[]) to authenticated, service_role;
+grant execute on function public.lookup_profiles_by_emails(text[]) to authenticated, service_role;
+
+-- The monthly message-credit reset loadProfile performs when the reset date
+-- has passed. Credits are server-owned, so a user cannot reset them at will.
+create or replace function public.reset_own_message_credits(p_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  -- authz.assert_actor, asked of the one identity this function may be
+  -- called with.
+  if not (authz.is_trusted_caller()
+          or coalesce(p_user_id = authz.uid_in('/rpc/reset_own_message_credits'), false)) then
+    raise exception 'caller is not the acting user' using errcode = '42501';
+  end if;
+  update public.user_profiles
+     set message_credits_used = 0,
+         credits_reset_date = now() + interval '30 days',
+         updated_at = now()
+   where user_id = p_user_id
+     and credits_reset_date < now();
+end;
+$$;
+
+revoke all on function public.reset_own_message_credits(uuid) from public, anon;
+grant execute on function public.reset_own_message_credits(uuid) to authenticated, service_role;
+
+-- Turn login MFA on or off (setMfaOnLogin). Needs the second factor when the
+-- caller has one (PATCH /user/security/mfa-login carries
+-- requireMfaIfEnrolled); turning it on needs a verified TOTP factor, which
+-- is read from auth.mfa_factors rather than the Auth admin API. Returns false
+-- when there is none; the row is created if missing.
+create or replace function public.set_own_mfa_on_login(p_user_id uuid, p_enabled boolean)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  perform authz.assert_mfa_if_enrolled();
+  if p_enabled is null then
+    raise exception 'p_enabled is required' using errcode = '22023';
+  end if;
+  if p_enabled and not authz.has_verified_factor(p_user_id, true) then
+    return false;
+  end if;
+  insert into public.user_profiles (user_id) values (p_user_id)
+  on conflict (user_id) do nothing;
+  update public.user_profiles
+     set mfa_on_login = p_enabled, updated_at = now()
+   where user_id = p_user_id;
+  return true;
+end;
+$$;
+
+revoke all on function public.set_own_mfa_on_login(uuid, boolean) from public, anon;
+grant execute on function public.set_own_mfa_on_login(uuid, boolean) to authenticated, service_role;
+
+revoke all on function public.merge_user_response_style(uuid, jsonb) from public, anon;
+revoke all on function public.merge_user_web_search(uuid, jsonb) from public, anon;
+grant execute on function public.merge_user_response_style(uuid, jsonb) to authenticated, service_role;
+grant execute on function public.merge_user_web_search(uuid, jsonb) to authenticated, service_role;
+
+revoke all on function public.sync_user_password_set(uuid) from public, anon;
+grant execute on function public.sync_user_password_set(uuid) to authenticated, service_role;
+
+revoke all on function public.request_account_deletion(uuid, text) from public, anon;
+grant execute on function public.request_account_deletion(uuid, text) to authenticated, service_role;
+
+-- Trigger functions on auth.users. A trigger fires whatever EXECUTE says;
+-- nobody needs to call these directly.
+revoke all on function public.handle_new_user() from public, anon, authenticated;
+revoke all on function public.handle_user_email_updated() from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- user_router_models: read own rows; replaced only through the function
+-- ---------------------------------------------------------------------------
+
+alter table public.user_router_models enable row level security;
+
+revoke all on public.user_router_models from anon, authenticated;
+grant select on public.user_router_models to authenticated;
+
+create policy user_router_models_select_own on public.user_router_models
+  for select to authenticated
+  using (user_id = (select authz.uid_in('/user_router_models')));
+
+revoke all on function public.replace_user_router_models(uuid, text, text[]) from public, anon;
+grant execute on function public.replace_user_router_models(uuid, text, text[]) to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- quick_actions: open, own rows, pointing at a usable assistant skill
+-- ---------------------------------------------------------------------------
+
+alter table public.quick_actions enable row level security;
+
+revoke all on public.quick_actions from anon, authenticated;
+grant select, delete on public.quick_actions to authenticated;
+grant insert (
+  user_id, skill_id, name, prompt, document_upload, enabled, sort_order, surface
+) on public.quick_actions to authenticated;
+grant update (
+  skill_id, name, prompt, document_upload, enabled, sort_order, surface, updated_at
+) on public.quick_actions to authenticated;
+
+create policy quick_actions_select_own on public.quick_actions
+  for select to authenticated
+  using (user_id = (select authz.uid()));
+
+create policy quick_actions_insert_own on public.quick_actions
+  for insert to authenticated
+  with check (
+    user_id = (select authz.uid())
+    and authz.quick_action_skill_usable(skill_id)
+  );
+
+create policy quick_actions_update_own on public.quick_actions
+  for update to authenticated
+  using (user_id = (select authz.uid()))
+  with check (
+    user_id = (select authz.uid())
+    and authz.quick_action_skill_usable(skill_id)
+  );
+
+create policy quick_actions_delete_own on public.quick_actions
+  for delete to authenticated
+  using (user_id = (select authz.uid()));
+
+-- ---------------------------------------------------------------------------
+-- api_key_usage_daily: read only; written by record_api_key_usage
+-- ---------------------------------------------------------------------------
+
+alter table public.api_key_usage_daily enable row level security;
+alter table public.api_key_usage_batches enable row level security;
+
+revoke all on public.api_key_usage_daily from anon, authenticated;
+revoke all on public.api_key_usage_batches from anon, authenticated;
+grant select on public.api_key_usage_daily to authenticated;
+
+create policy api_key_usage_daily_select_visible on public.api_key_usage_daily
+  for select to authenticated
+  using (
+    (
+      user_id = (select authz.uid())
+      and (org_id is null or org_id in (select authz.org_ids()))
+    )
+    or org_id in (select authz.admin_org_ids())
+  );
+
+-- record_api_key_usage stays the worker's and the secret key's: a user could
+-- otherwise write any totals for anyone. It is already executable by
+-- service_role only; this keeps it that way on a re-run.
+revoke all on function public.record_api_key_usage(uuid, jsonb) from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- CourtListener reference index: public data, read only
+-- ---------------------------------------------------------------------------
+
+alter table public.courtlistener_citation_index enable row level security;
+alter table public.courtlistener_opinion_cluster_index enable row level security;
+
+revoke all on public.courtlistener_citation_index from anon, authenticated;
+revoke all on public.courtlistener_opinion_cluster_index from anon, authenticated;
+grant select on public.courtlistener_citation_index to authenticated;
+grant select on public.courtlistener_opinion_cluster_index to authenticated;
+
+create policy courtlistener_citation_index_select_all on public.courtlistener_citation_index
+  for select to authenticated
+  using (true);
+
+create policy courtlistener_opinion_cluster_index_select_all on public.courtlistener_opinion_cluster_index
+  for select to authenticated
+  using (true);
+
+-- ---------------------------------------------------------------------------
+-- Closed tables
+-- ---------------------------------------------------------------------------
+
+alter table public.user_api_keys enable row level security;
+alter table public.user_courtlistener_connections enable row level security;
+alter table public.auth_handoff_tickets enable row level security;
+alter table public.schema_migrations enable row level security;
+
+revoke all on public.user_api_keys from anon, authenticated;
+revoke all on public.user_courtlistener_connections from anon, authenticated;
+revoke all on public.auth_handoff_tickets from anon, authenticated;
+revoke all on public.schema_migrations from anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- Personal provider keys (lib/providerCredentials/store.ts, enabled.ts)
+-- ---------------------------------------------------------------------------
+--
+-- The key is encrypted by the backend (AES-256-GCM, a secret the database
+-- never sees); these functions store and return the ciphertext of the
+-- caller's own rows only.
+
+create or replace function public.user_api_key_rows(p_user_id uuid)
+returns table (
+  id uuid,
+  provider text,
+  encrypted_key text,
+  iv text,
+  auth_tag text,
+  settings jsonb,
+  enabled boolean
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  return query
+    select k.id, k.provider, k.encrypted_key, k.iv, k.auth_tag, k.settings, k.enabled
+    from public.user_api_keys k
+    where k.user_id = p_user_id;
+end;
+$$;
+
+-- Save or replace a key; a new key is a request to use it, so it is enabled.
+create or replace function public.save_user_api_key(
+  p_user_id uuid,
+  p_provider text,
+  p_encrypted_key text,
+  p_iv text,
+  p_auth_tag text,
+  p_settings jsonb
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  if coalesce(p_encrypted_key, '') = '' or coalesce(p_iv, '') = '' or coalesce(p_auth_tag, '') = '' then
+    raise exception 'an encrypted key, iv and tag are required' using errcode = '22023';
+  end if;
+  insert into public.user_api_keys as k (
+    user_id, provider, encrypted_key, iv, auth_tag, settings, enabled, updated_at
+  )
+  values (
+    p_user_id, p_provider, p_encrypted_key, p_iv, p_auth_tag, p_settings, true, now()
+  )
+  on conflict (user_id, provider) do update
+    set encrypted_key = excluded.encrypted_key,
+        iv = excluded.iv,
+        auth_tag = excluded.auth_tag,
+        settings = excluded.settings,
+        enabled = true,
+        updated_at = now();
+end;
+$$;
+
+create or replace function public.delete_user_api_key(p_user_id uuid, p_provider text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  delete from public.user_api_keys
+  where user_id = p_user_id and provider = p_provider;
+end;
+$$;
+
+-- Change the setting saved with a key; false when there is no saved key.
+create or replace function public.update_user_api_key_settings(
+  p_user_id uuid,
+  p_provider text,
+  p_settings jsonb
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_count integer;
+begin
+  perform authz.assert_actor(p_user_id);
+  if p_settings is null then
+    raise exception 'settings are required' using errcode = '22023';
+  end if;
+  update public.user_api_keys
+     set settings = p_settings, updated_at = now()
+   where user_id = p_user_id and provider = p_provider;
+  get diagnostics v_count = row_count;
+  return v_count > 0;
+end;
+$$;
+
+-- Turn a saved key on or off (setApiKeyEnabledFor). Only a row that still has
+-- its key can be turned on; turning on a row whose key the idle cleanup
+-- erased removes it. Returns 'updated', 'removed' or 'not_found'.
+create or replace function public.set_user_api_key_enabled(
+  p_user_id uuid,
+  p_provider text,
+  p_enabled boolean
+)
+returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_count integer;
+begin
+  perform authz.assert_actor(p_user_id);
+  if p_enabled is null then
+    raise exception 'p_enabled is required' using errcode = '22023';
+  end if;
+  update public.user_api_keys
+     set enabled = p_enabled, updated_at = now()
+   where user_id = p_user_id
+     and provider = p_provider
+     and (not p_enabled or encrypted_key is not null);
+  get diagnostics v_count = row_count;
+  if v_count > 0 then
+    return 'updated';
+  end if;
+  if p_enabled then
+    delete from public.user_api_keys
+     where user_id = p_user_id
+       and provider = p_provider
+       and encrypted_key is null;
+    get diagnostics v_count = row_count;
+    if v_count > 0 then
+      return 'removed';
+    end if;
+  end if;
+  return 'not_found';
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- CourtListener connector (user_courtlistener_connections)
+-- ---------------------------------------------------------------------------
+
+-- The caller's connection for one workspace (p_org_id null is Personal).
+create or replace function public.courtlistener_connection_row(p_user_id uuid, p_org_id uuid)
+returns table (id uuid, enabled boolean, encrypted_key text, iv text, auth_tag text)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  return query
+    select c.id, c.enabled, c.encrypted_key, c.iv, c.auth_tag
+    from public.user_courtlistener_connections c
+    where c.user_id = p_user_id
+      and c.org_id is not distinct from p_org_id;
+end;
+$$;
+
+-- Change the switch (p_enabled, null keeps it), the token (p_set_token: the
+-- three encrypted parts, or all null to remove it), or both, creating the
+-- connection on first use. An organization must be one the caller belongs
+-- to (the membership foreign key requires it too).
+create or replace function public.save_courtlistener_connection(
+  p_user_id uuid,
+  p_org_id uuid,
+  p_enabled boolean,
+  p_set_token boolean,
+  p_encrypted_key text,
+  p_iv text,
+  p_auth_tag text
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  if p_org_id is not null
+     and not authz.is_trusted_caller()
+     and p_org_id not in (select authz.org_ids()) then
+    raise exception 'not a member of this organization' using errcode = '42501';
+  end if;
+  if coalesce(p_set_token, false)
+     and not ((p_encrypted_key is null and p_iv is null and p_auth_tag is null)
+          or (coalesce(p_encrypted_key, '') <> '' and coalesce(p_iv, '') <> '' and coalesce(p_auth_tag, '') <> '')) then
+    raise exception 'a token is all three encrypted parts or none' using errcode = '22023';
+  end if;
+  insert into public.user_courtlistener_connections as c (
+    user_id, org_id, enabled, encrypted_key, iv, auth_tag, updated_at
+  )
+  values (
+    p_user_id,
+    p_org_id,
+    coalesce(p_enabled, true),
+    case when coalesce(p_set_token, false) then p_encrypted_key end,
+    case when coalesce(p_set_token, false) then p_iv end,
+    case when coalesce(p_set_token, false) then p_auth_tag end,
+    now()
+  )
+  on conflict (user_id, org_id) do update
+    set enabled = coalesce(p_enabled, c.enabled),
+        encrypted_key = case when coalesce(p_set_token, false) then excluded.encrypted_key else c.encrypted_key end,
+        iv = case when coalesce(p_set_token, false) then excluded.iv else c.iv end,
+        auth_tag = case when coalesce(p_set_token, false) then excluded.auth_tag else c.auth_tag end,
+        updated_at = now();
+end;
+$$;
+
+-- Record that a stored credential of the caller's was used (at most once an
+-- hour; recordStoredCredentialUse in lib/storedCredentials.ts). Only the
+-- accounts domain's credential tables.
+create or replace function public.record_own_credential_use(p_table text, p_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_trusted boolean := authz.is_trusted_caller();
+  v_uid uuid := authz.uid();
+begin
+  if not v_trusted and v_uid is null then
+    raise exception 'needs a signed-in caller' using errcode = '42501';
+  end if;
+  if p_table = 'user_api_keys' then
+    update public.user_api_keys
+       set last_used_at = now()
+     where id = p_id
+       and (v_trusted or user_id = v_uid)
+       and (last_used_at is null or last_used_at < now() - interval '1 hour');
+  elsif p_table = 'user_courtlistener_connections' then
+    update public.user_courtlistener_connections
+       set last_used_at = now()
+     where id = p_id
+       and (v_trusted or user_id = v_uid)
+       and (last_used_at is null or last_used_at < now() - interval '1 hour');
+  else
+    raise exception 'unknown credential table' using errcode = '22023';
+  end if;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Word add-in sign-in handoff (lib/authHandoff.ts)
+-- ---------------------------------------------------------------------------
+
+-- Store a one-shot ticket for the caller's own session (issueAuthHandoff).
+-- The session is encrypted by the backend with a secret the database never
+-- sees; only the ticket's SHA-256 is stored. Expired tickets are cleared.
+create or replace function public.issue_auth_handoff(
+  p_user_id uuid,
+  p_ticket_hash text,
+  p_request_id text,
+  p_origin text,
+  p_encrypted_session text,
+  p_session_iv text,
+  p_session_tag text,
+  p_ttl_seconds integer
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  if p_ticket_hash is null or p_ticket_hash !~ '^[0-9a-f]{64}$' then
+    raise exception 'invalid ticket hash' using errcode = '22023';
+  end if;
+  delete from public.auth_handoff_tickets where expires_at < now();
+  insert into public.auth_handoff_tickets (
+    user_id, ticket_hash, request_id, origin,
+    encrypted_session, session_iv, session_tag, expires_at
+  )
+  values (
+    p_user_id, p_ticket_hash, p_request_id, p_origin,
+    p_encrypted_session, p_session_iv, p_session_tag,
+    now() + make_interval(secs => least(300, greatest(30, coalesce(p_ttl_seconds, 120))))
+  );
+end;
+$$;
+
+revoke all on function public.user_api_key_rows(uuid) from public, anon;
+revoke all on function public.save_user_api_key(uuid, text, text, text, text, jsonb) from public, anon;
+revoke all on function public.delete_user_api_key(uuid, text) from public, anon;
+revoke all on function public.update_user_api_key_settings(uuid, text, jsonb) from public, anon;
+revoke all on function public.set_user_api_key_enabled(uuid, text, boolean) from public, anon;
+revoke all on function public.courtlistener_connection_row(uuid, uuid) from public, anon;
+revoke all on function public.save_courtlistener_connection(uuid, uuid, boolean, boolean, text, text, text) from public, anon;
+revoke all on function public.record_own_credential_use(text, uuid) from public, anon;
+revoke all on function public.issue_auth_handoff(uuid, text, text, text, text, text, text, integer) from public, anon;
+
+grant execute on function
+  public.user_api_key_rows(uuid),
+  public.save_user_api_key(uuid, text, text, text, text, jsonb),
+  public.delete_user_api_key(uuid, text),
+  public.update_user_api_key_settings(uuid, text, jsonb),
+  public.set_user_api_key_enabled(uuid, text, boolean),
+  public.courtlistener_connection_row(uuid, uuid),
+  public.save_courtlistener_connection(uuid, uuid, boolean, boolean, text, text, text),
+  public.record_own_credential_use(text, uuid),
+  public.issue_auth_handoff(uuid, text, text, text, text, text, text, integer)
+to authenticated, service_role;
+
+-- ---- 20261229_16_rls_documents.sql ----
 
 -- Documents, the library and uploads, as the signed-in user.
 --
@@ -17403,7 +17902,7 @@ notify pgrst, 'reload schema';
 --                           a trigger; keys, sizes and ids are not writable
 --   upload_processing_jobs  closed (a queue)
 --
--- Depends on 20261216_01 and 20261216_02. Safe to re-run.
+-- Depends on 20261229_11_authz_request_identity.sql. Safe to re-run.
 
 -- ---------------------------------------------------------------------------
 -- Verdict helpers
@@ -17811,8 +18310,6 @@ begin
   return new;
 end;
 $$;
-
-drop trigger if exists documents_guard_user_update on public.documents;
 drop function if exists public.documents_guard_user_update();
 
 revoke all on function
@@ -17823,27 +18320,26 @@ revoke all on function
   public.documents_validate_user_move()
 from public, anon, authenticated;
 
-drop trigger if exists documents_sync_project_org on public.documents;
 create trigger documents_sync_project_org
   before insert or update of project_id, org_id on public.documents
   for each row execute function public.documents_sync_project_org_id();
 
 drop trigger if exists require_active_organization on public.documents;
+
 create trigger require_active_organization
   before insert or update of org_id on public.documents
   for each row execute function public.documents_require_active_organization();
 
 drop trigger if exists clear_org_private_item_access on public.documents;
+
 create trigger clear_org_private_item_access
   after delete or update on public.documents
   for each row execute function public.documents_clear_org_private_item_access();
 
-drop trigger if exists org_archive_cleanup on public.documents;
 create trigger org_archive_cleanup
   after delete on public.documents
   for each row execute function public.documents_org_archive_deleted_item();
 
-drop trigger if exists documents_validate_user_move on public.documents;
 create trigger documents_validate_user_move
   before update on public.documents
   for each row execute function public.documents_validate_user_move();
@@ -17864,12 +18360,6 @@ grant update (
   project_id, org_id, status, folder_id, library_folder_id, updated_at
 ) on public.documents to authenticated;
 
--- The same verdict as authz.document_role, as a union of indexable sets so a
--- listing does not call a per-row function over the table: a project's
--- documents follow the project, a skill's follow the skill, a standalone
--- document is its uploader's (in Personal or a workspace they still belong
--- to), plus standalone documents opened through private-content access.
-drop policy if exists documents_select_member on public.documents;
 create policy documents_select_member on public.documents
   for select to authenticated
   using (
@@ -17889,7 +18379,6 @@ create policy documents_select_member on public.documents
     )
   );
 
-drop policy if exists documents_insert_editor on public.documents;
 create policy documents_insert_editor on public.documents
   for insert to authenticated
   with check (
@@ -17900,7 +18389,6 @@ create policy documents_insert_editor on public.documents
     )
   );
 
-drop policy if exists documents_update_editor on public.documents;
 create policy documents_update_editor on public.documents
   for update to authenticated
   using (authz.document_editable(id))
@@ -17911,7 +18399,6 @@ create policy documents_update_editor on public.documents
     )
   );
 
-drop policy if exists documents_delete_manager on public.documents;
 create policy documents_delete_manager on public.documents
   for delete to authenticated
   using (authz.document_can_delete(id));
@@ -17926,14 +18413,10 @@ revoke all on public.document_versions from anon, authenticated;
 grant select on public.document_versions to authenticated;
 grant update (filename) on public.document_versions to authenticated;
 
-drop policy if exists document_versions_select_member on public.document_versions;
 create policy document_versions_select_member on public.document_versions
   for select to authenticated
   using (exists (select 1 from public.documents d where d.id = document_id));
 
--- Renaming a version is content.edit (documents.versions renameVersion,
--- documents.rename). Every other column is written by the functions below.
-drop policy if exists document_versions_update_editor on public.document_versions;
 create policy document_versions_update_editor on public.document_versions
   for update to authenticated
   using (authz.document_editable(document_id))
@@ -17953,12 +18436,10 @@ grant insert (
 ) on public.document_edits to authenticated;
 grant update (status, resolved_at) on public.document_edits to authenticated;
 
-drop policy if exists document_edits_select_member on public.document_edits;
 create policy document_edits_select_member on public.document_edits
   for select to authenticated
   using (exists (select 1 from public.documents d where d.id = document_id));
 
-drop policy if exists document_edits_insert_editor on public.document_edits;
 create policy document_edits_insert_editor on public.document_edits
   for insert to authenticated
   with check (
@@ -17967,7 +18448,6 @@ create policy document_edits_insert_editor on public.document_edits
     and authz.version_in_document(version_id, document_id)
   );
 
-drop policy if exists document_edits_update_editor on public.document_edits;
 create policy document_edits_update_editor on public.document_edits
   for update to authenticated
   using (authz.document_editable(document_id))
@@ -17982,7 +18462,6 @@ alter table public.document_version_texts enable row level security;
 revoke all on public.document_version_texts from anon, authenticated;
 grant select on public.document_version_texts to authenticated;
 
-drop policy if exists document_version_texts_select_member on public.document_version_texts;
 create policy document_version_texts_select_member on public.document_version_texts
   for select to authenticated
   using (exists (select 1 from public.document_versions v where v.id = version_id));
@@ -18000,9 +18479,6 @@ grant insert (user_id, library_kind, name, parent_folder_id, org_id)
 grant update (name, parent_folder_id, updated_at)
   on public.library_folders to authenticated;
 
--- A library folder is its owner's alone, in Personal or in a workspace they
--- still belong to.
-drop policy if exists library_folders_select_owner on public.library_folders;
 create policy library_folders_select_owner on public.library_folders
   for select to authenticated
   using (
@@ -18010,7 +18486,6 @@ create policy library_folders_select_owner on public.library_folders
     and (org_id is null or org_id in (select authz.org_ids()))
   );
 
-drop policy if exists library_folders_insert_owner on public.library_folders;
 create policy library_folders_insert_owner on public.library_folders
   for insert to authenticated
   with check (
@@ -18022,7 +18497,6 @@ create policy library_folders_insert_owner on public.library_folders
     )
   );
 
-drop policy if exists library_folders_update_owner on public.library_folders;
 create policy library_folders_update_owner on public.library_folders
   for update to authenticated
   using (
@@ -18041,7 +18515,6 @@ create policy library_folders_update_owner on public.library_folders
     )
   );
 
-drop policy if exists library_folders_delete_owner on public.library_folders;
 create policy library_folders_delete_owner on public.library_folders
   for delete to authenticated
   using (
@@ -18209,12 +18682,10 @@ revoke all on function
   public.upload_session_files_guard_user_update()
 from public, anon, authenticated;
 
-drop trigger if exists upload_sessions_guard_user_update on public.upload_sessions;
 create trigger upload_sessions_guard_user_update
   before update on public.upload_sessions
   for each row execute function public.upload_sessions_guard_user_update();
 
-drop trigger if exists upload_session_files_guard_user_update on public.upload_session_files;
 create trigger upload_session_files_guard_user_update
   before update on public.upload_session_files
   for each row execute function public.upload_session_files_guard_user_update();
@@ -18234,18 +18705,15 @@ grant select on public.upload_session_files to authenticated;
 grant update (status, error_code, observed_size_bytes, etag, updated_at)
   on public.upload_session_files to authenticated;
 
-drop policy if exists upload_sessions_select_owner on public.upload_sessions;
 create policy upload_sessions_select_owner on public.upload_sessions
   for select to authenticated
   using (user_id = (select authz.uid()));
 
-drop policy if exists upload_sessions_update_owner on public.upload_sessions;
 create policy upload_sessions_update_owner on public.upload_sessions
   for update to authenticated
   using (user_id = (select authz.uid()))
   with check (user_id = (select authz.uid()));
 
-drop policy if exists upload_session_files_select_owner on public.upload_session_files;
 create policy upload_session_files_select_owner on public.upload_session_files
   for select to authenticated
   using (
@@ -18254,7 +18722,6 @@ create policy upload_session_files_select_owner on public.upload_session_files
     )
   );
 
-drop policy if exists upload_session_files_update_owner on public.upload_session_files;
 create policy upload_session_files_update_owner on public.upload_session_files
   for update to authenticated
   using (
@@ -18268,9 +18735,6 @@ create policy upload_session_files_update_owner on public.upload_session_files
     )
   );
 
--- Record the uploader's CONFIRMED address only. The worker re-authorizes the
--- destination with it (grants and shares match on email), so an address the
--- account has not confirmed must not be captured.
 revoke all on function public.capture_upload_session_user_email() from public, anon, authenticated;
 
 -- ---------------------------------------------------------------------------
@@ -18637,13 +19101,6 @@ grant execute on function
   public.find_document_text(text, text, text, text, text, uuid, uuid, uuid, integer, integer)
 to authenticated, service_role;
 
--- ---------------------------------------------------------------------------
--- Library listing and folder paths
--- ---------------------------------------------------------------------------
---
--- Invoker functions: as a user they read documents, versions and folders
--- through the policies above, and the guard binds p_user_id to the caller.
-
 revoke all on function
   public.search_library_documents(text, text, integer, integer, text, text, text, text, text),
   public.get_library_filter_options(text, text, text),
@@ -18657,14 +19114,12 @@ grant execute on function
   public.resolve_library_folder_path(uuid, text, uuid, text[], text, uuid)
 to authenticated, service_role;
 
-notify pgrst, 'reload schema';
-
--- ---- 20261216_14_rls_chats.sql ----
+-- ---- 20261229_17_rls_chats.sql ----
 
 -- Row-level security for assistant chats, Word add-in chats and memory.
 --
 -- In DB_ACCESS_MODE=user a request reaches these tables as the signed-in user
--- (see 20261216_01_authz_foundation.sql). This file decides what that user can
+-- (see 20261229_11_authz_request_identity.sql). This file decides what that user can
 -- touch, table by table, and makes the functions request paths call safe to
 -- call as that user.
 --
@@ -18691,7 +19146,7 @@ notify pgrst, 'reload schema';
 --   assistant_turn_runs (new)    closed: binds assistant-message writes to a
 --                                turn the caller started
 --
--- Depends on 20261216_01 and 20261216_02. Safe to re-run.
+-- Depends on 20261229_11_authz_request_identity.sql. Safe to re-run.
 
 -- ---------------------------------------------------------------------------
 -- 1. Verdict helpers for policies
@@ -18959,10 +19414,6 @@ revoke all on function public.chats_overview_rows(text, text, integer, integer, 
 grant execute on function public.chats_overview_rows(text, text, integer, integer, timestamptz, uuid, text)
   to service_role;
 
--- The /rpc entry point keeps its signature and result. It is now bound to
--- the caller: a signed-in user may list only their own chats, with their own
--- confirmed address (or none). It reads tables the user cannot read, so it
--- runs as its owner.
 revoke all on function public.get_chats_overview(text, text, integer, integer, timestamptz, uuid, text)
   from public, anon;
 grant execute on function public.get_chats_overview(text, text, integer, integer, timestamptz, uuid, text)
@@ -19115,32 +19566,30 @@ revoke all on function
   public.chats_guard_user_update()
 from public, anon, authenticated;
 
-drop trigger if exists chats_sync_project_org on public.chats;
 create trigger chats_sync_project_org
   before insert or update of project_id, org_id on public.chats
   for each row execute function public.chats_sync_project_org();
 
 drop trigger if exists require_active_organization on public.chats;
+
 create trigger require_active_organization
   before insert or update of org_id on public.chats
   for each row execute function public.chats_require_active_organization();
 
-drop trigger if exists chats_cleanup_direct_grants on public.chats;
 create trigger chats_cleanup_direct_grants
   after insert or update of project_id, org_id on public.chats
   for each row execute function public.chats_cleanup_direct_grants();
 
 drop trigger if exists clear_org_private_item_access on public.chats;
+
 create trigger clear_org_private_item_access
   after delete or update on public.chats
   for each row execute function public.chats_clear_org_private_item_access();
 
-drop trigger if exists org_archive_cleanup on public.chats;
 create trigger org_archive_cleanup
   after delete on public.chats
   for each row execute function public.chats_org_archive_cleanup();
 
-drop trigger if exists chats_guard_user_update on public.chats;
 create trigger chats_guard_user_update
   before update of title on public.chats
   for each row execute function public.chats_guard_user_update();
@@ -19173,15 +19622,6 @@ grant insert (user_id, project_id, org_id, model, reasoning_level)
 grant update (title, model, reasoning_level) on public.chats to authenticated;
 grant delete on public.chats to authenticated;
 
--- Read: ensureChatAccess. A project chat takes the project's role; a
--- standalone chat in a team organization is its author's (while a member)
--- plus named grants to members; a personal chat is its creator's plus
--- direct grants by email; an owner or permitted admin may open private
--- content. The set check comes first: it is computed once per statement and
--- answers every row. The second branch, a per-row check, is reached only for
--- the caller's own row as it is inserted (INSERT ... RETURNING), which the
--- set computed before the insert cannot contain.
-drop policy if exists chats_select_member on public.chats;
 create policy chats_select_member on public.chats
   for select to authenticated
   using (
@@ -19191,10 +19631,6 @@ create policy chats_select_member on public.chats
       and authz.chat_row_role(id, user_id, project_id, org_id) is not null)
   );
 
--- Create: createChat / prepareChatStream. In a project the author needs
--- content.edit there; standalone it is filed in Personal or in a team
--- organization the author belongs to.
-drop policy if exists chats_insert_author on public.chats;
 create policy chats_insert_author on public.chats
   for insert to authenticated
   with check (
@@ -19206,16 +19642,11 @@ create policy chats_insert_author on public.chats
     end
   );
 
--- Settings: model and reasoning are content.edit; the title is guarded by
--- chats_guard_user_update (owners, or the first title of an untitled chat).
-drop policy if exists chats_update_editor on public.chats;
 create policy chats_update_editor on public.chats
   for update to authenticated
   using (authz.role_at_least(authz.chat_role(id), 'editor'))
   with check (authz.role_at_least(authz.chat_role(id), 'editor'));
 
--- Delete: owners delete any chat; an editor may delete a chat they started.
-drop policy if exists chats_delete_owner_or_author on public.chats;
 create policy chats_delete_owner_or_author on public.chats
   for delete to authenticated
   using (
@@ -19229,7 +19660,6 @@ create policy chats_delete_owner_or_author on public.chats
 -- anyone who can see the chat). Written only by the functions below.
 grant select on public.chat_access_grants to authenticated;
 
-drop policy if exists chat_access_grants_select_member on public.chat_access_grants;
 create policy chat_access_grants_select_member on public.chat_access_grants
   for select to authenticated
   using (chat_id in (select authz.chat_ids()));
@@ -19242,12 +19672,10 @@ grant select on public.chat_messages to authenticated;
 grant insert (id, chat_id, role, content, files, skill, playbook, author_user_id)
   on public.chat_messages to authenticated;
 
-drop policy if exists chat_messages_select_member on public.chat_messages;
 create policy chat_messages_select_member on public.chat_messages
   for select to authenticated
   using (chat_id in (select authz.chat_ids()));
 
-drop policy if exists chat_messages_insert_editor on public.chat_messages;
 create policy chat_messages_insert_editor on public.chat_messages
   for insert to authenticated
   with check (
@@ -19267,9 +19695,8 @@ create policy chat_messages_insert_editor on public.chat_messages
 -- run the caller owns: never for another user's message, never for a message
 -- whose turn has ended, and never as a direct table write.
 --
--- NOTE: every call still has to pass PostgREST with a JWT that has not
--- expired. A run does not extend a token by itself: the backend exchanges
--- it while the run is open (public.run_token_renewable).
+-- NOTE: every call still has to come with a credential the database accepts:
+-- a run does not extend a session or a token by itself.
 
 create table if not exists public.assistant_turn_runs (
   message_id uuid primary key,
@@ -19523,11 +19950,6 @@ grant execute on function
   public.discard_rejected_chat_input(uuid, uuid, uuid)
 to authenticated, service_role;
 
--- Appending to a stored answer (the stop label after a save, a continued
--- ask_inputs turn, approved connector results). The author check was always
--- there; a signed-in caller must also hold an open run for that message.
--- The single-use answer to an ask_inputs pause. Its success reopens the
--- paused turn's run for the continuation that follows.
 revoke all on function
   public.append_chat_assistant_events(uuid, uuid, uuid, jsonb, jsonb),
   public.append_chat_ask_inputs_response(uuid, uuid, uuid, text, jsonb)
@@ -19544,7 +19966,6 @@ grant select on public.chat_subagent_runs to authenticated;
 grant insert (chat_id, message_id, delegation_id, user_id, status, transcript)
   on public.chat_subagent_runs to authenticated;
 
-drop policy if exists chat_subagent_runs_select_own on public.chat_subagent_runs;
 create policy chat_subagent_runs_select_own on public.chat_subagent_runs
   for select to authenticated
   using (
@@ -19552,7 +19973,6 @@ create policy chat_subagent_runs_select_own on public.chat_subagent_runs
     and chat_id in (select authz.chat_ids())
   );
 
-drop policy if exists chat_subagent_runs_insert_own_turn on public.chat_subagent_runs;
 create policy chat_subagent_runs_insert_own_turn on public.chat_subagent_runs
   for insert to authenticated
   with check (
@@ -19722,17 +20142,14 @@ grant select on public.word_documents to authenticated;
 grant insert (user_id, client_document_id, updated_at) on public.word_documents to authenticated;
 grant update (user_id, client_document_id, updated_at) on public.word_documents to authenticated;
 
-drop policy if exists word_documents_select_own on public.word_documents;
 create policy word_documents_select_own on public.word_documents
   for select to authenticated
   using (user_id = (select authz.uid()));
 
-drop policy if exists word_documents_insert_own on public.word_documents;
 create policy word_documents_insert_own on public.word_documents
   for insert to authenticated
   with check (user_id = (select authz.uid()));
 
-drop policy if exists word_documents_update_own on public.word_documents;
 create policy word_documents_update_own on public.word_documents
   for update to authenticated
   using (user_id = (select authz.uid()))
@@ -19745,12 +20162,10 @@ grant insert (word_document_id, user_id, org_id, model, reasoning_level)
 grant update (title, model, reasoning_level, updated_at) on public.word_chats to authenticated;
 grant delete on public.word_chats to authenticated;
 
-drop policy if exists word_chats_select_own on public.word_chats;
 create policy word_chats_select_own on public.word_chats
   for select to authenticated
   using (user_id = (select authz.uid()) and authz.workspace_reachable(org_id));
 
-drop policy if exists word_chats_insert_own on public.word_chats;
 create policy word_chats_insert_own on public.word_chats
   for insert to authenticated
   with check (
@@ -19762,13 +20177,11 @@ create policy word_chats_insert_own on public.word_chats
     )
   );
 
-drop policy if exists word_chats_update_own on public.word_chats;
 create policy word_chats_update_own on public.word_chats
   for update to authenticated
   using (user_id = (select authz.uid()) and authz.workspace_reachable(org_id))
   with check (user_id = (select authz.uid()) and authz.workspace_reachable(org_id));
 
-drop policy if exists word_chats_delete_own on public.word_chats;
 create policy word_chats_delete_own on public.word_chats
   for delete to authenticated
   using (user_id = (select authz.uid()) and authz.workspace_reachable(org_id));
@@ -19778,12 +20191,10 @@ grant select on public.word_chat_messages to authenticated;
 grant insert (id, chat_id, role, content, files, skill, playbook, author_user_id)
   on public.word_chat_messages to authenticated;
 
-drop policy if exists word_chat_messages_select_own on public.word_chat_messages;
 create policy word_chat_messages_select_own on public.word_chat_messages
   for select to authenticated
   using (chat_id in (select authz.word_chat_ids()));
 
-drop policy if exists word_chat_messages_insert_own on public.word_chat_messages;
 create policy word_chat_messages_insert_own on public.word_chat_messages
   for insert to authenticated
   with check (
@@ -19805,7 +20216,6 @@ grant update (
   error_code, error_message, applied_at, resolved_at, updated_at
 ) on public.word_document_edits to authenticated;
 
-drop policy if exists word_document_edits_select_own on public.word_document_edits;
 create policy word_document_edits_select_own on public.word_document_edits
   for select to authenticated
   using (
@@ -19815,7 +20225,6 @@ create policy word_document_edits_select_own on public.word_document_edits
     )
   );
 
-drop policy if exists word_document_edits_insert_own on public.word_document_edits;
 create policy word_document_edits_insert_own on public.word_document_edits
   for insert to authenticated
   with check (
@@ -19826,7 +20235,6 @@ create policy word_document_edits_insert_own on public.word_document_edits
     )
   );
 
-drop policy if exists word_document_edits_update_own on public.word_document_edits;
 create policy word_document_edits_update_own on public.word_document_edits
   for update to authenticated
   using (
@@ -19864,7 +20272,6 @@ revoke all on public.memory_consolidation_results from anon, authenticated;
 -- a project's memory is read by whoever can open the project.
 grant select on public.memory_files to authenticated;
 
-drop policy if exists memory_files_select_owner on public.memory_files;
 create policy memory_files_select_owner on public.memory_files
   for select to authenticated
   using (
@@ -20026,15 +20433,6 @@ $$;
 
 grant execute on function authz.assert_memory_file_manager(uuid) to authenticated, service_role;
 
--- write_memory_file: a signed-in caller writes only by hand ('manual'), as
--- themselves, into a file they may edit (their own, or a project's as an
--- editor), with none of the curator's fencing arguments.
--- Conversation turn bookkeeping. The actor is the caller, the conversation
--- one the caller may write to.
--- Releasing a turn: only the caller's own lease.
--- Scheduling the curator after a saved turn: the caller schedules their own
--- turn, in a conversation they may write to, and names a project to curate
--- only when they may edit it.
 -- Organization content purge (DELETE /orgs/:orgId/data/:kind, owner only).
 -- The chats and memory files it reaches belong to other members, so a
 -- signed-in owner reaches them only through these.
@@ -20147,9 +20545,7 @@ from public, anon, authenticated;
 revoke all on function public.workspace_matches(text, uuid) from public, anon;
 grant execute on function public.workspace_matches(text, uuid) to authenticated, service_role;
 
-notify pgrst, 'reload schema';
-
--- ---- 20261216_15_rls_skills.sql ----
+-- ---- 20261229_18_rls_skills.sql ----
 
 -- Skills: row-level security for user requests.
 --
@@ -20179,7 +20575,7 @@ notify pgrst, 'reload schema';
 --                                   hands the key to the backend.
 --   hidden_skills, skill_addons     closed: no request path uses them.
 --
--- Depends on 20261216_01 and 20261216_02. Safe to re-run.
+-- Depends on 20261229_11_authz_request_identity.sql. Safe to re-run.
 
 -- ---------------------------------------------------------------------------
 -- Verdict helpers
@@ -20203,29 +20599,6 @@ as $$
       and o.deleted_at is null
       and o.kind <> 'personal'
   );
-$$;
-
--- The caller's role on a skill's instructions and assets (skillContentRole):
--- an organization-wide skill runs in other members' assistants, so only its
--- creator and the organization's admins may change what it says, whatever
--- grant anybody else holds. Everyone else who can open it reads it.
-create or replace function authz.skill_content_role(p_skill_id uuid)
-returns text
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select case
-    when w.visibility = 'organization'
-      and w.user_id is distinct from authz.uid()
-      and not authz.is_org_admin(w.org_id)
-      and authz.skill_role(w.id) is not null
-    then 'viewer'
-    else authz.skill_role(w.id)
-  end
-  from public.skills w
-  where w.id = p_skill_id;
 $$;
 
 -- Small per-caller sets for the skills read policy. A policy that asks
@@ -20332,7 +20705,6 @@ as $$
 $$;
 
 revoke all on function authz.skill_org_assignable(uuid) from public, anon;
-revoke all on function authz.skill_content_role(uuid) from public, anon;
 revoke all on function authz.skill_shared_ids() from public, anon;
 revoke all on function authz.skill_override_ids() from public, anon;
 revoke all on function authz.skill_denied_ids() from public, anon;
@@ -20341,7 +20713,6 @@ revoke all on function authz.skill_private_access_ids() from public, anon;
 revoke all on function authz.skill_is_ownerless(uuid) from public, anon;
 grant execute on function
   authz.skill_org_assignable(uuid),
-  authz.skill_content_role(uuid),
   authz.skill_shared_ids(),
   authz.skill_override_ids(),
   authz.skill_denied_ids(),
@@ -20522,26 +20893,25 @@ revoke all on function public.skills_cleanup_inherited_direct_grants() from publ
 revoke all on function public.skills_guard_user_update() from public, anon, authenticated;
 
 drop trigger if exists clear_org_private_item_access on public.skills;
+
 create trigger clear_org_private_item_access
   after delete or update on public.skills
   for each row execute function public.skills_clear_org_private_item_access();
 
-drop trigger if exists org_archive_cleanup on public.skills;
 create trigger org_archive_cleanup
   after delete on public.skills
   for each row execute function public.skills_org_archive_cleanup();
 
 drop trigger if exists require_active_organization on public.skills;
+
 create trigger require_active_organization
   before insert or update of org_id on public.skills
   for each row execute function public.skills_require_active_organization();
 
-drop trigger if exists skills_cleanup_direct_grants on public.skills;
 create trigger skills_cleanup_direct_grants
   after insert or update of org_id on public.skills
   for each row execute function public.skills_cleanup_inherited_direct_grants();
 
-drop trigger if exists skills_guard_user_update on public.skills;
 create trigger skills_guard_user_update
   before update on public.skills
   for each row execute function public.skills_guard_user_update();
@@ -20584,17 +20954,6 @@ grant update (
 ) on public.skills to authenticated;
 grant delete on public.skills to authenticated;
 
--- Every skill the caller can open: skill_access_role is not null, stated
--- over the row's columns and the caller's sets above.
---
---   not archived, and either
---   personal:      the creator, or shared with the caller's confirmed address;
---   organization:  in a live organization the caller belongs to, and
---                  the creator; or an organization owner, when it is public
---                  or has no Owner left; or an Owner/Editor/Viewer override;
---                  or public and not denied to the caller; or opened through
---                  audited private-content access.
-drop policy if exists skills_select_accessible on public.skills;
 create policy skills_select_accessible on public.skills
   for select to authenticated
   using (
@@ -20626,11 +20985,6 @@ create policy skills_select_accessible on public.skills
     )
   );
 
--- A new skill is the caller's own, personal or filed under a team
--- organization they belong to, an assistant or tabular skill with a title
--- (POST /skills; the table itself does not constrain type). It may claim
--- creator authorship only when it starts blank (createSkill).
-drop policy if exists skills_insert_own on public.skills;
 create policy skills_insert_own on public.skills
   for insert to authenticated
   with check (
@@ -20645,15 +20999,11 @@ create policy skills_insert_own on public.skills
     )
   );
 
--- Editors edit (content.edit). The guard trigger applies the finer rules.
-drop policy if exists skills_update_editor on public.skills;
 create policy skills_update_editor on public.skills
   for update to authenticated
   using (authz.role_at_least(authz.skill_role(id), 'editor'))
   with check (authz.role_at_least(authz.skill_role(id), 'editor'));
 
--- Owners delete (container.delete).
-drop policy if exists skills_delete_owner on public.skills;
 create policy skills_delete_owner on public.skills
   for delete to authenticated
   using (authz.skill_role(id) = 'owner');
@@ -20667,7 +21017,6 @@ create policy skills_delete_owner on public.skills
 
 grant select on public.skill_shares to authenticated;
 
-drop policy if exists skill_shares_select_accessible on public.skill_shares;
 create policy skill_shares_select_accessible on public.skill_shares
   for select to authenticated
   using (exists (select 1 from public.skills w where w.id = skill_id));
@@ -20680,7 +21029,6 @@ create policy skill_shares_select_accessible on public.skill_shares
 
 grant select on public.skill_org_access_overrides to authenticated;
 
-drop policy if exists skill_org_access_overrides_select_visible on public.skill_org_access_overrides;
 create policy skill_org_access_overrides_select_visible on public.skill_org_access_overrides
   for select to authenticated
   using (
@@ -20692,7 +21040,6 @@ create policy skill_org_access_overrides_select_visible on public.skill_org_acce
 
 grant select on public.default_skill_installations to authenticated;
 
-drop policy if exists default_skill_installations_select_own on public.default_skill_installations;
 create policy default_skill_installations_select_own on public.default_skill_installations
   for select to authenticated
   using (user_id = (select authz.uid()));
@@ -20708,7 +21055,6 @@ grant select (
   reviewed_at
 ) on public.skill_open_source_submissions to authenticated;
 
-drop policy if exists skill_open_source_submissions_select_own on public.skill_open_source_submissions;
 create policy skill_open_source_submissions_select_own on public.skill_open_source_submissions
   for select to authenticated
   using (submitted_by_user_id = (select authz.uid()));
@@ -20721,7 +21067,6 @@ create policy skill_open_source_submissions_select_own on public.skill_open_sour
 
 grant select on public.mike_skills to authenticated;
 
-drop policy if exists mike_skills_select_all on public.mike_skills;
 create policy mike_skills_select_all on public.mike_skills
   for select to authenticated
   using (true);
@@ -20735,7 +21080,6 @@ grant select (
   id, mike_skill_id, filename, file_type, size_bytes, content_hash, created_at
 ) on public.mike_skill_assets to authenticated;
 
-drop policy if exists mike_skill_assets_select_active_addon on public.mike_skill_assets;
 create policy mike_skill_assets_select_active_addon on public.mike_skill_assets
   for select to authenticated
   using (
@@ -20746,16 +21090,6 @@ create policy mike_skill_assets_select_active_addon on public.mike_skill_assets
         and s.distribution = 'addon'
     )
   );
-
--- ---------------------------------------------------------------------------
--- Listing functions: guarded, security definer
--- ---------------------------------------------------------------------------
---
--- They take the acting user as p_user_id / p_user_email. Each now binds those
--- to the caller (the worker and the secret key pass unchanged) and runs as
--- the definer, so it reads the grant and membership tables it needs without
--- the caller holding any right on them. Bodies are the live definitions,
--- unchanged apart from the guard.
 
 revoke all on function public.get_skills_overview(text, text, text) from public, anon;
 revoke all on function public.get_skills_overview(text, text, text, text, integer, integer, text, text, text, text, text, text, text) from public, anon;
@@ -20768,12 +21102,6 @@ grant execute on function
   public.get_skill_filter_options(text, text, text, text, text)
 to authenticated, service_role;
 
--- ---------------------------------------------------------------------------
--- Default skills
--- ---------------------------------------------------------------------------
-
--- Installs the default catalog skills a user does not have yet (GET /skills
--- and friends). The live body, bound to the caller.
 revoke all on function public.install_missing_default_skills(text) from public, anon;
 grant execute on function public.install_missing_default_skills(text) to authenticated, service_role;
 
@@ -21144,9 +21472,7 @@ revoke all on function public.get_skill_addon_asset_files(uuid, uuid) from publi
 grant execute on function public.get_skill_addon_asset_files(uuid, uuid)
   to authenticated, service_role;
 
-notify pgrst, 'reload schema';
-
--- ---- 20261216_16_rls_playbooks.sql ----
+-- ---- 20261229_19_rls_playbooks.sql ----
 
 -- Playbooks as the signed-in user.
 --
@@ -21173,7 +21499,7 @@ notify pgrst, 'reload schema';
 -- resolvePlaybookRole (src/modules/playbooks/playbooks.access.ts), reached
 -- for the caller through authz.playbook_role and authz.playbook_ids.
 --
--- Depends on 20261216_01_authz_foundation.sql and 20261216_02_authz_verdicts.sql.
+-- Depends on 20261229_11_authz_request_identity.sql.
 -- Safe to re-run.
 
 -- ---------------------------------------------------------------------------
@@ -21342,24 +21668,23 @@ alter table public.playbooks enable row level security;
 
 revoke all on public.playbooks from anon, authenticated;
 grant select on public.playbooks to authenticated;
+
 -- Not source_storage_key, source_filename or import_model: the import worker
 -- writes those with the file it stored.
 grant insert (
   id, user_id, org_id, visibility, name, description, content_json,
   created_at, updated_at
 ) on public.playbooks to authenticated;
+
 -- Not user_id or org_id: a playbook is never moved by its users.
 grant update (name, description, content_json, visibility, updated_at)
   on public.playbooks to authenticated;
 grant delete on public.playbooks to authenticated;
 
-drop policy if exists playbooks_select_member on public.playbooks;
 create policy playbooks_select_member on public.playbooks
   for select to authenticated
   using (id in (select authz.playbook_ids()));
 
--- Created by the caller, personally or in an organization they belong to.
-drop policy if exists playbooks_insert_creator on public.playbooks;
 create policy playbooks_insert_creator on public.playbooks
   for insert to authenticated
   with check (
@@ -21367,14 +21692,11 @@ create policy playbooks_insert_creator on public.playbooks
     and (org_id is null or authz.org_role(org_id) is not null)
   );
 
--- Editors change rules and details; visibility needs an owner (trigger below).
-drop policy if exists playbooks_update_editor on public.playbooks;
 create policy playbooks_update_editor on public.playbooks
   for update to authenticated
   using (authz.role_at_least(authz.playbook_role(id), 'editor'))
   with check (authz.role_at_least(authz.playbook_role(id), 'editor'));
 
-drop policy if exists playbooks_delete_owner on public.playbooks;
 create policy playbooks_delete_owner on public.playbooks
   for delete to authenticated
   using (authz.playbook_role(id) = 'owner');
@@ -21399,7 +21721,6 @@ $$;
 
 revoke all on function public.guard_playbook_visibility_change() from public, anon, authenticated;
 
-drop trigger if exists playbook_visibility_guard on public.playbooks;
 create trigger playbook_visibility_guard
   before update of visibility on public.playbooks
   for each row execute function public.guard_playbook_visibility_change();
@@ -21425,9 +21746,6 @@ grant update (status, error, completed_at, updated_at)
   on public.playbook_runs to authenticated;
 grant delete on public.playbook_runs to authenticated;
 
--- The caller's own runs, of playbooks the caller can still open: a run's
--- rules snapshot is its playbook's policy (see buildJsonExport).
-drop policy if exists playbook_runs_select_runner on public.playbook_runs;
 create policy playbook_runs_select_runner on public.playbook_runs
   for select to authenticated
   using (
@@ -21435,9 +21753,6 @@ create policy playbook_runs_select_runner on public.playbook_runs
     and playbook_id in (select authz.playbook_ids())
   );
 
--- A new run is running, of a playbook the caller can open, on a document the
--- caller can open.
-drop policy if exists playbook_runs_insert_runner on public.playbook_runs;
 create policy playbook_runs_insert_runner on public.playbook_runs
   for insert to authenticated
   with check (
@@ -21448,8 +21763,6 @@ create policy playbook_runs_insert_runner on public.playbook_runs
     and (document_id is null or authz.document_role(document_id) is not null)
   );
 
--- Only a running run, and only to running (heartbeat) or failed.
-drop policy if exists playbook_runs_update_runner on public.playbook_runs;
 create policy playbook_runs_update_runner on public.playbook_runs
   for update to authenticated
   using (user_id = (select authz.uid()) and status = 'running')
@@ -21458,7 +21771,6 @@ create policy playbook_runs_update_runner on public.playbook_runs
     and status in ('running', 'failed')
   );
 
-drop policy if exists playbook_runs_delete_runner on public.playbook_runs;
 create policy playbook_runs_delete_runner on public.playbook_runs
   for delete to authenticated
   using (user_id = (select authz.uid()));
@@ -21469,9 +21781,8 @@ create policy playbook_runs_delete_runner on public.playbook_runs
 --
 -- Request path: insert a running attempt and advance or fail it
 -- (beginPlaybookImport). The worker records the saved playbook (playbook_id
--- on completion) with the secret key. The importer may delete their own
--- attempts that have stopped (Privacy & Data, 20261218_13); organization
--- cleanup runs with the secret key or purge_org_playbooks.
+-- on completion) with the secret key. Deleting attempts is account or
+-- organization cleanup, which runs with the secret key or purge_org_playbooks.
 
 alter table public.playbook_imports enable row level security;
 
@@ -21484,16 +21795,10 @@ grant insert (
 grant update (stage, org_id, target_updated_at, status, error, completed_at, updated_at)
   on public.playbook_imports to authenticated;
 
-drop policy if exists playbook_imports_select_importer on public.playbook_imports;
 create policy playbook_imports_select_importer on public.playbook_imports
   for select to authenticated
   using (user_id = (select authz.uid()));
 
--- playbook_id names the playbook a replacement asked for, before the request
--- has checked it may edit it (a refused target is recorded as a failed
--- attempt). It holds that playbook only once target_updated_at is set, which
--- the update policy allows to editors alone.
-drop policy if exists playbook_imports_insert_importer on public.playbook_imports;
 create policy playbook_imports_insert_importer on public.playbook_imports
   for insert to authenticated
   with check (
@@ -21502,7 +21807,6 @@ create policy playbook_imports_insert_importer on public.playbook_imports
     and (org_id is null or authz.org_role(org_id) is not null)
   );
 
-drop policy if exists playbook_imports_update_importer on public.playbook_imports;
 create policy playbook_imports_update_importer on public.playbook_imports
   for update to authenticated
   using (user_id = (select authz.uid()) and status = 'running')
@@ -21525,15 +21829,10 @@ alter table public.playbook_sources enable row level security;
 revoke all on public.playbook_sources from anon, authenticated;
 grant select, delete on public.playbook_sources to authenticated;
 
-drop policy if exists playbook_sources_select_viewer on public.playbook_sources;
 create policy playbook_sources_select_viewer on public.playbook_sources
   for select to authenticated
   using (playbook_id in (select authz.playbook_ids()));
 
--- Deleting queues the stored file's cleanup (queue_playbook_storage_cleanup):
--- the key comes from the row, which only add_playbook_source and the worker
--- write.
-drop policy if exists playbook_sources_delete_editor on public.playbook_sources;
 create policy playbook_sources_delete_editor on public.playbook_sources
   for delete to authenticated
   using (authz.role_at_least(authz.playbook_role(playbook_id), 'editor'));
@@ -21623,9 +21922,6 @@ revoke all on public.playbook_org_access_overrides from anon, authenticated;
 grant select on public.playbook_shares to authenticated;
 grant select on public.playbook_org_access_overrides to authenticated;
 
--- The caller's own grants, and the recipients of a playbook the caller can
--- open (the people dialog lists them to every viewer).
-drop policy if exists playbook_shares_select_viewer on public.playbook_shares;
 create policy playbook_shares_select_viewer on public.playbook_shares
   for select to authenticated
   using (
@@ -21636,10 +21932,6 @@ create policy playbook_shares_select_viewer on public.playbook_shares
     or playbook_id in (select authz.playbook_ids())
   );
 
--- The caller's own override (deny included), every override of a playbook
--- the caller owns, and the non-deny overrides of one the caller can open:
--- who is walled off is for the playbook's owners to see.
-drop policy if exists playbook_org_access_overrides_select_viewer on public.playbook_org_access_overrides;
 create policy playbook_org_access_overrides_select_viewer on public.playbook_org_access_overrides
   for select to authenticated
   using (
@@ -21974,17 +22266,6 @@ $$;
 revoke all on function public.purge_org_playbooks(uuid, uuid) from public, anon;
 grant execute on function public.purge_org_playbooks(uuid, uuid) to authenticated, service_role;
 
--- ---------------------------------------------------------------------------
--- publish_playbook_review
--- ---------------------------------------------------------------------------
---
--- Completes a review: the run's findings and, for a Word document, the new
--- version with its tracked changes. Called from the request path when a chat
--- turn runs a review inline (run_playbook), and by the playbook.review
--- worker. Unchanged for the trusted path. For a user request it is bound to
--- the caller's own run, and the new version's storage path must be exactly
--- the one prepareDocumentReviewEdits (documents.reviewPublication.ts)
--- derives, on a document the caller may edit, with no other storage path.
 revoke all on function public.publish_playbook_review(uuid, uuid, text, jsonb, uuid, uuid, text, jsonb, jsonb) from public, anon;
 grant execute on function public.publish_playbook_review(uuid, uuid, text, jsonb, uuid, uuid, text, jsonb, jsonb)
   to authenticated, service_role;
@@ -22001,9 +22282,7 @@ grant execute on function public.publish_playbook_review(uuid, uuid, text, jsonb
 -- callable through /rpc.
 revoke all on function public.queue_playbook_storage_cleanup() from public, anon, authenticated;
 
-notify pgrst, 'reload schema';
-
--- ---- 20261216_17_rls_tabular.sql ----
+-- ---- 20261229_20_rls_tabular.sql ----
 
 -- Tabular reviews, as the signed-in user.
 --
@@ -22029,7 +22308,7 @@ notify pgrst, 'reload schema';
 --     feeding it (filterReadableReviewRows), and nothing can attach a
 --     document the caller cannot read (filterAccessibleDocumentIds).
 --
--- Depends on 20261216_01_authz_foundation.sql and 20261216_02_authz_verdicts.sql.
+-- Depends on 20261229_11_authz_request_identity.sql.
 -- Safe to re-run.
 
 -- ---------------------------------------------------------------------------
@@ -22553,34 +22832,30 @@ revoke all on function
   public.tabular_reviews_user_write_guard()
 from public, anon, authenticated;
 
-drop trigger if exists tabular_reviews_sync_project_org on public.tabular_reviews;
 create trigger tabular_reviews_sync_project_org
   before insert or update of project_id, org_id on public.tabular_reviews
   for each row execute function public.tabular_reviews_sync_project_org();
 
 drop trigger if exists require_active_organization on public.tabular_reviews;
+
 create trigger require_active_organization
   before insert or update of org_id on public.tabular_reviews
   for each row execute function public.tabular_reviews_require_active_org();
 
-drop trigger if exists tabular_reviews_cleanup_direct_grants on public.tabular_reviews;
 create trigger tabular_reviews_cleanup_direct_grants
   after insert or update of project_id, org_id on public.tabular_reviews
   for each row execute function public.tabular_reviews_cleanup_direct_grants();
 
 drop trigger if exists clear_org_private_item_access on public.tabular_reviews;
+
 create trigger clear_org_private_item_access
   after delete or update on public.tabular_reviews
   for each row execute function public.tabular_reviews_clear_private_access();
 
-drop trigger if exists org_archive_cleanup on public.tabular_reviews;
 create trigger org_archive_cleanup
   after delete on public.tabular_reviews
   for each row execute function public.tabular_reviews_archive_cleanup();
 
--- Named to fire after tabular_reviews_sync_project_org (BEFORE triggers run in
--- name order), so it sees the organization the project assigns.
-drop trigger if exists tabular_reviews_user_write_guard on public.tabular_reviews;
 create trigger tabular_reviews_user_write_guard
   before insert or update on public.tabular_reviews
   for each row execute function public.tabular_reviews_user_write_guard();
@@ -22608,10 +22883,6 @@ grant update (title, model, columns_config, document_ids, document_grouping,
 
 alter table public.tabular_reviews enable row level security;
 
--- Viewers and up. The second branch admits the caller's own row the
--- statement has just written (insert ... returning), which the set of
--- reviews computed for the statement cannot contain yet.
-drop policy if exists tabular_reviews_select_member on public.tabular_reviews;
 create policy tabular_reviews_select_member on public.tabular_reviews
   for select to authenticated
   using (
@@ -22622,9 +22893,6 @@ create policy tabular_reviews_select_member on public.tabular_reviews
     )
   );
 
--- createTabularReview: the caller is the creator; in a project they must be
--- an editor there; standalone, Personal or a team organization they belong to.
-drop policy if exists tabular_reviews_insert_creator on public.tabular_reviews;
 create policy tabular_reviews_insert_creator on public.tabular_reviews
   for insert to authenticated
   with check (
@@ -22640,9 +22908,6 @@ create policy tabular_reviews_insert_creator on public.tabular_reviews
     )
   );
 
--- updateTabularReview: content.edit on the review now, and still editor on
--- the row as written (a move needs write access where it lands).
-drop policy if exists tabular_reviews_update_editor on public.tabular_reviews;
 create policy tabular_reviews_update_editor on public.tabular_reviews
   for update to authenticated
   using (id in (select authz.editable_review_ids()))
@@ -22653,10 +22918,6 @@ create policy tabular_reviews_update_editor on public.tabular_reviews
     )
   );
 
--- deleteTabularReview: container.delete (owner). The creator may also delete
--- a review they can still edit, which createTabularReview's rollback and
--- clearAccountData rely on.
-drop policy if exists tabular_reviews_delete_owner on public.tabular_reviews;
 create policy tabular_reviews_delete_owner on public.tabular_reviews
   for delete to authenticated
   using (
@@ -22691,7 +22952,6 @@ grant update (sort_index) on public.tabular_review_rows to authenticated;
 
 alter table public.tabular_review_rows enable row level security;
 
-drop policy if exists tabular_review_rows_select_member on public.tabular_review_rows;
 create policy tabular_review_rows_select_member on public.tabular_review_rows
   for select to authenticated
   using (
@@ -22699,9 +22959,6 @@ create policy tabular_review_rows_select_member on public.tabular_review_rows
     and not (id in (select authz.hidden_review_row_ids()))
   );
 
--- A row may name only a document the caller can read (no confused deputy:
--- attaching a document to a review one can edit must not expose it).
-drop policy if exists tabular_review_rows_insert_editor on public.tabular_review_rows;
 create policy tabular_review_rows_insert_editor on public.tabular_review_rows
   for insert to authenticated
   with check (
@@ -22709,7 +22966,6 @@ create policy tabular_review_rows_insert_editor on public.tabular_review_rows
     and (document_id is null or authz.document_role(document_id) is not null)
   );
 
-drop policy if exists tabular_review_rows_update_editor on public.tabular_review_rows;
 create policy tabular_review_rows_update_editor on public.tabular_review_rows
   for update to authenticated
   using (
@@ -22718,7 +22974,6 @@ create policy tabular_review_rows_update_editor on public.tabular_review_rows
   )
   with check (review_id in (select authz.editable_review_ids()));
 
-drop policy if exists tabular_review_rows_delete_editor on public.tabular_review_rows;
 create policy tabular_review_rows_delete_editor on public.tabular_review_rows
   for delete to authenticated
   using (
@@ -22737,12 +22992,10 @@ grant insert (row_id, document_id, sort_index)
 
 alter table public.tabular_review_row_sources enable row level security;
 
-drop policy if exists tabular_review_row_sources_select_member on public.tabular_review_row_sources;
 create policy tabular_review_row_sources_select_member on public.tabular_review_row_sources
   for select to authenticated
   using (row_id in (select authz.review_row_ids()));
 
-drop policy if exists tabular_review_row_sources_insert_editor on public.tabular_review_row_sources;
 create policy tabular_review_row_sources_insert_editor on public.tabular_review_row_sources
   for insert to authenticated
   with check (
@@ -22768,7 +23021,6 @@ grant update (content, status, generation_id)
 
 alter table public.tabular_cells enable row level security;
 
-drop policy if exists tabular_cells_select_member on public.tabular_cells;
 create policy tabular_cells_select_member on public.tabular_cells
   for select to authenticated
   using (
@@ -22776,9 +23028,6 @@ create policy tabular_cells_select_member on public.tabular_cells
     and not (row_id in (select authz.hidden_review_row_ids()))
   );
 
--- The cell's row must be a visible row of the same review, carrying the same
--- document.
-drop policy if exists tabular_cells_insert_editor on public.tabular_cells;
 create policy tabular_cells_insert_editor on public.tabular_cells
   for insert to authenticated
   with check (
@@ -22794,7 +23043,6 @@ create policy tabular_cells_insert_editor on public.tabular_cells
     )
   );
 
-drop policy if exists tabular_cells_update_editor on public.tabular_cells;
 create policy tabular_cells_update_editor on public.tabular_cells
   for update to authenticated
   using (
@@ -22806,7 +23054,6 @@ create policy tabular_cells_update_editor on public.tabular_cells
     and status in ('pending', 'generating', 'done', 'error')
   );
 
-drop policy if exists tabular_cells_delete_editor on public.tabular_cells;
 create policy tabular_cells_delete_editor on public.tabular_cells
   for delete to authenticated
   using (
@@ -22832,12 +23079,10 @@ grant update (title, model, reasoning_level, updated_at)
 
 alter table public.tabular_review_chats enable row level security;
 
-drop policy if exists tabular_review_chats_select_member on public.tabular_review_chats;
 create policy tabular_review_chats_select_member on public.tabular_review_chats
   for select to authenticated
   using (review_id in (select authz.review_ids()));
 
-drop policy if exists tabular_review_chats_insert_editor on public.tabular_review_chats;
 create policy tabular_review_chats_insert_editor on public.tabular_review_chats
   for insert to authenticated
   with check (
@@ -22845,7 +23090,6 @@ create policy tabular_review_chats_insert_editor on public.tabular_review_chats
     and review_id in (select authz.editable_review_ids())
   );
 
-drop policy if exists tabular_review_chats_update_creator on public.tabular_review_chats;
 create policy tabular_review_chats_update_creator on public.tabular_review_chats
   for update to authenticated
   using (
@@ -22863,7 +23107,6 @@ create policy tabular_review_chats_update_creator on public.tabular_review_chats
     )
   );
 
-drop policy if exists tabular_review_chats_delete_creator on public.tabular_review_chats;
 create policy tabular_review_chats_delete_creator on public.tabular_review_chats
   for delete to authenticated
   using (
@@ -22891,12 +23134,10 @@ grant update (content, annotations)
 
 alter table public.tabular_review_chat_messages enable row level security;
 
-drop policy if exists tabular_review_chat_messages_select_member on public.tabular_review_chat_messages;
 create policy tabular_review_chat_messages_select_member on public.tabular_review_chat_messages
   for select to authenticated
   using (chat_id in (select authz.review_chat_ids()));
 
-drop policy if exists tabular_review_chat_messages_insert_author on public.tabular_review_chat_messages;
 create policy tabular_review_chat_messages_insert_author on public.tabular_review_chat_messages
   for insert to authenticated
   with check (
@@ -22909,8 +23150,6 @@ create policy tabular_review_chat_messages_insert_author on public.tabular_revie
     )
   );
 
--- markSavedTabularChatTurnStopped: the caller's own stored answer.
-drop policy if exists tabular_review_chat_messages_update_author on public.tabular_review_chat_messages;
 create policy tabular_review_chat_messages_update_author on public.tabular_review_chat_messages
   for update to authenticated
   using (
@@ -23274,15 +23513,6 @@ grant execute on function
   public.remove_tabular_review_grants_for_email(text)
 to authenticated, service_role;
 
--- ---------------------------------------------------------------------------
--- Generation lease
--- ---------------------------------------------------------------------------
---
--- Request paths (generate, clear-cells, regenerate-cell) call these as the
--- user; the extraction worker calls renew/finish with the secret key. A user
--- needs editor rights on the review, and holds a lease for at most the
--- application's 300 seconds per claim or renewal.
-
 create or replace function public.renew_tabular_review_generation(
   target_review_id uuid,
   target_generation_id uuid,
@@ -23308,6 +23538,13 @@ as $$
   returning true;
 $$;
 
+revoke all on function public.renew_tabular_review_generation(uuid, uuid, integer)
+  from public, anon, authenticated;
+
+grant execute
+  on function public.renew_tabular_review_generation(uuid, uuid, integer)
+  to service_role;
+
 create or replace function public.finish_tabular_review_generation(
   target_review_id uuid,
   target_generation_id uuid
@@ -23330,6 +23567,13 @@ as $$
   returning true;
 $$;
 
+revoke all on function public.finish_tabular_review_generation(uuid, uuid)
+  from public, anon, authenticated;
+
+grant execute
+  on function public.finish_tabular_review_generation(uuid, uuid)
+  to service_role;
+
 revoke all on function
   public.begin_tabular_review_generation(uuid, timestamptz, uuid, integer),
   public.renew_tabular_review_generation(uuid, uuid, integer),
@@ -23341,15 +23585,6 @@ grant execute on function
   public.renew_tabular_review_generation(uuid, uuid, integer),
   public.finish_tabular_review_generation(uuid, uuid)
 to authenticated, service_role;
-
--- ---------------------------------------------------------------------------
--- Listing functions: bound to the caller, readable without table rights
--- ---------------------------------------------------------------------------
---
--- Same signatures, result shapes and volatility as before. They become
--- security definer (review_list_access reads grant and membership tables the
--- caller cannot) and first assert that p_user_id / p_user_email are the
--- caller's own.
 
 revoke all on function
   public.get_tabular_reviews_overview(text, text, text, text, integer, integer, text, text, text, text, text),
@@ -23372,9 +23607,7 @@ revoke all on function
   public.review_list_access(text, text, text, text)
 from public, anon, authenticated;
 
-notify pgrst, 'reload schema';
-
--- ---- 20261216_18_rls_connectors.sql ----
+-- ---- 20261229_21_rls_connectors.sql ----
 
 -- Connectors and integrations as the signed-in user: remote MCP connectors,
 -- Google Drive, Gmail and Google Calendar.
@@ -23404,7 +23637,7 @@ notify pgrst, 'reload schema';
 --                                security-definer functions below read and
 --                                write the caller's own rows only.
 --
--- Depends on 20261216_01_authz_foundation.sql and 20261216_02_authz_verdicts.sql.
+-- Depends on 20261229_11_authz_request_identity.sql.
 -- Safe to re-run.
 
 -- ---------------------------------------------------------------------------
@@ -23453,6 +23686,7 @@ revoke all on public.user_mcp_connectors from anon, authenticated;
 revoke all on public.user_mcp_connectors from public;
 
 grant select on public.user_mcp_connectors to authenticated;
+
 -- What createUserMcpConnector sends. id, created_at, updated_at and
 -- last_used_at take their defaults; require_write_approval and read_only
 -- start at their safe defaults (approval on, writes allowed).
@@ -23460,6 +23694,7 @@ grant insert (
   user_id, org_id, name, transport, server_url, auth_type, enabled,
   tool_policy, encrypted_auth_config, auth_config_iv, auth_config_tag
 ) on public.user_mcp_connectors to authenticated;
+
 -- Never user_id, org_id, id, created_at or tool_policy: a connector cannot
 -- change hands or workspace.
 grant update (
@@ -23469,7 +23704,6 @@ grant update (
 ) on public.user_mcp_connectors to authenticated;
 grant delete on public.user_mcp_connectors to authenticated;
 
-drop policy if exists user_mcp_connectors_select_owner on public.user_mcp_connectors;
 create policy user_mcp_connectors_select_owner on public.user_mcp_connectors
   for select to authenticated
   using (
@@ -23477,7 +23711,6 @@ create policy user_mcp_connectors_select_owner on public.user_mcp_connectors
     and (org_id is null or org_id in (select authz.org_ids()))
   );
 
-drop policy if exists user_mcp_connectors_insert_owner on public.user_mcp_connectors;
 create policy user_mcp_connectors_insert_owner on public.user_mcp_connectors
   for insert to authenticated
   with check (
@@ -23485,9 +23718,6 @@ create policy user_mcp_connectors_insert_owner on public.user_mcp_connectors
     and (org_id is null or org_id in (select authz.org_ids()))
   );
 
--- The idle cleanup (lib/storedCredentials.ts) deletes a credential whose
--- updated_at and last_used_at are both old; neither may be set ahead of now.
-drop policy if exists user_mcp_connectors_update_owner on public.user_mcp_connectors;
 create policy user_mcp_connectors_update_owner on public.user_mcp_connectors
   for update to authenticated
   using (
@@ -23501,7 +23731,6 @@ create policy user_mcp_connectors_update_owner on public.user_mcp_connectors
     and (last_used_at is null or last_used_at <= now() + interval '5 minutes')
   );
 
-drop policy if exists user_mcp_connectors_delete_owner on public.user_mcp_connectors;
 create policy user_mcp_connectors_delete_owner on public.user_mcp_connectors
   for delete to authenticated
   using (
@@ -23519,16 +23748,15 @@ revoke all on public.user_mcp_connector_tools from anon, authenticated;
 revoke all on public.user_mcp_connector_tools from public;
 
 grant select on public.user_mcp_connector_tools to authenticated;
+
 -- requires_confirmation, annotations and the names come from the server's
 -- tool list (sync_user_mcp_connector_tools), never from a direct write.
 grant update (enabled, updated_at) on public.user_mcp_connector_tools to authenticated;
 
-drop policy if exists user_mcp_connector_tools_select_owner on public.user_mcp_connector_tools;
 create policy user_mcp_connector_tools_select_owner on public.user_mcp_connector_tools
   for select to authenticated
   using (connector_id in (select authz.mcp_connector_ids()));
 
-drop policy if exists user_mcp_connector_tools_update_owner on public.user_mcp_connector_tools;
 create policy user_mcp_connector_tools_update_owner on public.user_mcp_connector_tools
   for update to authenticated
   using (connector_id in (select authz.mcp_connector_ids()))
@@ -23548,7 +23776,6 @@ revoke all on public.user_mcp_tool_audit_logs from public;
 
 grant select on public.user_mcp_tool_audit_logs to authenticated;
 
-drop policy if exists user_mcp_tool_audit_logs_select_owner on public.user_mcp_tool_audit_logs;
 create policy user_mcp_tool_audit_logs_select_owner on public.user_mcp_tool_audit_logs
   for select to authenticated
   using (user_id = (select authz.uid()));
@@ -24262,19 +24489,6 @@ end;
 $$;
 
 -- ---------------------------------------------------------------------------
--- Google sign-in completion and disconnect (existing functions, hardened)
--- ---------------------------------------------------------------------------
---
--- Completion runs in the signed-in finish request (the provider's callback
--- only relays to it). A signed-in caller completes only a state they started,
--- in a workspace they still belong to; tokens are stored for the user the
--- state names, never one named by a parameter. A refused state is left
--- untouched and reads as "expired or cancelled".
-
--- A person disconnects only their own connection. Nobody else, an
--- organization's admins included, may: connections are private to their
--- person (docs/connectors.md). Returns the removed row without its secrets.
--- ---------------------------------------------------------------------------
 -- Execute grants: signed-in users (through the gate) and the worker only
 -- ---------------------------------------------------------------------------
 
@@ -24326,10 +24540,7 @@ grant execute on function
   public.disconnect_google_workspace(uuid, text, uuid)
 to authenticated, service_role;
 
-notify pgrst, 'reload schema';
-
--- ---- 20261216_19_storage_object_access.sql ----
---
+-- ---- 20261229_22_storage_object_access.sql ----
 -- Who may do what with a stored object, for the storage broker.
 --
 -- The storage broker (backend/src/storageBroker.ts) holds the bucket keys.
@@ -24714,161 +24925,31 @@ grant execute on function public.storage_object_access(text) to authenticated, s
 grant execute on function public.storage_object_deletable(text) to authenticated, service_role;
 grant execute on function public.storage_objects_access(text[]) to authenticated, service_role;
 
--- ---- 20261216_20_authz_finalize.sql ----
+-- ---- 20261229_23_privacy_data.sql ----
+-- Settings > Privacy & Data and an organization's data purge, for an account
+-- whose requests act as the account (DB_ACCESS_MODE=user).
 --
--- Closes what the per-domain migrations (20261216_03 to _19) leave to the
--- shared foundation:
+--   purge_org_tabular_reviews, purge_org_projects, purge_org_library,
+--   purge_org_skills   An owner purges every member's work of one kind,
+--     including work private to its author and so invisible to the owner's
+--     own session; a table delete would remove only what the owner can see.
+--     (purge_org_chats and purge_org_playbooks are with their domains.) Each
+--     deletes a bounded batch and returns its size; the caller repeats until
+--     0, so no single statement holds locks across a large organization.
+--   delete_own_exports   deletes the caller's export jobs of one workspace
+--     that copy what a Settings delete removed, and queues their files'
+--     cleanup. One still being built is marked canceled; its build removes
+--     its files when it ends. db_jobs stays closed to the caller.
+--   cancel_playbook_work   cancels the jobs of reviews and imports the
+--     caller is about to delete: their own runs and imports, and every run
+--     of a playbook they own. public.cancel_db_jobs stays service-only.
+--   playbook_imports   the caller may delete their own imports.
+--   word_documents   the caller may delete their own Word document link that
+--     has no chat left.
 --
---   1. The helpers in schema authz were created executable by PUBLIC. They
---      answer only about the caller, but nothing outside the signed-in role
---      and the secret key has a reason to call them.
---   2. Sign-in rules the backend enforces on every request are enforced by
---      the request gate too: an account whose deletion was requested, and
---      "require two-factor at sign-in" for a session that has not used its
---      second factor. Without this they bind only requests that pass
---      through the backend's own middleware.
---   3. authz.project_ids() uses the set-based project list
---      (authz.accessible_projects, 20261216_12), which returns the same ids
---      as project_list_access at a fraction of the cost.
---
--- Safe to re-run.
-
--- ---------------------------------------------------------------------------
--- 1. authz helpers: no PUBLIC or anon execute.
--- ---------------------------------------------------------------------------
-do $$
-declare
-  f record;
-begin
-  for f in
-    select p.oid::regprocedure as signature
-    from pg_proc p
-    join pg_namespace n on n.oid = p.pronamespace
-    where n.nspname = 'authz'
-  loop
-    execute format('revoke execute on function %s from public, anon', f.signature);
-  end loop;
-end
-$$;
-
--- The gate runs as the request's own role before every data API request.
-grant execute on function authz.check_request() to authenticated, service_role;
-
--- ---------------------------------------------------------------------------
--- 2. Session state for the backend's sign-in checks, and the gate rules.
--- ---------------------------------------------------------------------------
-
--- The one call the gate lets a signed-in session make before it has met the
--- sign-in rules: it reports what those rules need. It copies the caller's
--- address into their profile on the way, as sync_own_profile_email does, so
--- the backend's per-request checks stay one round trip.
-create or replace function public.auth_session_state()
-returns table (
-  account_deletion_requested_at timestamptz,
-  mfa_on_login boolean
-)
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_uid uuid := authz.uid();
-begin
-  if v_uid is null then
-    raise exception 'auth_session_state needs a signed-in caller'
-      using errcode = '42501';
-  end if;
-  perform public.sync_own_profile_email();
-  return query
-    select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
-    from public.user_profiles p
-    where p.user_id = v_uid;
-end;
-$$;
-
-revoke all on function public.auth_session_state() from public, anon;
-grant execute on function public.auth_session_state() to authenticated, service_role;
-
-revoke all on function authz.check_request() from public, anon;
-grant execute on function authz.check_request() to authenticated, service_role;
-
--- ---------------------------------------------------------------------------
--- 3. Project ids from the set-based list.
--- ---------------------------------------------------------------------------
-create or replace function authz.project_ids()
-returns setof uuid
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select authz.accessible_project_ids();
-$$;
-
-revoke all on function authz.project_ids() from public, anon;
-grant execute on function authz.project_ids() to authenticated, service_role;
-
-notify pgrst, 'reload schema';
-
--- ---- 20261216_21_authz_review_fixes.sql ----
---
--- Fixes from the adversarial review of 20261216_01 to _20. Each function
--- below is its earlier definition with the marked change; nothing else in it
--- differs.
---
---   1. Background jobs must not do for a user what the database refuses them
---      directly: extraction only on rows the caller may edit (a row is
---      hidden when the caller cannot read one of its source documents), a
---      playbook review that writes a new version only for an editor of the
---      document, and chat-turn audit events held to record_audit_event's
---      own limits.
---   2. The second-factor check the backend applies to destructive and
---      key-changing routes (requireMfaIfEnrolled) is applied by the
---      functions those routes call, so it binds a session that never passes
---      through the backend.
---   3. Organization audit events: an invitation lets its holder record only
---      the answer to it, and events about administration are recorded only
---      by an owner or admin.
---   4. The anonymous role has no use for schema authz.
---
--- Safe to re-run.
-
--- ---------------------------------------------------------------------------
--- 1. Job validators
--- ---------------------------------------------------------------------------
--- ---------------------------------------------------------------------------
--- 2. Second-factor check in the functions behind step-up routes
--- ---------------------------------------------------------------------------
--- ---------------------------------------------------------------------------
--- 3. Organization audit events
--- ---------------------------------------------------------------------------
--- ---------------------------------------------------------------------------
--- 4. Schema authz is not for the anonymous role
--- ---------------------------------------------------------------------------
-revoke usage on schema authz from anon;
-
-notify pgrst, 'reload schema';
-
--- ---- 20261216_22_org_purge_functions.sql ----
---
--- An organization owner purges every member's chats, tabular reviews or
--- projects, including work that is private to its author and so invisible to
--- the owner's own session. As the signed-in user (DB_ACCESS_MODE=user) a
--- table delete would remove only what the owner can see, so each purge is an
--- owner-only function, like purge_org_playbooks and wipe_org_memories.
---
--- Each call deletes a bounded batch and returns how many rows it removed;
--- the caller repeats until it returns 0, so no single statement holds locks
--- across a large organization.
---
---   purge_org_chats            now also removes the chats attached to the
---                              organization's tabular reviews, as the
---                              backend's own purge does
---   purge_org_tabular_reviews  new
---   purge_org_projects         new
-
-revoke all on function public.purge_org_chats(uuid, uuid) from public, anon;
-grant execute on function public.purge_org_chats(uuid, uuid) to authenticated, service_role;
+-- Depends on 20261229_11_authz_request_identity.sql and the domain files
+-- before this one. Safe to re-run: create or replace, drop-before-create,
+-- and grants.
 
 create or replace function public.purge_org_tabular_reviews(p_org_id uuid, p_actor_id uuid)
 returns integer
@@ -24922,129 +25003,8 @@ $$;
 revoke all on function public.purge_org_projects(uuid, uuid) from public, anon;
 grant execute on function public.purge_org_projects(uuid, uuid) to authenticated, service_role;
 
-notify pgrst, 'reload schema';
-
--- ---- 20261216_23_sign_in_profile_read.sql ----
---
--- A session that still owes its second factor (multi-factor on sign-in is
--- on, the account has a verified factor, the session is not aal2) is refused
--- by the request gate. The app, though, reads the signed-in user's profile
--- before it can show the code prompt, and the backend allows that one read
--- (requireAuth, isLoginMfaBootstrapRoute). In DB_ACCESS_MODE=user the gate
--- refused it, so the profile failed to load and the prompt never appeared.
---
--- The gate now lets such a session make the profile read's own requests and
--- nothing else: its own profile row and router model list (row-level
--- security keeps both to the caller), the due-credit reset, and which
--- providers it has a key for. That last one is a new function that returns
--- no key material; the functions that return ciphertext stay refused until
--- the code is entered. An account pending deletion is refused as before.
-
--- Which providers the caller has stored a key for, and whether each is
--- switched on: what the key status needs, without the keys. source is 'key'
--- for a provider key and 'courtlistener' for the caller's personal
--- CourtListener connection (has_secret: a token is stored).
-create or replace function public.own_api_key_status()
-returns table (
-  source text,
-  provider text,
-  settings jsonb,
-  enabled boolean,
-  has_secret boolean
-)
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select 'key'::text, k.provider, k.settings, k.enabled,
-         k.encrypted_key is not null
-  from public.user_api_keys k
-  where k.user_id = (select authz.uid())
-  union all
-  select 'courtlistener'::text, 'courtlistener'::text, null::jsonb, c.enabled,
-         c.encrypted_key is not null and c.iv is not null and c.auth_tag is not null
-  from public.user_courtlistener_connections c
-  where c.user_id = (select authz.uid())
-    and c.org_id is null;
-$$;
-
-revoke all on function public.own_api_key_status() from public, anon;
-grant execute on function public.own_api_key_status() to authenticated, service_role;
-
--- The requests a session that owes its second factor may still make: the
--- ones the profile read is made of. Reads only, apart from the credit reset,
--- which changes nothing but the caller's own due counter.
-create or replace function authz.is_sign_in_profile_read(p_method text, p_path text)
-returns boolean
-language sql
-immutable
-set search_path = ''
-as $$
-  select coalesce(
-    (p_method in ('GET', 'HEAD') and p_path in ('/user_profiles', '/user_router_models'))
-    or (p_method = 'POST' and p_path in (
-      '/rpc/own_api_key_status', '/rpc/reset_own_message_credits')),
-    false);
-$$;
-
-revoke all on function authz.is_sign_in_profile_read(text, text) from public, anon;
-grant execute on function authz.is_sign_in_profile_read(text, text) to authenticated, service_role;
-
-revoke all on function authz.check_request() from public, anon;
-grant execute on function authz.check_request() to authenticated, service_role;
-
--- ---------------------------------------------------------------------------
--- Keeping a long run's access (20261217_01_run_token_renewal.sql)
--- ---------------------------------------------------------------------------
--- A server-owned run (an assistant turn, a tabular generation or review
--- chat) can outlive the access token of the request that started it. In
--- user mode the backend keeps such a run's access by exchanging its token,
--- while still valid, for a short-lived one with the same claims
--- (lib/runTokens.ts). This function is the database's say in that exchange,
--- asked as the user: the session the token belongs to must still exist, so
--- signing out ends the run's access. The request gate has already refused an
--- account pending deletion and a session that owes its second factor. What
--- the run may still touch is decided on each write, as for any request; the
--- backend stops asking when the run ends.
-
-create or replace function public.run_token_renewable()
-returns boolean
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-begin
-  -- plpgsql, so that this is read when it is called: auth.jwt() and
-  -- auth.sessions.not_after are Supabase Auth's, and a database whose sign-in
-  -- is the backend's own has neither. Nothing calls this there.
-  return authz.uid() is not null
-    and exists (
-      select 1
-      from auth.sessions s
-      where s.id = nullif(auth.jwt() ->> 'session_id', '')::uuid
-        and s.user_id = authz.uid()
-        and (s.not_after is null or s.not_after > now())
-    );
-end;
-$$;
-
-revoke all on function public.run_token_renewable() from public, anon;
-grant execute on function public.run_token_renewable() to authenticated, service_role;
-
-notify pgrst, 'reload schema';
-
--- 20261218_13_privacy_data_every_feature.sql
--- Migration date: 2026-12-18
---
--- Privacy & Data for every feature (user-db-access): playbook import
--- deletes and the organization library and skills purges. The new export
--- types are in authz.job_export_build above.
-
 grant delete on public.playbook_imports to authenticated;
 
-drop policy if exists playbook_imports_delete_importer on public.playbook_imports;
 create policy playbook_imports_delete_importer on public.playbook_imports
   for delete to authenticated
   using (user_id = (select authz.uid()));
@@ -25115,16 +25075,6 @@ $$;
 
 revoke all on function public.purge_org_skills(uuid, uuid) from public, anon;
 grant execute on function public.purge_org_skills(uuid, uuid) to authenticated, service_role;
-
-notify pgrst, 'reload schema';
-
--- 20261218_24_privacy_data_export_everything.sql
--- Migration date: 2026-12-18
---
--- "Export everything" (everything-zip in authz.job_export_build, archive
--- parts in authz.storage_object_verdict), export files deleted with the data
--- they copy, running playbook work canceled before its delete (and in
--- purge_org_playbooks above), and unused Word document links deletable.
 
 create or replace function public.delete_own_exports(
   p_actor_id uuid,
@@ -25255,88 +25205,42 @@ grant execute on function authz.word_document_unused(uuid) to authenticated, ser
 
 grant delete on public.word_documents to authenticated;
 
-drop policy if exists word_documents_delete_unused on public.word_documents;
 create policy word_documents_delete_unused on public.word_documents
   for delete to authenticated
   using (user_id = (select authz.uid()) and authz.word_document_unused(id));
 
-notify pgrst, 'reload schema';
+-- ---- 20261229_24_authz_finalize.sql ----
+-- Closes what 20261229_11 to _23 leave open, by what an object is and not by
+-- its name, so that one added to those files later is covered too. Safe to
+-- re-run: each statement only takes away, or says again what already holds.
 
--- <<< User-scoped database access
--- The members of an organization that have these addresses, and whether each has
--- confirmed theirs. user_profiles has an address from the moment it is entered;
--- auth.users, which the backend cannot read, settles whether it is theirs.
-create or replace function public.org_members_by_email(p_org_id uuid, p_emails text[])
-returns table (email text, user_id uuid, role text, confirmed boolean)
-language plpgsql stable security definer set search_path = ''
-as $$
--- Not `language sql`, which Postgres would check against auth.users when this
--- file is loaded: what that table has is the sign-in's business, not this one's.
+-- Nothing outside the signed-in role and the secret key calls a helper in
+-- schema authz. Postgres makes every new function executable by PUBLIC, and a
+-- schema's default privileges cannot take that away.
+do $$
+declare
+  f record;
 begin
-  return query
-  select p.email, m.user_id, m.role, u.email_confirmed_at is not null and lower(u.email) = p.email
-  from public.user_profiles p
-  join public.org_members m on m.user_id = p.user_id and m.org_id = p_org_id
-  join auth.users u on u.id = p.user_id
-  where p.email = any (p_emails);
-end;
+  for f in
+    select p.oid::regprocedure as signature
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'authz'
+  loop
+    execute format('revoke execute on function %s from public, anon', f.signature);
+  end loop;
+end
 $$;
 
-revoke all on function public.org_members_by_email(uuid, text[])
-  from public, anon, authenticated;
-grant execute on function public.org_members_by_email(uuid, text[])
-  to service_role;
+-- But for the request gate: PostgREST runs it as the request's own role, and
+-- an anonymous request passes it.
+grant execute on function authz.check_request() to anon;
 
--- Owner-rights trigger functions run from the triggers above and nowhere else.
--- Firing one takes no EXECUTE; attaching it to another table does, and so
--- nobody has it.
-revoke all on function
-  public.handle_new_user(),
-  public.handle_user_email_updated(),
-  public.initialize_new_user_memory(),
-  public.org_members_protect_last_owner(),
-  public.capture_upload_session_user_email(),
-  public.touch_chat_from_message(),
-  public.fence_memory_conversation_delete(),
-  public.cleanup_removed_org_member_overrides(),
-  public.queue_document_version_cleanup(),
-  public.queue_playbook_storage_cleanup(),
-  public.document_text_revision_changed(),
-  public.document_text_changed(),
-  public.document_text_job_failed()
-from public, anon, authenticated, service_role;
-
--- A request that acts as its user (DB_ACCESS_MODE=user) asks this too when it
--- shares with a member, about an organization it belongs to
--- (20261229_02_org_members_by_email_as_user.sql).
-create or replace function public.org_members_by_email(p_org_id uuid, p_emails text[])
-returns table (email text, user_id uuid, role text, confirmed boolean)
-language plpgsql stable security definer set search_path = ''
-as $$
--- Not `language sql`, which Postgres would check against auth.users when this
--- file is loaded: what that table has is the sign-in's business, not this one's.
-begin
-  -- A signed-in caller is answered about an organization it belongs to, and
-  -- about no other.
-  if not authz.is_trusted_caller() and authz.org_role(p_org_id) is null then
-    return;
-  end if;
-  return query
-  select p.email, m.user_id, m.role, u.email_confirmed_at is not null and lower(u.email) = p.email
-  from public.user_profiles p
-  join public.org_members m on m.user_id = p.user_id and m.org_id = p_org_id
-  join auth.users u on u.id = p.user_id
-  where p.email = any (p_emails);
-end;
-$$;
-
-revoke all on function public.org_members_by_email(uuid, text[])
-  from public, anon;
-grant execute on function public.org_members_by_email(uuid, text[])
-  to authenticated, service_role;
-
--- Every trigger function that runs as its owner, whichever section above made
--- it one: executable by nobody (20261229_01_owner_rights_trigger_functions.sql).
+-- A trigger function that runs as its owner is executable by nobody: firing a
+-- trigger takes no EXECUTE, and with it a role could attach the function to a
+-- table of its own and have the owner act on a row it made up
+-- (20261222_02_owner_rights_triggers.sql). The grant loops of the files
+-- before this one hand service_role some of them again.
 do $$
 declare
   f regprocedure;
@@ -25354,2156 +25258,11 @@ begin
 end;
 $$;
 
--- ---------------------------------------------------------------------------
--- Acting as the signed-in user on a direct connection
--- (20261229_04_request_identity.sql)
--- ---------------------------------------------------------------------------
--- Acting as the signed-in user on a direct connection (DB_ACCESS_MODE=user
--- with DB_DRIVER=postgres).
---
--- Through PostgREST the database is told who is asking by PostgREST, which
--- has verified the user's token. On a direct connection nobody stands
--- between: the backend's login is the one talking. So that the row-level
--- security policies still decide, and the backend's word is not what they go
--- by, the backend connects with a login that holds nothing and bypasses
--- nothing, and hands the database the caller's own credential
--- (authz.begin_request). The database looks the session up itself and notes
--- who it belongs to for the rest of the transaction, under a signature only
--- it can make. authz.uid() believes that note and nothing else from such a
--- login: request.jwt.claims, which any connection can set, counts only where
--- PostgREST or a privileged login set it.
---
--- Nothing changes for PostgREST or for a privileged login.
-
--- ---------------------------------------------------------------------------
--- 1. Which logins are confined
--- ---------------------------------------------------------------------------
--- A login is confined when it can become `authenticated` or `anon`, bypasses
--- nothing and owns nothing here: it reaches rows only as a user, so who that
--- user is must not be its own to say. PostgREST's login is told apart by
--- name, as authz.is_trusted_caller() already does; a superuser, a login that
--- bypasses row-level security (the backend's privileged one) and the owner
--- of this schema are trusted, as before.
-create or replace function authz.login_is_confined()
-returns boolean
-language sql
-stable
-set search_path = ''
-as $$
-  select case
-    when session_user = 'authenticator' then false
-    else (pg_catalog.pg_has_role(session_user, 'authenticated', 'MEMBER')
-          or pg_catalog.pg_has_role(session_user, 'anon', 'MEMBER'))
-      and not exists (
-        select 1 from pg_catalog.pg_roles r
-        where r.rolname = session_user and (r.rolsuper or r.rolbypassrls))
-      and not exists (
-        select 1 from pg_catalog.pg_namespace n
-        where n.nspname = 'authz'
-          and pg_catalog.pg_has_role(session_user, n.nspowner, 'USAGE'))
-  end;
-$$;
-
--- A confined login that has taken no role was trusted until now, because it
--- is not called `authenticator`.
-create or replace function authz.is_trusted_caller()
-returns boolean
-language sql
-stable
-set search_path = ''
-as $$
-  select case authz.request_role()
-    when 'service_role' then true
-    when 'authenticated' then false
-    when 'anon' then false
-    else session_user <> 'authenticator' and not authz.login_is_confined()
-  end;
-$$;
-
--- ---------------------------------------------------------------------------
--- 2. The note of who a transaction acts for
--- ---------------------------------------------------------------------------
--- The key the note is signed with. Made here, never leaves the database, and
--- no role but the owner reads it.
-create table if not exists authz.identity_keys (
-  id boolean primary key default true check (id),
-  key bytea not null,
-  created_at timestamptz not null default now()
-);
-
-alter table authz.identity_keys enable row level security;
-revoke all on authz.identity_keys from public, anon, authenticated, service_role;
-
-insert into authz.identity_keys (key)
-values (sha256(convert_to(
-  gen_random_uuid()::text || gen_random_uuid()::text || gen_random_uuid()::text || gen_random_uuid()::text,
-  'UTF8')))
-on conflict (id) do nothing;
-
--- HMAC-SHA256 (RFC 2104) from the built-in sha256, so that neither the note
--- nor a token's signature depends on where pgcrypto is installed.
-create or replace function authz.hmac_sha256(p_key bytea, p_message bytea)
-returns bytea
-language plpgsql
-immutable
-set search_path = ''
-as $$
-declare
-  v_key bytea := p_key;
-  v_inner bytea := decode(repeat('36', 64), 'hex');
-  v_outer bytea := decode(repeat('5c', 64), 'hex');
-  v_at integer;
-begin
-  if length(v_key) > 64 then
-    v_key := sha256(v_key);
-  end if;
-  v_key := v_key || decode(repeat('00', 64 - length(v_key)), 'hex');
-  for v_at in 0..63 loop
-    v_inner := set_byte(v_inner, v_at, get_byte(v_key, v_at) # 54);
-    v_outer := set_byte(v_outer, v_at, get_byte(v_key, v_at) # 92);
-  end loop;
-  return sha256(v_outer || sha256(v_inner || p_message));
-end;
-$$;
-
-revoke all on function authz.hmac_sha256(bytea, bytea) from public, anon, authenticated, service_role;
-
-create or replace function authz.sign_identity(p_payload text)
-returns text
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select encode(authz.hmac_sha256(k.key, convert_to(p_payload, 'UTF8')), 'hex')
-  from authz.identity_keys k;
-$$;
-
-revoke all on function authz.sign_identity(text) from public, anon, authenticated, service_role;
-
--- The note, if this transaction has one that the database itself wrote: the
--- signature is right, and it names this connection and this transaction, so
--- one read out of an earlier request is worth nothing later.
-create or replace function authz.verified_identity()
-returns jsonb
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-declare
-  v_note text := nullif(current_setting('authz.identity', true), '');
-  v_signature text;
-  v_payload text;
-  v_identity jsonb;
-begin
-  if v_note is null then
-    return null;
-  end if;
-  v_signature := split_part(v_note, '.', 1);
-  v_payload := substr(v_note, length(v_signature) + 2);
-  if v_signature = '' or v_payload = '' then
-    return null;
-  end if;
-  -- Hashed before they are compared, so how long the comparison takes says
-  -- nothing about how much of a guess was right.
-  if sha256(convert_to(v_signature, 'UTF8'))
-     is distinct from sha256(convert_to(authz.sign_identity(v_payload), 'UTF8')) then
-    return null;
-  end if;
-  v_identity := v_payload::jsonb;
-  if v_identity ->> 'pid' is distinct from pg_backend_pid()::text
-     or v_identity ->> 'at' is distinct from
-        to_char(transaction_timestamp() at time zone 'UTC', 'YYYYMMDDHH24MISSUS') then
-    return null;
-  end if;
-  return v_identity;
-end;
-$$;
-
-revoke all on function authz.verified_identity() from public, anon;
-grant execute on function authz.verified_identity() to authenticated, service_role;
-
--- A confined login that asks who it acts for before saying whose credential
--- it carries is refused, as the request gate refuses a request that did not
--- come through the backend.
-create or replace function authz.no_identity()
-returns uuid
-language plpgsql
-stable
-set search_path = ''
-as $$
-begin
-  raise exception 'direct access to the database is not allowed'
-    using errcode = '42501';
-end;
-$$;
-
-revoke all on function authz.no_identity() from public, anon;
-grant execute on function authz.no_identity() to authenticated, service_role;
-
-create or replace function authz.uid()
-returns uuid
-language sql
-stable
-set search_path = ''
-as $$
-  select case
-    when not authz.login_is_confined() then
-      coalesce(
-        nullif(current_setting('request.jwt.claim.sub', true), ''),
-        nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'
-      )::uuid
-    else coalesce((authz.verified_identity() ->> 'sub')::uuid, authz.no_identity())
-  end;
-$$;
-
--- One claim of the caller's token (`aal`, `session_id`): PostgREST's, or the
--- note's for a confined login.
-create or replace function authz.claim(p_name text)
-returns text
-language sql
-stable
-set search_path = ''
-as $$
-  select case
-    when not authz.login_is_confined() then
-      nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> p_name
-    else authz.verified_identity() ->> p_name
-  end;
-$$;
-
-revoke all on function authz.login_is_confined(), authz.claim(text) from public, anon;
-grant execute on function authz.login_is_confined(), authz.claim(text) to authenticated, service_role;
-
--- ---------------------------------------------------------------------------
--- 3. Sessions and second factors, whoever keeps the accounts
--- ---------------------------------------------------------------------------
--- Supabase Auth and the backend's own sign-in keep them in different tables
--- (auth.builtin_auth marks the second). plpgsql, so that each is read only
--- where it exists.
-create or replace function authz.has_verified_factor(p_user_id uuid, p_totp_only boolean default false)
-returns boolean
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-begin
-  if to_regclass('auth.builtin_auth') is not null then
-    return exists (
-      select 1 from auth.two_factors f
-      where f.user_id = p_user_id and f.verified
-    );
-  end if;
-  return exists (
-    select 1 from auth.mfa_factors f
-    where f.user_id = p_user_id
-      and f.status = 'verified'
-      and (not coalesce(p_totp_only, false) or f.factor_type = 'totp')
-  );
-end;
-$$;
-
-revoke all on function authz.has_verified_factor(uuid, boolean) from public, anon, authenticated, service_role;
-
--- Whether the caller's session still exists. A confined login's was looked up
--- by authz.begin_request, in this transaction.
-create or replace function authz.session_alive()
-returns boolean
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-declare
-  v_uid uuid := authz.uid();
-begin
-  if v_uid is null then
-    return false;
-  end if;
-  if authz.login_is_confined() then
-    return true;
-  end if;
-  return exists (
-    select 1
-    from auth.sessions s
-    where s.id = nullif(authz.claim('session_id'), '')::uuid
-      and s.user_id = v_uid
-      and (s.not_after is null or s.not_after > now())
-  );
-end;
-$$;
-
-revoke all on function authz.session_alive() from public, anon;
-grant execute on function authz.session_alive() to authenticated, service_role;
-
--- The sign-in rules every request of a signed-in user must meet, whichever
--- way it reached the database. p_method and p_path are PostgREST's words for
--- what is asked (GET /user_profiles, POST /rpc/own_api_key_status).
-create or replace function authz.enforce_sign_in_rules(p_method text, p_path text)
-returns void
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-declare
-  v_uid uuid;
-  v_deletion timestamptz;
-  v_mfa boolean;
-begin
-  -- The call that reports the rules is not held to them.
-  if p_path = '/rpc/auth_session_state' then
-    return;
-  end if;
-
-  v_uid := authz.uid();
-
-  -- The token's session must still exist, so signing out, "sign out
-  -- everywhere", deleting the account or ending the session in the
-  -- dashboard refuses every token it issued on its next request, however
-  -- long the token itself has left.
-  if not authz.session_alive() then
-    raise exception 'session_not_found' using errcode = '42501';
-  end if;
-
-  select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
-    into v_deletion, v_mfa
-  from public.user_profiles p
-  where p.user_id = v_uid;
-
-  if v_deletion is not null then
-    raise exception 'account_deletion_pending' using errcode = '42501';
-  end if;
-
-  -- The backend's rule (requireAuth): the setting is on, the account has a
-  -- verified second factor, and this session has not used it.
-  if v_mfa
-     and coalesce(authz.claim('aal'), '') <> 'aal2'
-     and not authz.is_sign_in_profile_read(p_method, p_path)
-     and authz.has_verified_factor(v_uid) then
-    raise exception 'mfa_verification_required' using errcode = '42501';
-  end if;
-end;
-$$;
-
-revoke all on function authz.enforce_sign_in_rules(text, text) from public, anon, authenticated, service_role;
-
-create or replace function authz.check_request()
-returns void
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-declare
-  v_role text := authz.request_role();
-  v_headers text;
-  v_secret text;
-begin
-  if v_role = 'service_role' then
-    return;
-  end if;
-
-  if v_role = 'authenticated' then
-    v_headers := nullif(current_setting('request.headers', true), '');
-    if v_headers is not null then
-      v_secret := v_headers::json ->> 'x-mike-backend';
-    end if;
-    if v_secret is null or not exists (
-      select 1
-      from authz.gate_keys g
-      where g.key_sha256 = encode(sha256(convert_to(v_secret, 'UTF8')), 'hex')
-    ) then
-      raise exception 'direct access to the database API is not allowed'
-        using errcode = '42501';
-    end if;
-
-    -- Through the backend. The sign-in rules follow.
-    perform authz.enforce_sign_in_rules(
-      current_setting('request.method', true),
-      current_setting('request.path', true));
-    return;
-  end if;
-
-  raise exception 'direct access to the database API is not allowed'
-    using errcode = '42501';
-end;
-$$;
-
-revoke all on function authz.check_request() from public, anon;
-grant execute on function authz.check_request() to authenticated, service_role;
-
-create or replace function authz.assert_mfa_if_enrolled()
-returns void
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-begin
-  if authz.is_trusted_caller() then
-    return;
-  end if;
-  if authz.has_verified_factor(authz.uid())
-     and coalesce(authz.claim('aal'), '') <> 'aal2' then
-    raise exception 'mfa_verification_required' using errcode = '42501';
-  end if;
-end;
-$$;
-
-create or replace function public.set_own_mfa_on_login(p_user_id uuid, p_enabled boolean)
-returns boolean
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  perform authz.assert_actor(p_user_id);
-  perform authz.assert_mfa_if_enrolled();
-  if p_enabled is null then
-    raise exception 'p_enabled is required' using errcode = '22023';
-  end if;
-  if p_enabled and not authz.has_verified_factor(p_user_id, true) then
-    return false;
-  end if;
-  insert into public.user_profiles (user_id) values (p_user_id)
-  on conflict (user_id) do nothing;
-  update public.user_profiles
-     set mfa_on_login = p_enabled, updated_at = now()
-   where user_id = p_user_id;
-  return true;
-end;
-$$;
-
-create or replace function public.run_token_renewable()
-returns boolean
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-begin
-  return authz.uid() is not null and authz.session_alive();
-end;
-$$;
-
--- ---------------------------------------------------------------------------
--- 4. Tokens of Supabase Auth, verified here
--- ---------------------------------------------------------------------------
--- A direct connection has no PostgREST to verify a Supabase Auth token, so
--- the database does: HS256, with the project's JWT secret, which the owner
--- registers (scripts/migrate.sh jwt-secret). Only the owner reads it.
-create table if not exists authz.jwt_secrets (
-  secret text primary key,
-  created_at timestamptz not null default now()
-);
-
-alter table authz.jwt_secrets enable row level security;
-revoke all on authz.jwt_secrets from public, anon, authenticated, service_role;
-
--- Register the secret tokens are verified with, replacing any other unless
--- p_keep_others (for the time both an old and a new secret sign tokens).
-create or replace function authz.register_jwt_secret(p_secret text, p_keep_others boolean default false)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  if p_secret is null or length(p_secret) < 32 then
-    raise exception 'the JWT secret must be at least 32 characters';
-  end if;
-  if not coalesce(p_keep_others, false) then
-    delete from authz.jwt_secrets s where s.secret <> p_secret;
-  end if;
-  insert into authz.jwt_secrets (secret) values (p_secret)
-  on conflict (secret) do nothing;
-end;
-$$;
-
-revoke all on function authz.register_jwt_secret(text, boolean) from public, anon, authenticated, service_role;
-
-create or replace function authz.base64url_decode(p_text text)
-returns bytea
-language sql
-immutable
-set search_path = ''
-as $$
-  select decode(
-    translate(p_text, '-_', '+/') || repeat('=', (4 - length(p_text) % 4) % 4),
-    'base64');
-$$;
-
-revoke all on function authz.base64url_decode(text) from public, anon, authenticated, service_role;
-
--- The claims of a token one of the registered secrets signed and that has
--- not expired, or null.
-create or replace function authz.verified_jwt(p_token text)
-returns jsonb
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-declare
-  v_parts text[] := string_to_array(coalesce(p_token, ''), '.');
-  v_signature bytea;
-  v_claims jsonb;
-begin
-  if array_length(v_parts, 1) is distinct from 3 then
-    return null;
-  end if;
-  begin
-    if convert_from(authz.base64url_decode(v_parts[1]), 'UTF8')::jsonb ->> 'alg' is distinct from 'HS256' then
-      return null;
-    end if;
-    v_signature := authz.base64url_decode(v_parts[3]);
-    v_claims := convert_from(authz.base64url_decode(v_parts[2]), 'UTF8')::jsonb;
-  exception when others then
-    return null;
-  end;
-  if not exists (
-    select 1 from authz.jwt_secrets s
-    where authz.hmac_sha256(
-      convert_to(s.secret, 'UTF8'),
-      convert_to(v_parts[1] || '.' || v_parts[2], 'UTF8')) = v_signature
-  ) then
-    return null;
-  end if;
-  if jsonb_typeof(v_claims -> 'exp') is distinct from 'number'
-     or (v_claims ->> 'exp')::numeric <= extract(epoch from now()) then
-    return null;
-  end if;
-  return v_claims;
-end;
-$$;
-
-revoke all on function authz.verified_jwt(text) from public, anon, authenticated, service_role;
-
--- ---------------------------------------------------------------------------
--- 5. Saying whose request a transaction is
--- ---------------------------------------------------------------------------
--- The backend's confined login calls this first in every transaction, as
--- `authenticated`, with the caller's own credential:
---
---   session  the built-in sign-in's session token, in the form its table
---            keeps (auth.sessions.token). The row must exist and not have
---            expired, so signing out ends it at once.
---   jwt      a Supabase Auth access token. It must verify (above) and its
---            session must still exist.
---
--- Then the sign-in rules, as the request gate applies them. A credential
--- that is refused leaves no note, so nothing later in the transaction reads
--- a row.
-create or replace function authz.begin_request(
-  p_scheme text,
-  p_credential text,
-  p_method text,
-  p_path text
-)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_user uuid;
-  v_aal text;
-  v_session text;
-  v_claims jsonb;
-  v_payload text;
-begin
-  if authz.request_role() <> 'authenticated' then
-    raise exception 'begin_request is for a signed-in user''s request'
-      using errcode = '42501';
-  end if;
-  perform set_config('authz.identity', '', true);
-
-  if p_scheme = 'session' then
-    -- Only where the accounts are the backend's own: Supabase Auth keeps
-    -- other things in a table of the same name.
-    if to_regclass('auth.builtin_auth') is not null then
-      select s.user_id, s.aal, s.id::text
-        into v_user, v_aal, v_session
-      from auth.sessions s
-      where s.token = p_credential
-        and s.expires_at > now();
-    end if;
-  elsif p_scheme = 'jwt' then
-    v_claims := authz.verified_jwt(p_credential);
-    if v_claims is not null
-       and v_claims ->> 'role' = 'authenticated'
-       and to_regclass('auth.builtin_auth') is null then
-      select s.user_id, coalesce(v_claims ->> 'aal', 'aal1'), s.id::text
-        into v_user, v_aal, v_session
-      from auth.sessions s
-      where s.id = nullif(v_claims ->> 'session_id', '')::uuid
-        and s.user_id = nullif(v_claims ->> 'sub', '')::uuid
-        and (s.not_after is null or s.not_after > now());
-    end if;
-  else
-    raise exception 'unknown credential scheme' using errcode = '22023';
-  end if;
-
-  if v_user is null then
-    raise exception 'session_not_found' using errcode = '42501';
-  end if;
-
-  v_payload := jsonb_build_object(
-    'sub', v_user,
-    'aal', v_aal,
-    'session_id', v_session,
-    'pid', pg_backend_pid(),
-    'at', to_char(transaction_timestamp() at time zone 'UTC', 'YYYYMMDDHH24MISSUS')
-  )::text;
-  perform set_config('authz.identity', authz.sign_identity(v_payload) || '.' || v_payload, true);
-
-  perform authz.enforce_sign_in_rules(p_method, p_path);
-end;
-$$;
-
-revoke all on function authz.begin_request(text, text, text, text) from public, anon;
-grant execute on function authz.begin_request(text, text, text, text) to authenticated;
-
-notify pgrst, 'reload schema';
-
--- ---------------------------------------------------------------------------
--- The built-in sign-in's session token, verified from the token itself
--- (20261229_05_session_token_in_database.sql)
--- ---------------------------------------------------------------------------
--- The built-in sign-in's session token, verified by the database from the
--- token itself.
---
--- 20261229_04 had the backend hand authz.begin_request a session's token in
--- the form auth.sessions keeps: an HMAC keyed with AUTH_SESSION_SECRET. So the
--- process that serves data had to hold that secret, and whoever holds it
--- beside a login that writes auth.sessions can make a session for anybody.
---
--- Here the database seals the token itself, with the same secret, which its
--- owner registers once (scripts/migrate.sh session-secret). A process that
--- serves data then needs no secret at all for sessions: it passes on the
--- token the browser sent. Sign-in can run as a process of its own, the only
--- one that holds the secret and the login that writes sessions
--- (docs/deployment.md, "Sign-in as its own process").
---
--- What a session's row holds does not change, so nobody is signed out, and a
--- login that can write auth.sessions still cannot make a session up without
--- the secret.
---
--- Nothing changes through PostgREST, for a privileged login, or for Supabase
--- Auth.
-
--- ---------------------------------------------------------------------------
--- 1. The secret sessions are sealed with
--- ---------------------------------------------------------------------------
--- One row. Only the owner reads it.
-create table if not exists authz.session_secrets (
-  id boolean primary key default true check (id),
-  secret bytea not null,
-  updated_at timestamptz not null default now()
-);
-
-alter table authz.session_secrets enable row level security;
-revoke all on authz.session_secrets from public, anon, authenticated, service_role;
-
--- Register AUTH_SESSION_SECRET, in place of any other: the sign-in seals with
--- one secret at a time, and a new one ends every session there is.
-create or replace function authz.register_session_secret(p_secret text)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_secret text := btrim(coalesce(p_secret, ''));
-begin
-  if length(v_secret) < 32 then
-    raise exception 'the session secret must be at least 32 characters';
-  end if;
-  insert into authz.session_secrets (id, secret)
-  values (true, convert_to(v_secret, 'UTF8'))
-  on conflict (id) do update set secret = excluded.secret, updated_at = now();
-end;
-$$;
-
-revoke all on function authz.register_session_secret(text) from public, anon, authenticated, service_role;
-
--- A session token as auth.sessions.token has it
--- (sealedToken in backend/src/lib/auth/builtin/betterAuth.ts): base64url,
--- unpadded, of HMAC-SHA256 over 'mike-session-v2:' and the token. Null while
--- no secret is registered.
-create or replace function authz.sealed_session(p_token text)
-returns text
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select translate(
-    rtrim(encode(authz.hmac_sha256(k.secret, convert_to('mike-session-v2:' || p_token, 'UTF8')), 'base64'), '='),
-    '+/', '-_')
-  from authz.session_secrets k;
-$$;
-
-revoke all on function authz.sealed_session(text) from public, anon, authenticated, service_role;
-
--- Whether the secret a process holds is the one registered here, asked with
--- what that process makes of a word everybody knows. A sign-in process checks
--- at startup, so that a secret changed in one place and not the other is a
--- refusal to start and not everybody signed out on their next request.
-create or replace function authz.session_secret_is(p_sealed_probe text)
-returns boolean
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select coalesce(authz.sealed_session('mike-session-secret-probe') = p_sealed_probe, false);
-$$;
-
-revoke all on function authz.session_secret_is(text) from public, anon;
-grant execute on function authz.session_secret_is(text) to authenticated;
-
--- ---------------------------------------------------------------------------
--- 2. The sign-in rules: three calls are not held to them
--- ---------------------------------------------------------------------------
--- As 20261229_04 has it, but for the two calls added below.
-create or replace function authz.enforce_sign_in_rules(p_method text, p_path text)
-returns void
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-declare
-  v_uid uuid;
-  v_deletion timestamptz;
-  v_mfa boolean;
-begin
-  -- The calls that report the rules, say whose session this is, or end it,
-  -- are not held to them.
-  if p_path in ('/rpc/auth_session_state', '/rpc/auth_session_identity', '/rpc/auth_end_own_sessions') then
-    return;
-  end if;
-
-  v_uid := authz.uid();
-
-  -- The token's session must still exist, so signing out, "sign out
-  -- everywhere", deleting the account or ending the session in the
-  -- dashboard refuses every token it issued on its next request, however
-  -- long the token itself has left.
-  if not authz.session_alive() then
-    raise exception 'session_not_found' using errcode = '42501';
-  end if;
-
-  select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
-    into v_deletion, v_mfa
-  from public.user_profiles p
-  where p.user_id = v_uid;
-
-  if v_deletion is not null then
-    raise exception 'account_deletion_pending' using errcode = '42501';
-  end if;
-
-  -- The backend's rule (requireAuth): the setting is on, the account has a
-  -- verified second factor, and this session has not used it.
-  if v_mfa
-     and coalesce(authz.claim('aal'), '') <> 'aal2'
-     and not authz.is_sign_in_profile_read(p_method, p_path)
-     and authz.has_verified_factor(v_uid) then
-    raise exception 'mfa_verification_required' using errcode = '42501';
-  end if;
-end;
-$$;
-
-revoke all on function authz.enforce_sign_in_rules(text, text) from public, anon, authenticated, service_role;
-
--- ---------------------------------------------------------------------------
--- 3. begin_request takes the token itself
--- ---------------------------------------------------------------------------
--- As 20261229_04 has it, but for the `session` scheme: p_credential is the
--- token the browser holds, and the database seals it. Without a registered
--- secret that is refused under a name of its own, which the backend reports
--- as an install problem and not as somebody's session being over.
-create or replace function authz.begin_request(
-  p_scheme text,
-  p_credential text,
-  p_method text,
-  p_path text
-)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_user uuid;
-  v_aal text;
-  v_session text;
-  v_claims jsonb;
-  v_payload text;
-  v_sealed text;
-begin
-  if authz.request_role() <> 'authenticated' then
-    raise exception 'begin_request is for a signed-in user''s request'
-      using errcode = '42501';
-  end if;
-  perform set_config('authz.identity', '', true);
-
-  if p_scheme = 'session' then
-    -- Only where the accounts are the backend's own: Supabase Auth keeps
-    -- other things in a table of the same name.
-    if to_regclass('auth.builtin_auth') is not null then
-      v_sealed := authz.sealed_session(coalesce(p_credential, ''));
-      if v_sealed is null then
-        raise exception 'session_secret_not_registered' using errcode = '55000';
-      end if;
-      select s.user_id, s.aal, s.id::text
-        into v_user, v_aal, v_session
-      from auth.sessions s
-      where s.token = v_sealed
-        and s.expires_at > now();
-    end if;
-  elsif p_scheme = 'jwt' then
-    v_claims := authz.verified_jwt(p_credential);
-    if v_claims is not null
-       and v_claims ->> 'role' = 'authenticated'
-       and to_regclass('auth.builtin_auth') is null then
-      select s.user_id, coalesce(v_claims ->> 'aal', 'aal1'), s.id::text
-        into v_user, v_aal, v_session
-      from auth.sessions s
-      where s.id = nullif(v_claims ->> 'session_id', '')::uuid
-        and s.user_id = nullif(v_claims ->> 'sub', '')::uuid
-        and (s.not_after is null or s.not_after > now());
-    end if;
-  else
-    raise exception 'unknown credential scheme' using errcode = '22023';
-  end if;
-
-  if v_user is null then
-    raise exception 'session_not_found' using errcode = '42501';
-  end if;
-
-  v_payload := jsonb_build_object(
-    'sub', v_user,
-    'aal', v_aal,
-    'session_id', v_session,
-    'pid', pg_backend_pid(),
-    'at', to_char(transaction_timestamp() at time zone 'UTC', 'YYYYMMDDHH24MISSUS')
-  )::text;
-  perform set_config('authz.identity', authz.sign_identity(v_payload) || '.' || v_payload, true);
-
-  perform authz.enforce_sign_in_rules(p_method, p_path);
-end;
-$$;
-
-revoke all on function authz.begin_request(text, text, text, text) from public, anon;
-grant execute on function authz.begin_request(text, text, text, text) to authenticated;
-
--- ---------------------------------------------------------------------------
--- 4. What a process that holds no sign-in secret asks about a session
--- ---------------------------------------------------------------------------
--- Whose session the caller's is, for the backend's own request check where
--- sign-in runs as another process. The caller is whoever begin_request found,
--- so this says nothing about anybody else.
---
--- It also does for the session what the sign-in does when it is used
--- (betterAuth.ts): one unused for thirty days is over, using it starts that
--- again once a day, and one older than p_max_seconds is ended whatever its
--- use. Only the caller's own session, and never for longer than that.
-create or replace function public.auth_session_identity(p_max_seconds integer default null)
-returns table (
-  user_id uuid,
-  email text,
-  email_confirmed boolean,
-  aal text,
-  second_factor boolean,
-  session_created_at timestamptz
-)
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_uid uuid := authz.uid();
-  v_session uuid := nullif(authz.claim('session_id'), '')::uuid;
-  v_created timestamptz;
-begin
-  if v_uid is null or v_session is null then
-    raise exception 'auth_session_identity needs a signed-in caller'
-      using errcode = '42501';
-  end if;
-  if to_regclass('auth.builtin_auth') is null then
-    raise exception 'auth_session_identity is for the built-in sign-in'
-      using errcode = '0A000';
-  end if;
-
-  select s.created_at into v_created
-  from auth.sessions s
-  where s.id = v_session and s.user_id = v_uid and s.expires_at > now();
-  if v_created is null then
-    raise exception 'session_not_found' using errcode = '42501';
-  end if;
-  if p_max_seconds is not null and v_created < now() - make_interval(secs => p_max_seconds) then
-    delete from auth.sessions s where s.id = v_session;
-    return;
-  end if;
-
-  update auth.sessions s
-  set expires_at = now() + interval '30 days', updated_at = now()
-  where s.id = v_session
-    and s.expires_at < now() + interval '29 days';
-
-  return query
-    select u.id,
-           u.email::text,
-           u.email_verified,
-           s.aal,
-           (select f.verified from auth.two_factors f where f.user_id = u.id limit 1),
-           s.created_at
-    from auth.sessions s
-    join auth.users u on u.id = s.user_id
-    where s.id = v_session;
-end;
-$$;
-
-revoke all on function public.auth_session_identity(integer) from public, anon;
-grant execute on function public.auth_session_identity(integer) to authenticated;
-
--- End every session of the caller's account, as "sign out everywhere" and a
--- request to delete the account do. Like the sign-in, it asks for the second
--- factor where the account has one.
-create or replace function public.auth_end_own_sessions()
-returns integer
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_uid uuid := authz.uid();
-  v_ended integer;
-begin
-  if v_uid is null then
-    raise exception 'auth_end_own_sessions needs a signed-in caller'
-      using errcode = '42501';
-  end if;
-  if to_regclass('auth.builtin_auth') is null then
-    raise exception 'auth_end_own_sessions is for the built-in sign-in'
-      using errcode = '0A000';
-  end if;
-  if coalesce(authz.claim('aal'), '') <> 'aal2' and authz.has_verified_factor(v_uid) then
-    raise exception 'insufficient_aal' using errcode = '42501';
-  end if;
-  delete from auth.sessions s where s.user_id = v_uid;
-  get diagnostics v_ended = row_count;
-  return v_ended;
-end;
-$$;
-
-revoke all on function public.auth_end_own_sessions() from public, anon;
-grant execute on function public.auth_end_own_sessions() to authenticated;
-
--- ---------------------------------------------------------------------------
--- 5. Asking for one's own account to be deleted, with the built-in sign-in
--- ---------------------------------------------------------------------------
--- The built-in sign-in keeps a record of who asked, which the worker reads
--- before it deletes an account (builtin_auth_request_deletion, in
--- backend/scripts/builtin-auth.sql). That function is the accounts login's,
--- which a request acting as its user does not use and an API beside a
--- sign-in process does not hold. This is the same request for the caller's
--- own account: request_account_deletion still checks who is asking and
--- their second factor.
-create or replace function public.auth_request_own_deletion()
-returns uuid
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_uid uuid := authz.uid();
-begin
-  if v_uid is null then
-    raise exception 'auth_request_own_deletion needs a signed-in caller'
-      using errcode = '42501';
-  end if;
-  if to_regclass('auth.builtin_auth') is null then
-    raise exception 'auth_request_own_deletion is for the built-in sign-in'
-      using errcode = '0A000';
-  end if;
-  return public.builtin_auth_request_deletion(v_uid);
-end;
-$$;
-
-revoke all on function public.auth_request_own_deletion() from public, anon;
-grant execute on function public.auth_request_own_deletion() to authenticated;
-
-notify pgrst, 'reload schema';
-
--- ---------------------------------------------------------------------------
--- A session that owes a sign-in rule gets an identity good for one thing
--- (20261229_06_limited_request_identity.sql)
--- ---------------------------------------------------------------------------
--- A session that owes a sign-in rule gets an identity good for one thing.
---
--- authz.begin_request (20261229_04) is told what a statement is about to do
--- by its caller: PostgREST's words for it, a method and a path. The sign-in
--- rules spare a few of those: a session that still owes its second factor
--- may read its own profile, and the call that reports the rules is not held
--- to them. Through PostgREST the words are PostgREST's own. On a direct
--- connection they are the backend's, so whoever holds the backend's login
--- and a session that owes a rule could name a spared path and then run
--- anything as that account: the note begin_request left was a full one.
---
--- Now such a session's note says what it is for (`scope`) and what the
--- session owes (`owes`). authz.uid() refuses it. Only what the spared path
--- names accepts it: the two tables' own-row read policies, and the spared
--- functions, for as long as they run. So naming a spared path buys exactly
--- what PostgREST would have answered for it, and nothing else.
---
--- Also here: a Supabase Auth token's signature is compared in constant time.
---
--- Nothing changes through PostgREST or for a privileged login.
-
--- ---------------------------------------------------------------------------
--- 1. Who is asking, when the note may be a limited one
--- ---------------------------------------------------------------------------
--- The caller of a confined login, from its note. p_path is what the asker
--- is: null for anything at all, which a limited note is refused for under
--- the name of the rule its session owes.
-create or replace function authz.confined_uid(p_path text)
-returns uuid
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-declare
-  v_identity jsonb := authz.verified_identity();
-begin
-  if v_identity is null then
-    return authz.no_identity();
-  end if;
-  if v_identity ? 'scope' and (p_path is null or v_identity ->> 'scope' is distinct from p_path) then
-    raise exception '%', coalesce(v_identity ->> 'owes', 'mfa_verification_required')
-      using errcode = '42501';
-  end if;
-  return (v_identity ->> 'sub')::uuid;
-end;
-$$;
-
-revoke all on function authz.confined_uid(text) from public, anon;
-grant execute on function authz.confined_uid(text) to authenticated, service_role;
-
-create or replace function authz.uid()
-returns uuid
-language sql
-stable
-set search_path = ''
-as $$
-  select case
-    when not authz.login_is_confined() then
-      coalesce(
-        nullif(current_setting('request.jwt.claim.sub', true), ''),
-        nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'
-      )::uuid
-    else authz.confined_uid(null)
-  end;
-$$;
-
--- The same, for the one table a limited note may be for.
-create or replace function authz.uid_in(p_path text)
-returns uuid
-language sql
-stable
-set search_path = ''
-as $$
-  select case
-    when not authz.login_is_confined() then authz.uid()
-    else authz.confined_uid(p_path)
-  end;
-$$;
-
-revoke all on function authz.uid_in(text) from public, anon;
-grant execute on function authz.uid_in(text) to authenticated, service_role;
-
--- A spared function runs as the account for as long as it runs: it calls
--- this first, and leave_spared before it returns. Both are the owner's to
--- call, so only a function that acts as the owner can. If the function
--- fails, its transaction, or the savepoint it ran in, takes the note back to
--- what it was.
-create or replace function authz.enter_spared(p_path text)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_identity jsonb;
-  v_payload text;
-begin
-  if not authz.login_is_confined() then
-    return;
-  end if;
-  v_identity := authz.verified_identity();
-  if v_identity is null or not v_identity ? 'scope' then
-    return;
-  end if;
-  if v_identity ->> 'scope' is distinct from p_path then
-    raise exception '%', coalesce(v_identity ->> 'owes', 'mfa_verification_required')
-      using errcode = '42501';
-  end if;
-  v_payload := ((v_identity - 'scope' - 'owes')
-    || jsonb_build_object('spared', jsonb_build_object('scope', v_identity -> 'scope', 'owes', v_identity -> 'owes')))::text;
-  perform set_config('authz.identity', authz.sign_identity(v_payload) || '.' || v_payload, true);
-end;
-$$;
-
-create or replace function authz.leave_spared()
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_identity jsonb;
-  v_payload text;
-begin
-  if not authz.login_is_confined() then
-    return;
-  end if;
-  v_identity := authz.verified_identity();
-  if v_identity is null or not v_identity ? 'spared' then
-    return;
-  end if;
-  v_payload := ((v_identity - 'spared') || (v_identity -> 'spared'))::text;
-  perform set_config('authz.identity', authz.sign_identity(v_payload) || '.' || v_payload, true);
-end;
-$$;
-
-revoke all on function authz.enter_spared(text), authz.leave_spared() from public, anon, authenticated, service_role;
-
--- ---------------------------------------------------------------------------
--- 2. The sign-in rules, said once
--- ---------------------------------------------------------------------------
--- The rule the caller's session owes, or null. The session itself must still
--- exist.
-create or replace function authz.owed_sign_in_rule()
-returns text
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-declare
-  v_uid uuid := authz.uid();
-  v_deletion timestamptz;
-  v_mfa boolean;
-begin
-  -- The token's session must still exist, so signing out, "sign out
-  -- everywhere", deleting the account or ending the session in the
-  -- dashboard refuses every token it issued on its next request, however
-  -- long the token itself has left.
-  if not authz.session_alive() then
-    raise exception 'session_not_found' using errcode = '42501';
-  end if;
-
-  select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
-    into v_deletion, v_mfa
-  from public.user_profiles p
-  where p.user_id = v_uid;
-
-  if v_deletion is not null then
-    return 'account_deletion_pending';
-  end if;
-  -- The backend's rule (requireAuth): the setting is on, the account has a
-  -- verified second factor, and this session has not used it.
-  if v_mfa
-     and coalesce(authz.claim('aal'), '') <> 'aal2'
-     and authz.has_verified_factor(v_uid) then
-    return 'mfa_verification_required';
-  end if;
-  return null;
-end;
-$$;
-
-revoke all on function authz.owed_sign_in_rule() from public, anon, authenticated, service_role;
-
--- What a session that owes p_owes may still ask. The calls that report the
--- rules, say whose session this is, or end it, whatever it owes; its own
--- profile, while it owes only its second factor.
-create or replace function authz.sign_in_rule_spares(p_owes text, p_method text, p_path text)
-returns boolean
-language sql
-immutable
-set search_path = ''
-as $$
-  select coalesce(
-    (p_method = 'POST' and p_path in (
-      '/rpc/auth_session_state', '/rpc/auth_session_identity', '/rpc/auth_end_own_sessions'))
-    or (p_owes = 'mfa_verification_required' and authz.is_sign_in_profile_read(p_method, p_path)),
-    false);
-$$;
-
-revoke all on function authz.sign_in_rule_spares(text, text, text) from public, anon, authenticated, service_role;
-
--- For the request gate (authz.check_request), where the words are
--- PostgREST's own: as before.
-create or replace function authz.enforce_sign_in_rules(p_method text, p_path text)
-returns void
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-declare
-  v_owes text;
-begin
-  if p_path in ('/rpc/auth_session_state', '/rpc/auth_session_identity', '/rpc/auth_end_own_sessions') then
-    return;
-  end if;
-  v_owes := authz.owed_sign_in_rule();
-  if v_owes is not null and not authz.sign_in_rule_spares(v_owes, p_method, p_path) then
-    raise exception '%', v_owes using errcode = '42501';
-  end if;
-end;
-$$;
-
-revoke all on function authz.enforce_sign_in_rules(text, text) from public, anon, authenticated, service_role;
-
--- ---------------------------------------------------------------------------
--- 3. begin_request leaves a limited note for a spared path
--- ---------------------------------------------------------------------------
--- As 20261229_05 has it, but for its last step.
-create or replace function authz.begin_request(
-  p_scheme text,
-  p_credential text,
-  p_method text,
-  p_path text
-)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_user uuid;
-  v_aal text;
-  v_session text;
-  v_claims jsonb;
-  v_payload text;
-  v_sealed text;
-  v_owes text;
-begin
-  if authz.request_role() <> 'authenticated' then
-    raise exception 'begin_request is for a signed-in user''s request'
-      using errcode = '42501';
-  end if;
-  perform set_config('authz.identity', '', true);
-
-  if p_scheme = 'session' then
-    -- Only where the accounts are the backend's own: Supabase Auth keeps
-    -- other things in a table of the same name.
-    if to_regclass('auth.builtin_auth') is not null then
-      v_sealed := authz.sealed_session(coalesce(p_credential, ''));
-      if v_sealed is null then
-        raise exception 'session_secret_not_registered' using errcode = '55000';
-      end if;
-      select s.user_id, s.aal, s.id::text
-        into v_user, v_aal, v_session
-      from auth.sessions s
-      where s.token = v_sealed
-        and s.expires_at > now();
-    end if;
-  elsif p_scheme = 'jwt' then
-    v_claims := authz.verified_jwt(p_credential);
-    if v_claims is not null
-       and v_claims ->> 'role' = 'authenticated'
-       and to_regclass('auth.builtin_auth') is null then
-      select s.user_id, coalesce(v_claims ->> 'aal', 'aal1'), s.id::text
-        into v_user, v_aal, v_session
-      from auth.sessions s
-      where s.id = nullif(v_claims ->> 'session_id', '')::uuid
-        and s.user_id = nullif(v_claims ->> 'sub', '')::uuid
-        and (s.not_after is null or s.not_after > now());
-    end if;
-  else
-    raise exception 'unknown credential scheme' using errcode = '22023';
-  end if;
-
-  if v_user is null then
-    raise exception 'session_not_found' using errcode = '42501';
-  end if;
-
-  v_payload := jsonb_build_object(
-    'sub', v_user,
-    'aal', v_aal,
-    'session_id', v_session,
-    'pid', pg_backend_pid(),
-    'at', to_char(transaction_timestamp() at time zone 'UTC', 'YYYYMMDDHH24MISSUS')
-  )::text;
-  perform set_config('authz.identity', authz.sign_identity(v_payload) || '.' || v_payload, true);
-
-  -- A session that owes a sign-in rule is refused, or, for the few things
-  -- such a session may still ask, noted as good for that one thing only.
-  -- What is asked is the caller's word, so it must not be worth more.
-  v_owes := authz.owed_sign_in_rule();
-  if v_owes is null then
-    return;
-  end if;
-  if not authz.sign_in_rule_spares(v_owes, p_method, p_path) then
-    perform set_config('authz.identity', '', true);
-    raise exception '%', v_owes using errcode = '42501';
-  end if;
-  v_payload := (v_payload::jsonb || jsonb_build_object('scope', p_path, 'owes', v_owes))::text;
-  perform set_config('authz.identity', authz.sign_identity(v_payload) || '.' || v_payload, true);
-end;
-$$;
-
-revoke all on function authz.begin_request(text, text, text, text) from public, anon;
-grant execute on function authz.begin_request(text, text, text, text) to authenticated;
-
--- ---------------------------------------------------------------------------
--- 4. What a limited note is good for
--- ---------------------------------------------------------------------------
--- The two own-row reads.
-drop policy if exists user_profiles_select_own on public.user_profiles;
-create policy user_profiles_select_own on public.user_profiles
-  for select to authenticated
-  using (user_id = (select authz.uid_in('/user_profiles')));
-
-drop policy if exists user_router_models_select_own on public.user_router_models;
-create policy user_router_models_select_own on public.user_router_models
-  for select to authenticated
-  using (user_id = (select authz.uid_in('/user_router_models')));
-
--- The spared functions: each as it was, between enter_spared and
--- leave_spared.
-create or replace function public.auth_session_state()
-returns table (
-  account_deletion_requested_at timestamptz,
-  mfa_on_login boolean
-)
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_uid uuid;
-begin
-  perform authz.enter_spared('/rpc/auth_session_state');
-  v_uid := authz.uid();
-  if v_uid is null then
-    raise exception 'auth_session_state needs a signed-in caller'
-      using errcode = '42501';
-  end if;
-  perform public.sync_own_profile_email();
-  return query
-    select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
-    from public.user_profiles p
-    where p.user_id = v_uid;
-  perform authz.leave_spared();
-end;
-$$;
-
-revoke all on function public.auth_session_state() from public, anon;
-grant execute on function public.auth_session_state() to authenticated, service_role;
-
--- plpgsql now, for the two calls around it; what it returns is unchanged.
-create or replace function public.own_api_key_status()
-returns table (
-  source text,
-  provider text,
-  settings jsonb,
-  enabled boolean,
-  has_secret boolean
-)
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  perform authz.enter_spared('/rpc/own_api_key_status');
-  return query
-    select 'key'::text, k.provider, k.settings, k.enabled,
-           k.encrypted_key is not null
-    from public.user_api_keys k
-    where k.user_id = (select authz.uid())
-    union all
-    select 'courtlistener'::text, 'courtlistener'::text, null::jsonb, c.enabled,
-           c.encrypted_key is not null and c.iv is not null and c.auth_tag is not null
-    from public.user_courtlistener_connections c
-    where c.user_id = (select authz.uid())
-      and c.org_id is null;
-  perform authz.leave_spared();
-end;
-$$;
-
-revoke all on function public.own_api_key_status() from public, anon;
-grant execute on function public.own_api_key_status() to authenticated, service_role;
-
-create or replace function public.reset_own_message_credits(p_user_id uuid)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  perform authz.enter_spared('/rpc/reset_own_message_credits');
-  perform authz.assert_actor(p_user_id);
-  update public.user_profiles
-     set message_credits_used = 0,
-         credits_reset_date = now() + interval '30 days',
-         updated_at = now()
-   where user_id = p_user_id
-     and credits_reset_date < now();
-  perform authz.leave_spared();
-end;
-$$;
-
-revoke all on function public.reset_own_message_credits(uuid) from public, anon;
-grant execute on function public.reset_own_message_credits(uuid) to authenticated, service_role;
-
-create or replace function public.auth_session_identity(p_max_seconds integer default null)
-returns table (
-  user_id uuid,
-  email text,
-  email_confirmed boolean,
-  aal text,
-  second_factor boolean,
-  session_created_at timestamptz
-)
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_uid uuid;
-  v_session uuid;
-  v_created timestamptz;
-begin
-  perform authz.enter_spared('/rpc/auth_session_identity');
-  v_uid := authz.uid();
-  v_session := nullif(authz.claim('session_id'), '')::uuid;
-  if v_uid is null or v_session is null then
-    raise exception 'auth_session_identity needs a signed-in caller'
-      using errcode = '42501';
-  end if;
-  if to_regclass('auth.builtin_auth') is null then
-    raise exception 'auth_session_identity is for the built-in sign-in'
-      using errcode = '0A000';
-  end if;
-
-  select s.created_at into v_created
-  from auth.sessions s
-  where s.id = v_session and s.user_id = v_uid and s.expires_at > now();
-  if v_created is null then
-    raise exception 'session_not_found' using errcode = '42501';
-  end if;
-  if p_max_seconds is not null and v_created < now() - make_interval(secs => p_max_seconds) then
-    delete from auth.sessions s where s.id = v_session;
-    return;
-  end if;
-
-  update auth.sessions s
-  set expires_at = now() + interval '30 days', updated_at = now()
-  where s.id = v_session
-    and s.expires_at < now() + interval '29 days';
-
-  return query
-    select u.id,
-           u.email::text,
-           u.email_verified,
-           s.aal,
-           (select f.verified from auth.two_factors f where f.user_id = u.id limit 1),
-           s.created_at
-    from auth.sessions s
-    join auth.users u on u.id = s.user_id
-    where s.id = v_session;
-  perform authz.leave_spared();
-end;
-$$;
-
-revoke all on function public.auth_session_identity(integer) from public, anon;
-grant execute on function public.auth_session_identity(integer) to authenticated;
-
-create or replace function public.auth_end_own_sessions()
-returns integer
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_uid uuid;
-  v_ended integer;
-begin
-  perform authz.enter_spared('/rpc/auth_end_own_sessions');
-  v_uid := authz.uid();
-  if v_uid is null then
-    raise exception 'auth_end_own_sessions needs a signed-in caller'
-      using errcode = '42501';
-  end if;
-  if to_regclass('auth.builtin_auth') is null then
-    raise exception 'auth_end_own_sessions is for the built-in sign-in'
-      using errcode = '0A000';
-  end if;
-  if coalesce(authz.claim('aal'), '') <> 'aal2' and authz.has_verified_factor(v_uid) then
-    raise exception 'insufficient_aal' using errcode = '42501';
-  end if;
-  delete from auth.sessions s where s.user_id = v_uid;
-  get diagnostics v_ended = row_count;
-  perform authz.leave_spared();
-  return v_ended;
-end;
-$$;
-
-revoke all on function public.auth_end_own_sessions() from public, anon;
-grant execute on function public.auth_end_own_sessions() to authenticated;
-
--- ---------------------------------------------------------------------------
--- 5. A token's signature, compared in constant time
--- ---------------------------------------------------------------------------
--- As 20261229_04 has it, but both sides are hashed before they are compared,
--- as the note's signature is, so how long the comparison takes says nothing
--- about how much of a guess was right.
-create or replace function authz.verified_jwt(p_token text)
-returns jsonb
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-declare
-  v_parts text[] := string_to_array(coalesce(p_token, ''), '.');
-  v_signature bytea;
-  v_claims jsonb;
-begin
-  if array_length(v_parts, 1) is distinct from 3 then
-    return null;
-  end if;
-  begin
-    if convert_from(authz.base64url_decode(v_parts[1]), 'UTF8')::jsonb ->> 'alg' is distinct from 'HS256' then
-      return null;
-    end if;
-    v_signature := authz.base64url_decode(v_parts[3]);
-    v_claims := convert_from(authz.base64url_decode(v_parts[2]), 'UTF8')::jsonb;
-  exception when others then
-    return null;
-  end;
-  if not exists (
-    select 1 from authz.jwt_secrets s
-    where sha256(authz.hmac_sha256(
-      convert_to(s.secret, 'UTF8'),
-      convert_to(v_parts[1] || '.' || v_parts[2], 'UTF8'))) = sha256(v_signature)
-  ) then
-    return null;
-  end if;
-  if jsonb_typeof(v_claims -> 'exp') is distinct from 'number'
-     or (v_claims ->> 'exp')::numeric <= extract(epoch from now()) then
-    return null;
-  end if;
-  return v_claims;
-end;
-$$;
-
-revoke all on function authz.verified_jwt(text) from public, anon, authenticated, service_role;
-
-notify pgrst, 'reload schema';
-
--- ---------------------------------------------------------------------------
--- An anonymous Data API request is answered as before the request gate
--- (20261229_07_anonymous_requests_as_before.sql)
--- ---------------------------------------------------------------------------
--- An anonymous Data API request is answered as it was before the request gate.
---
--- PostgREST calls authz.check_request() as the role a request runs as. The
--- gate refused the anonymous role, and 20261216_21 then took the schema from
--- it, so an anonymous request failed before the gate was even asked:
--- "permission denied for schema authz". That changed something for installs
--- that never turned DB_ACCESS_MODE=user on: `GET /rest/v1/` with the
--- publishable key alone, which answered 200 with the API's description,
--- answered 401. The gateway of a Compose install on the bundled Supabase
--- asks exactly that to see whether PostgREST is up, and went unhealthy.
---
--- The anonymous role holds no table and no function of Mike's, before the
--- gate or since: every table is revoked from it and has row-level security
--- with no policy for it. So the gate has nothing to keep from it, and lets
--- it through to be answered by those privileges, as it always was. A
--- signed-in request is what the policies are for, and is still refused
--- unless it carries a registered gate secret.
-
-grant usage on schema authz to anon;
-
-create or replace function authz.check_request()
-returns void
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-declare
-  v_role text := authz.request_role();
-  v_headers text;
-  v_secret text;
-begin
-  -- The secret key bypasses row-level security, and nobody anonymous holds
-  -- anything: neither has something here to be kept from.
-  if v_role = 'service_role' or v_role = 'anon' then
-    return;
-  end if;
-
-  if v_role = 'authenticated' then
-    v_headers := nullif(current_setting('request.headers', true), '');
-    if v_headers is not null then
-      v_secret := v_headers::json ->> 'x-mike-backend';
-    end if;
-    if v_secret is null or not exists (
-      select 1
-      from authz.gate_keys g
-      where g.key_sha256 = encode(sha256(convert_to(v_secret, 'UTF8')), 'hex')
-    ) then
-      raise exception 'direct access to the database API is not allowed'
-        using errcode = '42501';
-    end if;
-
-    -- Through the backend. The sign-in rules follow.
-    perform authz.enforce_sign_in_rules(
-      current_setting('request.method', true),
-      current_setting('request.path', true));
-    return;
-  end if;
-
-  raise exception 'direct access to the database API is not allowed'
-    using errcode = '42501';
-end;
-$$;
-
-revoke all on function authz.check_request() from public;
-grant execute on function authz.check_request() to anon, authenticated, service_role;
-
-notify pgrst, 'reload schema';
-
--- ---------------------------------------------------------------------------
--- How old a session may get is the database's to say
--- (20261229_08_session_lifetime_in_database.sql)
--- ---------------------------------------------------------------------------
--- How old a session may get is the database's to say.
---
--- The built-in sign-in ends a session AUTH_SESSION_MAX_DAYS after it began,
--- however much it is used. Where requests act as their user the backend
--- passed that number to public.auth_session_identity on each request, and
--- the function believed it: a caller that passed nothing, on the login
--- requests act on, kept a session alive for as long as it liked, and
--- authz.begin_request never asked how old a session was at all.
---
--- The number now lives beside the secret sessions are sealed with, which
--- only the schema's owner writes: `migrate.sh session-secret` registers both.
--- begin_request finds no session older than it, and auth_session_identity
--- (20261229_09) takes its argument only as a wish for less. Thirty days, the
--- backend's own default, until another number is registered.
---
--- Nothing changes through PostgREST, for a privileged login, or for Supabase
--- Auth, which ends its own sessions.
-
--- ---------------------------------------------------------------------------
--- 1. The number, and who sets it
--- ---------------------------------------------------------------------------
-alter table authz.session_secrets
-  add column if not exists max_seconds integer not null default 2592000;
-
-alter table authz.session_secrets drop constraint if exists session_secrets_max_seconds_check;
-alter table authz.session_secrets
-  add constraint session_secrets_max_seconds_check check (max_seconds between 86400 and 863913600);
-
--- AUTH_SESSION_MAX_DAYS, in days as the backend takes it.
-create or replace function authz.set_session_max_days(p_days integer)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  if p_days is null or p_days < 1 or p_days > 9999 then
-    raise exception 'the longest a session lasts must be from 1 to 9999 days';
-  end if;
-  update authz.session_secrets set max_seconds = p_days * 86400, updated_at = now();
-  if not found then
-    raise exception 'register the session secret first';
-  end if;
-end;
-$$;
-
-revoke all on function authz.set_session_max_days(integer) from public, anon, authenticated, service_role;
-
--- What is registered. Thirty days where no secret is: nothing is looked up
--- by a token there anyway. A signed-in login may read it, so that a backend
--- can tell at startup that the database goes by the number it was given.
-create or replace function authz.session_max_seconds()
-returns integer
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select coalesce((select k.max_seconds from authz.session_secrets k), 2592000);
-$$;
-
-revoke all on function authz.session_max_seconds() from public, anon;
-grant execute on function authz.session_max_seconds() to authenticated, service_role;
-
--- ---------------------------------------------------------------------------
--- 2. begin_request finds no session older than that
--- ---------------------------------------------------------------------------
--- As 20261229_06 has it, but for the one condition.
-create or replace function authz.begin_request(
-  p_scheme text,
-  p_credential text,
-  p_method text,
-  p_path text
-)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_user uuid;
-  v_aal text;
-  v_session text;
-  v_claims jsonb;
-  v_payload text;
-  v_sealed text;
-  v_owes text;
-begin
-  if authz.request_role() <> 'authenticated' then
-    raise exception 'begin_request is for a signed-in user''s request'
-      using errcode = '42501';
-  end if;
-  perform set_config('authz.identity', '', true);
-
-  if p_scheme = 'session' then
-    -- Only where the accounts are the backend's own: Supabase Auth keeps
-    -- other things in a table of the same name.
-    if to_regclass('auth.builtin_auth') is not null then
-      v_sealed := authz.sealed_session(coalesce(p_credential, ''));
-      if v_sealed is null then
-        raise exception 'session_secret_not_registered' using errcode = '55000';
-      end if;
-      select s.user_id, s.aal, s.id::text
-        into v_user, v_aal, v_session
-      from auth.sessions s
-      where s.token = v_sealed
-        and s.expires_at > now()
-        and s.created_at > now() - make_interval(secs => authz.session_max_seconds());
-    end if;
-  elsif p_scheme = 'jwt' then
-    v_claims := authz.verified_jwt(p_credential);
-    if v_claims is not null
-       and v_claims ->> 'role' = 'authenticated'
-       and to_regclass('auth.builtin_auth') is null then
-      select s.user_id, coalesce(v_claims ->> 'aal', 'aal1'), s.id::text
-        into v_user, v_aal, v_session
-      from auth.sessions s
-      where s.id = nullif(v_claims ->> 'session_id', '')::uuid
-        and s.user_id = nullif(v_claims ->> 'sub', '')::uuid
-        and (s.not_after is null or s.not_after > now());
-    end if;
-  else
-    raise exception 'unknown credential scheme' using errcode = '22023';
-  end if;
-
-  if v_user is null then
-    raise exception 'session_not_found' using errcode = '42501';
-  end if;
-
-  v_payload := jsonb_build_object(
-    'sub', v_user,
-    'aal', v_aal,
-    'session_id', v_session,
-    'pid', pg_backend_pid(),
-    'at', to_char(transaction_timestamp() at time zone 'UTC', 'YYYYMMDDHH24MISSUS')
-  )::text;
-  perform set_config('authz.identity', authz.sign_identity(v_payload) || '.' || v_payload, true);
-
-  -- A session that owes a sign-in rule is refused, or, for the few things
-  -- such a session may still ask, noted as good for that one thing only.
-  -- What is asked is the caller's word, so it must not be worth more.
-  v_owes := authz.owed_sign_in_rule();
-  if v_owes is null then
-    return;
-  end if;
-  if not authz.sign_in_rule_spares(v_owes, p_method, p_path) then
-    perform set_config('authz.identity', '', true);
-    raise exception '%', v_owes using errcode = '42501';
-  end if;
-  v_payload := (v_payload::jsonb || jsonb_build_object('scope', p_path, 'owes', v_owes))::text;
-  perform set_config('authz.identity', authz.sign_identity(v_payload) || '.' || v_payload, true);
-end;
-$$;
-
-revoke all on function authz.begin_request(text, text, text, text) from public, anon;
-grant execute on function authz.begin_request(text, text, text, text) to authenticated;
-
-notify pgrst, 'reload schema';
-
--- ---------------------------------------------------------------------------
--- A limited identity is never widened; a note is believed for minutes
--- (20261229_09_limited_identity_is_never_widened.sql)
--- ---------------------------------------------------------------------------
--- A session that owes a sign-in rule is never anything but limited; and a
--- request's identity does not outlive a few minutes.
---
--- 20261229_06 gave a session that owes a sign-in rule a limited note, and
--- had each function such a session may still call trade it for a full one
--- while it ran: authz.enter_spared rewrote the note, authz.leave_spared wrote
--- it back. That left the trade to every exit of every such function. One
--- returned early without the second call (public.auth_session_identity, for
--- a session past the age its caller named), and the full note then stood for
--- the rest of the transaction: a session that owed its second factor, on the
--- login requests act on, read and wrote as its account.
---
--- Now nothing is traded, so there is nothing to give back. The note is
--- written once, by authz.begin_request, and by nothing else. A spared
--- function asks for the caller the way the two spared tables' policies
--- already do, authz.uid_in('<its own path>'), which answers a limited note
--- only for the path the note names. authz.uid() refuses a limited note
--- wherever it is asked, inside these functions too. enter_spared and
--- leave_spared are dropped.
---
--- The second part bounds what an open transaction is worth. The note names
--- its transaction, and a transaction can be kept open past the end of its
--- session: signed out, revoked or expired, the note went on being believed.
--- The backend's statements are each a transaction of their own, ended within
--- its statement timeout (a minute). A note is now refused once its
--- transaction is older than authz.identity_max_age(), five minutes. Nothing
--- is looked up for it.
---
--- Nothing changes through PostgREST or for a privileged login.
-
--- ---------------------------------------------------------------------------
--- 1. How long a note is believed
--- ---------------------------------------------------------------------------
-create or replace function authz.identity_max_age()
-returns interval
-language sql
-immutable
-set search_path = ''
-as $$
-  select interval '5 minutes';
-$$;
-
-revoke all on function authz.identity_max_age() from public, anon, authenticated, service_role;
-
--- As 20261229_04 has it, and: no note older than identity_max_age().
-create or replace function authz.verified_identity()
-returns jsonb
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-declare
-  v_note text := nullif(current_setting('authz.identity', true), '');
-  v_signature text;
-  v_payload text;
-  v_identity jsonb;
-begin
-  if v_note is null then
-    return null;
-  end if;
-  v_signature := split_part(v_note, '.', 1);
-  v_payload := substr(v_note, length(v_signature) + 2);
-  if v_signature = '' or v_payload = '' then
-    return null;
-  end if;
-  -- Hashed before they are compared, so how long the comparison takes says
-  -- nothing about how much of a guess was right.
-  if sha256(convert_to(v_signature, 'UTF8'))
-     is distinct from sha256(convert_to(authz.sign_identity(v_payload), 'UTF8')) then
-    return null;
-  end if;
-  v_identity := v_payload::jsonb;
-  if v_identity ->> 'pid' is distinct from pg_backend_pid()::text
-     or v_identity ->> 'at' is distinct from
-        to_char(transaction_timestamp() at time zone 'UTC', 'YYYYMMDDHH24MISSUS') then
-    return null;
-  end if;
-  if clock_timestamp() > transaction_timestamp() + authz.identity_max_age() then
-    return null;
-  end if;
-  return v_identity;
-end;
-$$;
-
-revoke all on function authz.verified_identity() from public, anon;
-grant execute on function authz.verified_identity() to authenticated, service_role;
-
--- ---------------------------------------------------------------------------
--- 2. The spared functions ask for their caller by their own name
--- ---------------------------------------------------------------------------
--- What public.sync_own_profile_email does, for an account its caller has
--- already established. The owner's to call.
-create or replace function authz.sync_profile_email(p_user_id uuid)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_email text;
-begin
-  if p_user_id is null then
-    return;
-  end if;
-  select lower(btrim(u.email)) into v_email from auth.users u where u.id = p_user_id;
-  if coalesce(v_email, '') = '' then
-    return;
-  end if;
-  insert into public.user_profiles as p (user_id, email)
-  values (p_user_id, v_email)
-  on conflict (user_id) do update
-    set email = excluded.email,
-        updated_at = now()
-    where p.email is distinct from excluded.email;
-end;
-$$;
-
-revoke all on function authz.sync_profile_email(uuid) from public, anon, authenticated, service_role;
-
-create or replace function public.sync_own_profile_email()
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_uid uuid := authz.uid();
-begin
-  if v_uid is null then
-    raise exception 'sync_own_profile_email needs a signed-in caller'
-      using errcode = '42501';
-  end if;
-  perform authz.sync_profile_email(v_uid);
-end;
-$$;
-
-revoke all on function public.sync_own_profile_email() from public, anon;
-grant execute on function public.sync_own_profile_email() to authenticated, service_role;
-
-create or replace function public.auth_session_state()
-returns table (
-  account_deletion_requested_at timestamptz,
-  mfa_on_login boolean
-)
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_uid uuid;
-begin
-  v_uid := authz.uid_in('/rpc/auth_session_state');
-  if v_uid is null then
-    raise exception 'auth_session_state needs a signed-in caller'
-      using errcode = '42501';
-  end if;
-  perform authz.sync_profile_email(v_uid);
-  return query
-    select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
-    from public.user_profiles p
-    where p.user_id = v_uid;
-end;
-$$;
-
-revoke all on function public.auth_session_state() from public, anon;
-grant execute on function public.auth_session_state() to authenticated, service_role;
-
-create or replace function public.own_api_key_status()
-returns table (
-  source text,
-  provider text,
-  settings jsonb,
-  enabled boolean,
-  has_secret boolean
-)
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  return query
-    select 'key'::text, k.provider, k.settings, k.enabled,
-           k.encrypted_key is not null
-    from public.user_api_keys k
-    where k.user_id = (select authz.uid_in('/rpc/own_api_key_status'))
-    union all
-    select 'courtlistener'::text, 'courtlistener'::text, null::jsonb, c.enabled,
-           c.encrypted_key is not null and c.iv is not null and c.auth_tag is not null
-    from public.user_courtlistener_connections c
-    where c.user_id = (select authz.uid_in('/rpc/own_api_key_status'))
-      and c.org_id is null;
-end;
-$$;
-
-revoke all on function public.own_api_key_status() from public, anon;
-grant execute on function public.own_api_key_status() to authenticated, service_role;
-
-create or replace function public.reset_own_message_credits(p_user_id uuid)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  -- authz.assert_actor, asked of the one identity this function may be
-  -- called with.
-  if not (authz.is_trusted_caller()
-          or coalesce(p_user_id = authz.uid_in('/rpc/reset_own_message_credits'), false)) then
-    raise exception 'caller is not the acting user' using errcode = '42501';
-  end if;
-  update public.user_profiles
-     set message_credits_used = 0,
-         credits_reset_date = now() + interval '30 days',
-         updated_at = now()
-   where user_id = p_user_id
-     and credits_reset_date < now();
-end;
-$$;
-
-revoke all on function public.reset_own_message_credits(uuid) from public, anon;
-grant execute on function public.reset_own_message_credits(uuid) to authenticated, service_role;
-
--- With the registered limit in place of the caller's (20261229_08).
-create or replace function public.auth_session_identity(p_max_seconds integer default null)
-returns table (
-  user_id uuid,
-  email text,
-  email_confirmed boolean,
-  aal text,
-  second_factor boolean,
-  session_created_at timestamptz
-)
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_uid uuid;
-  v_session uuid;
-  v_created timestamptz;
-  v_max integer := authz.session_max_seconds();
-begin
-  v_uid := authz.uid_in('/rpc/auth_session_identity');
-  v_session := nullif(authz.claim('session_id'), '')::uuid;
-  if v_uid is null or v_session is null then
-    raise exception 'auth_session_identity needs a signed-in caller'
-      using errcode = '42501';
-  end if;
-  if to_regclass('auth.builtin_auth') is null then
-    raise exception 'auth_session_identity is for the built-in sign-in'
-      using errcode = '0A000';
-  end if;
-
-  select s.created_at into v_created
-  from auth.sessions s
-  where s.id = v_session and s.user_id = v_uid and s.expires_at > now();
-  if v_created is null then
-    raise exception 'session_not_found' using errcode = '42501';
-  end if;
-  -- The caller may ask for less than the database allows, never for more.
-  if p_max_seconds is not null and p_max_seconds < v_max then
-    v_max := p_max_seconds;
-  end if;
-  if v_created < now() - make_interval(secs => v_max) then
-    delete from auth.sessions s where s.id = v_session;
-    return;
-  end if;
-
-  update auth.sessions s
-  set expires_at = now() + interval '30 days', updated_at = now()
-  where s.id = v_session
-    and s.expires_at < now() + interval '29 days';
-
-  return query
-    select u.id,
-           u.email::text,
-           u.email_verified,
-           s.aal,
-           (select f.verified from auth.two_factors f where f.user_id = u.id limit 1),
-           s.created_at
-    from auth.sessions s
-    join auth.users u on u.id = s.user_id
-    where s.id = v_session;
-end;
-$$;
-
-revoke all on function public.auth_session_identity(integer) from public, anon;
-grant execute on function public.auth_session_identity(integer) to authenticated;
-
-create or replace function public.auth_end_own_sessions()
-returns integer
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_uid uuid;
-  v_ended integer;
-begin
-  v_uid := authz.uid_in('/rpc/auth_end_own_sessions');
-  if v_uid is null then
-    raise exception 'auth_end_own_sessions needs a signed-in caller'
-      using errcode = '42501';
-  end if;
-  if to_regclass('auth.builtin_auth') is null then
-    raise exception 'auth_end_own_sessions is for the built-in sign-in'
-      using errcode = '0A000';
-  end if;
-  if coalesce(authz.claim('aal'), '') <> 'aal2' and authz.has_verified_factor(v_uid) then
-    raise exception 'insufficient_aal' using errcode = '42501';
-  end if;
-  delete from auth.sessions s where s.user_id = v_uid;
-  get diagnostics v_ended = row_count;
-  return v_ended;
-end;
-$$;
-
-revoke all on function public.auth_end_own_sessions() from public, anon;
-grant execute on function public.auth_end_own_sessions() to authenticated;
-
--- ---------------------------------------------------------------------------
--- 3. Nothing rewrites a note any more
--- ---------------------------------------------------------------------------
-drop function if exists authz.enter_spared(text);
-drop function if exists authz.leave_spared();
-
-notify pgrst, 'reload schema';
-
--- ---------------------------------------------------------------------------
--- Owner-rights search paths end in pg_temp; no sequence for the Data API's roles
--- (20261229_10_definer_paths_and_sequences.sql)
--- ---------------------------------------------------------------------------
--- Two loose ends that nothing reaches today, tied so that nothing can later.
---
--- 1. Eight functions that act as the schema's owner name `public` as their
---    whole search path. A session's temporary schema is searched before any
---    listed one unless the path says where it comes, so a temporary table of
---    the caller's would be found before the real one. No role that reaches
---    these can make a temporary object, and each now says so itself: pg_temp
---    last. The loop takes any other function of this kind the same way, so
---    running it again later is harmless. A path of '' is left: nothing is
---    looked up by a bare name there.
--- 2. A sequence gives its next number to whoever holds USAGE on it. The one
---    sequence in public feeds a table only an owner-rights function writes.
---    Where a platform's default privileges handed it to the Data API's roles
---    when it was made, they are taken back.
---
--- Checked from now on by rlsCatalog.supabase.test.ts: no owner-rights
--- function with a path that could meet a temporary object, no function of
--- authz executable by PUBLIC, no sequence in public usable by anon or
--- authenticated.
-
+-- A function that acts as the schema's owner and names `public` as its whole
+-- search path would find a caller's temporary table before the real one: a
+-- session's temporary schema is searched first unless the path says where it
+-- comes. pg_temp last, for each. A path of '' is left: nothing is looked up
+-- by a bare name there.
 do $$
 declare
   v_function record;
@@ -27526,6 +25285,9 @@ begin
 end
 $$;
 
+-- A sequence gives its next number to whoever holds USAGE on it. Where a
+-- platform's default privileges handed one in public to the Data API's roles,
+-- they are taken back.
 do $$
 declare
   v_sequence regclass;
@@ -27542,6 +25304,7 @@ end
 $$;
 
 notify pgrst, 'reload schema';
+
 
 insert into public.schema_migrations (filename) values
   ('20260419_tabular_chat_jsonb.sql'),
@@ -27762,39 +25525,22 @@ insert into public.schema_migrations (filename) values
   ('20261215_02_upload_claim_skips_capped_users.sql'),
   ('20261215_03_enable_rls_backend_only_tables.sql'),
   ('20261215_07_stored_credential_last_used.sql'),
-  ('20261216_01_authz_foundation.sql'),
-  ('20261216_02_authz_verdicts.sql'),
-  ('20261216_03_jobs_enqueue.sql'),
-  ('20261216_10_rls_accounts.sql'),
-  ('20261216_11_rls_orgs.sql'),
-  ('20261216_12_rls_projects.sql'),
-  ('20261216_13_rls_documents.sql'),
-  ('20261216_14_rls_chats.sql'),
-  ('20261216_15_rls_skills.sql'),
-  ('20261216_16_rls_playbooks.sql'),
-  ('20261216_17_rls_tabular.sql'),
-  ('20261216_18_rls_connectors.sql'),
-  ('20261216_19_storage_object_access.sql'),
-  ('20261216_20_authz_finalize.sql'),
-  ('20261216_21_authz_review_fixes.sql'),
-  ('20261216_22_org_purge_functions.sql'),
-  ('20261216_23_sign_in_profile_read.sql'),
-  ('20261217_01_run_token_renewal.sql'),
-  ('20261218_08_gate_session_check.sql'),
-  ('20261218_13_privacy_data_every_feature.sql'),
-  ('20261218_24_privacy_data_export_everything.sql'),
   ('20261222_01_retain_audit_actor.sql'),
   ('20261222_02_owner_rights_triggers.sql'),
   ('20261222_03_confirmed_sharing_recipients.sql'),
   ('20261222_04_email_change_requires_confirmed_address.sql'),
-  ('20261229_01_owner_rights_trigger_functions.sql'),
-  ('20261229_02_org_members_by_email_as_user.sql'),
-  ('20261229_03_authz_definitions_restated.sql'),
-  ('20261229_04_request_identity.sql'),
-  ('20261229_05_session_token_in_database.sql'),
-  ('20261229_06_limited_request_identity.sql'),
-  ('20261229_07_anonymous_requests_as_before.sql'),
-  ('20261229_08_session_lifetime_in_database.sql'),
-  ('20261229_09_limited_identity_is_never_widened.sql'),
-  ('20261229_10_definer_paths_and_sequences.sql')
+  ('20261229_11_authz_request_identity.sql'),
+  ('20261229_12_jobs_enqueue.sql'),
+  ('20261229_13_rls_orgs.sql'),
+  ('20261229_14_rls_projects.sql'),
+  ('20261229_15_rls_accounts.sql'),
+  ('20261229_16_rls_documents.sql'),
+  ('20261229_17_rls_chats.sql'),
+  ('20261229_18_rls_skills.sql'),
+  ('20261229_19_rls_playbooks.sql'),
+  ('20261229_20_rls_tabular.sql'),
+  ('20261229_21_rls_connectors.sql'),
+  ('20261229_22_storage_object_access.sql'),
+  ('20261229_23_privacy_data.sql'),
+  ('20261229_24_authz_finalize.sql')
 on conflict (filename) do nothing;

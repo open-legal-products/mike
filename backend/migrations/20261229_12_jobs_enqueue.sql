@@ -1,4 +1,4 @@
--- Migration date: 2026-12-16
+-- Migration date: 2026-12-29
 
 -- The background job queue under user-scoped database access.
 --
@@ -27,7 +27,7 @@
 -- stamps it, and its default stamps rows that triggers insert inside a user's
 -- request.
 --
--- Depends on 20261216_01_authz_foundation.sql and 20261216_02_authz_verdicts.sql.
+-- Depends on 20261229_11_authz_request_identity.sql.
 -- Safe to re-run.
 
 -- ---------------------------------------------------------------------------
@@ -35,6 +35,7 @@
 -- ---------------------------------------------------------------------------
 
 alter table public.db_jobs add column if not exists requested_by uuid;
+
 -- Set apart from the add so existing rows keep null without a rewrite.
 alter table public.db_jobs alter column requested_by set default authz.uid();
 
@@ -276,15 +277,11 @@ $$;
 -- audit.chat_turn: lib/audit.ts enqueueChatTurnAudit, after a chat turn.
 -- The worker fans the turn out into audit rows attributed to base.userId in
 -- base.orgId, so both are bound to the caller.
-create or replace function authz.job_audit_chat_turn(
-  p_payload jsonb,
-  out o_payload jsonb,
-  out o_dedupe text,
-  out o_max_attempts integer
-)
-language plpgsql
-stable
-set search_path = ''
+create or replace function authz.job_audit_chat_turn(p_payload jsonb, out o_payload jsonb, out o_dedupe text, out o_max_attempts integer)
+ returns record
+ language plpgsql
+ stable
+ set search_path to ''
 as $$
 declare
   v_base jsonb := p_payload -> 'base';
@@ -293,6 +290,9 @@ declare
   v_chat uuid;
   v_project uuid;
   v_status text;
+  v_surface text;
+  v_event jsonb;
+  v_document text;
 begin
   perform authz.job_check_keys(p_payload, 'payload', array['base', 'events'], array['base']);
   perform authz.job_check_keys(
@@ -308,7 +308,14 @@ begin
   perform authz.job_text(v_base, 'userEmail', false, 320);
   perform authz.job_text(v_base, 'title', false, 1000);
   perform authz.job_text(v_base, 'model', false, 200);
-  perform authz.job_text(v_base, 'surface', false, 64);
+  v_surface := authz.job_text(v_base, 'surface', false, 64);
+  -- The limits record_audit_event applies to an event recorded directly.
+  if v_surface is not null and v_surface !~ '^[a-z][a-z0-9_]{0,49}$' then
+    perform authz.job_shape_error('base.surface is not a surface name');
+  end if;
+  if v_base ? 'flags' and octet_length((v_base -> 'flags')::text) > 16384 then
+    perform authz.job_shape_error('base.flags is too large');
+  end if;
   v_status := authz.job_text(v_base, 'status', false, 20);
   if v_status is not null and v_status not in ('completed', 'cancelled', 'failed') then
     perform authz.job_shape_error('base.status is not a turn status');
@@ -336,6 +343,24 @@ begin
     perform authz.job_denied('base.projectId');
   end if;
 
+  if jsonb_typeof(v_events) = 'array' then
+    for v_event in select e from jsonb_array_elements(v_events) e loop
+      if jsonb_typeof(v_event) <> 'object' then
+        perform authz.job_shape_error('events entries must be objects');
+      end if;
+      v_document := v_event ->> 'document_id';
+      if v_document is not null then
+        if v_document !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+          perform authz.job_shape_error('events document_id must be a uuid');
+        end if;
+        if exists (select 1 from public.documents d where d.id = v_document::uuid)
+           and authz.document_role(v_document::uuid) is null then
+          perform authz.job_denied('events document_id');
+        end if;
+      end if;
+    end loop;
+  end if;
+
   v_base := v_base
     || jsonb_build_object('userId', authz.uid()::text, 'userEmail', authz.job_caller_email());
   if v_org is not null then v_base := v_base || jsonb_build_object('orgId', v_org::text); end if;
@@ -350,15 +375,11 @@ $$;
 -- export.build: application/exports/requestExport.ts startUserExport, behind
 -- POST /user/exports. The worker builds an archive of payload.userId's data
 -- (resolving grants with payload.userEmail) and parks it under exports/<user>/.
-create or replace function authz.job_export_build(
-  p_payload jsonb,
-  out o_payload jsonb,
-  out o_dedupe text,
-  out o_max_attempts integer
-)
-language plpgsql
-stable
-set search_path = ''
+create or replace function authz.job_export_build(p_payload jsonb, out o_payload jsonb, out o_dedupe text, out o_max_attempts integer)
+ returns record
+ language plpgsql
+ stable
+ set search_path to ''
 as $$
 declare
   v_type text;
@@ -371,8 +392,10 @@ declare
   v_role text;
   v_allowed boolean;
 begin
+  perform authz.assert_mfa_if_enrolled();
   v_type := authz.job_text(p_payload, 'type', true, 40);
-  if v_type in ('account', 'chats', 'tabular-reviews', 'memory-zip') then
+  if v_type in ('account', 'chats', 'tabular-reviews', 'projects', 'library',
+                'playbooks', 'skills', 'memory-zip', 'everything-zip') then
     perform authz.job_check_keys(p_payload, 'payload',
       array['userId', 'userEmail', 'type', 'orgId'], array['userId', 'type']);
   elsif v_type = 'audit-csv' then
@@ -543,15 +566,11 @@ $$;
 -- extraction.extract: lib/queue/extractionQueue.ts enqueueExtraction, from
 -- the tabular generate and regenerate-cell routes. The worker fills a row's
 -- cells with payload.userId's model and API keys.
-create or replace function authz.job_extraction_extract(
-  p_payload jsonb,
-  out o_payload jsonb,
-  out o_dedupe text,
-  out o_max_attempts integer
-)
-language plpgsql
-stable
-set search_path = ''
+create or replace function authz.job_extraction_extract(p_payload jsonb, out o_payload jsonb, out o_dedupe text, out o_max_attempts integer)
+ returns record
+ language plpgsql
+ stable
+ set search_path to ''
 as $$
 declare
   v_review uuid;
@@ -572,9 +591,12 @@ begin
   if not authz.role_at_least(authz.review_role(v_review), 'editor') then
     perform authz.job_denied('reviewId');
   end if;
+  -- The row must be one the caller may edit: the worker reads its source
+  -- documents and writes its cells with the secret key.
   if not exists (
     select 1 from public.tabular_review_rows r
      where r.id = v_row and r.review_id = v_review
+       and r.id in (select authz.editable_review_row_ids())
   ) then
     perform authz.job_denied('rowId');
   end if;
@@ -656,15 +678,11 @@ $$;
 -- The worker re-reads the run row; the payload adds the document text, the
 -- instructions, the address grants are resolved with and the version the
 -- review's edits must apply to.
-create or replace function authz.job_playbook_review(
-  p_payload jsonb,
-  out o_payload jsonb,
-  out o_dedupe text,
-  out o_max_attempts integer
-)
-language plpgsql
-stable
-set search_path = ''
+create or replace function authz.job_playbook_review(p_payload jsonb, out o_payload jsonb, out o_dedupe text, out o_max_attempts integer)
+ returns record
+ language plpgsql
+ stable
+ set search_path to ''
 as $$
 declare
   v_run uuid;
@@ -704,6 +722,10 @@ begin
     perform authz.job_check_keys(v_expected, 'expectedVersion', array['id', 'storagePath'], array['id', 'storagePath']);
     v_version := authz.job_uuid(v_expected, 'id', true);
     v_path := authz.job_text(v_expected, 'storagePath', true, 1024);
+    -- An expected version means the review writes a new one.
+    if not authz.role_at_least(authz.document_role(v_run_row.document_id), 'editor') then
+      perform authz.job_denied('document is not editable');
+    end if;
     if v_run_row.document_id is null or not exists (
       select 1 from public.document_versions v
        where v.id = v_version

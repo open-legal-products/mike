@@ -1,4 +1,4 @@
--- Migration date: 2026-12-16
+-- Migration date: 2026-12-29
 
 -- Projects as the signed-in user.
 --
@@ -22,7 +22,7 @@
 -- Organization owners own what is public and what has no owner left. An
 -- archived project, or one in a deleted organization, grants nothing.
 --
--- Depends on 20261216_01_authz_foundation.sql and 20261216_02_authz_verdicts.sql.
+-- Depends on 20261229_11_authz_request_identity.sql.
 -- Safe to re-run.
 
 -- ---------------------------------------------------------------------------
@@ -513,17 +513,20 @@ grant select, delete on public.projects to authenticated;
 grant update (name, cm_number, practice, visibility, updated_at) on public.projects to authenticated;
 
 drop policy if exists projects_select_member on public.projects;
+
 create policy projects_select_member on public.projects
   for select to authenticated
   using (id in (select authz.accessible_project_ids()));
 
 drop policy if exists projects_update_owner on public.projects;
+
 create policy projects_update_owner on public.projects
   for update to authenticated
   using (authz.project_role(id) = 'owner')
   with check (authz.project_role(id) = 'owner');
 
 drop policy if exists projects_delete_owner on public.projects;
+
 create policy projects_delete_owner on public.projects
   for delete to authenticated
   using (authz.project_role(id) = 'owner');
@@ -545,11 +548,13 @@ grant insert (project_id, user_id, name, parent_folder_id) on public.project_sub
 grant update (name, parent_folder_id, updated_at) on public.project_subfolders to authenticated;
 
 drop policy if exists project_subfolders_select_member on public.project_subfolders;
+
 create policy project_subfolders_select_member on public.project_subfolders
   for select to authenticated
   using (project_id in (select authz.accessible_project_ids()));
 
 drop policy if exists project_subfolders_insert_editor on public.project_subfolders;
+
 create policy project_subfolders_insert_editor on public.project_subfolders
   for insert to authenticated
   with check (
@@ -559,6 +564,7 @@ create policy project_subfolders_insert_editor on public.project_subfolders
   );
 
 drop policy if exists project_subfolders_update_editor on public.project_subfolders;
+
 create policy project_subfolders_update_editor on public.project_subfolders
   for update to authenticated
   using (authz.role_at_least(authz.project_role(project_id), 'editor'))
@@ -568,6 +574,7 @@ create policy project_subfolders_update_editor on public.project_subfolders
   );
 
 drop policy if exists project_subfolders_delete_editor on public.project_subfolders;
+
 create policy project_subfolders_delete_editor on public.project_subfolders
   for delete to authenticated
   using (authz.project_folder_delete_allowed(id));
@@ -588,6 +595,7 @@ revoke all on public.project_access_grants from anon, authenticated;
 grant select (id, project_id, email, role, created_at) on public.project_access_grants to authenticated;
 
 drop policy if exists project_access_grants_select_member on public.project_access_grants;
+
 create policy project_access_grants_select_member on public.project_access_grants
   for select to authenticated
   using (
@@ -608,6 +616,7 @@ revoke all on public.project_org_access_overrides from anon, authenticated;
 grant select (id, project_id, org_id, user_id, role, created_at) on public.project_org_access_overrides to authenticated;
 
 drop policy if exists project_org_access_overrides_select_member on public.project_org_access_overrides;
+
 create policy project_org_access_overrides_select_member on public.project_org_access_overrides
   for select to authenticated
   using (
@@ -1018,89 +1027,6 @@ $$;
 
 revoke all on function public.resolve_project_folder_path(uuid, uuid, uuid, text[], text) from public, anon;
 grant execute on function public.resolve_project_folder_path(uuid, uuid, uuid, text[], text) to authenticated, service_role;
-
--- ---------------------------------------------------------------------------
--- Ownerless organization items
--- ---------------------------------------------------------------------------
---
--- checkProjectAccess, the accessible-project list and the organization's
--- resource list ask these only for organizations the caller owns. A
--- signed-in caller gets an answer only there: elsewhere false / nothing.
-
-create or replace function public.org_item_is_ownerless(p_kind text, p_item_id uuid)
-returns boolean
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select case p_kind
-    when 'project' then coalesce((
-      select public.project_is_ownerless(p.id, p.user_id, p.org_id)
-      from public.projects p
-      where p.id = p_item_id
-        and (authz.is_trusted_caller() or authz.is_org_owner(p.org_id))
-    ), false)
-    when 'skill' then coalesce((
-      select public.skill_is_ownerless(w.id, w.user_id, w.org_id)
-      from public.skills w
-      where w.id = p_item_id
-        and (authz.is_trusted_caller() or authz.is_org_owner(w.org_id))
-    ), false)
-    else false
-  end;
-$$;
-
-create or replace function public.ownerless_org_item_ids(p_org_ids uuid[])
-returns table(kind text, item_id uuid)
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  -- project_is_ownerless / skill_is_ownerless, written as anti-joins so
-  -- the planner evaluates them for the whole set at once instead of calling
-  -- a function (three subqueries) per private item. Keep the conditions in
-  -- step with those functions: not archived, creator no longer a member of
-  -- the item's organization, and no 'owner' override.
-  with orgs as materialized (
-    select distinct requested.id
-    from unnest(p_org_ids) as requested(id)
-    where authz.is_trusted_caller() or authz.is_org_owner(requested.id)
-  )
-  select 'project'::text, p.id
-  from public.projects p
-  where p.org_id in (select orgs.id from orgs)
-    and p.visibility <> 'organization'
-    and p.archived_at is null
-    and not exists (
-      select 1 from public.org_members creator
-      where creator.org_id = p.org_id and creator.user_id = p.user_id
-    )
-    and not exists (
-      select 1 from public.project_org_access_overrides o
-      where o.project_id = p.id and o.role = 'owner'
-    )
-  union all
-  select 'skill'::text, w.id
-  from public.skills w
-  where w.org_id in (select orgs.id from orgs)
-    and w.visibility <> 'organization'
-    and w.archived_at is null
-    and not exists (
-      select 1 from public.org_members creator
-      where creator.org_id = w.org_id and creator.user_id = w.user_id
-    )
-    and not exists (
-      select 1 from public.skill_org_access_overrides o
-      where o.skill_id = w.id and o.role = 'owner'
-    );
-$$;
-
-revoke all on function public.org_item_is_ownerless(text, uuid) from public, anon;
-revoke all on function public.ownerless_org_item_ids(uuid[]) from public, anon;
-grant execute on function public.org_item_is_ownerless(text, uuid) to authenticated, service_role;
-grant execute on function public.ownerless_org_item_ids(uuid[]) to authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
 -- Project lists
@@ -1578,5 +1504,19 @@ grant execute on function
   public.get_project_filter_options(text, text, text),
   public.search_project_directory(text, text, text, integer, integer, text)
 to authenticated, service_role;
+
+-- Every project the caller can open, for set-based policies:
+--   using (project_id in (select authz.project_ids()))
+create or replace function authz.project_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select authz.accessible_project_ids();
+$$;
+revoke all on function authz.project_ids() from public, anon;
+grant execute on function authz.project_ids() to authenticated, service_role;
 
 notify pgrst, 'reload schema';

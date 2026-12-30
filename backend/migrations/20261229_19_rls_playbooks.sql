@@ -1,4 +1,4 @@
--- Migration date: 2026-12-16
+-- Migration date: 2026-12-29
 
 -- Playbooks as the signed-in user.
 --
@@ -25,7 +25,7 @@
 -- resolvePlaybookRole (src/modules/playbooks/playbooks.access.ts), reached
 -- for the caller through authz.playbook_role and authz.playbook_ids.
 --
--- Depends on 20261216_01_authz_foundation.sql and 20261216_02_authz_verdicts.sql.
+-- Depends on 20261229_11_authz_request_identity.sql.
 -- Safe to re-run.
 
 -- ---------------------------------------------------------------------------
@@ -194,24 +194,28 @@ alter table public.playbooks enable row level security;
 
 revoke all on public.playbooks from anon, authenticated;
 grant select on public.playbooks to authenticated;
+
 -- Not source_storage_key, source_filename or import_model: the import worker
 -- writes those with the file it stored.
 grant insert (
   id, user_id, org_id, visibility, name, description, content_json,
   created_at, updated_at
 ) on public.playbooks to authenticated;
+
 -- Not user_id or org_id: a playbook is never moved by its users.
 grant update (name, description, content_json, visibility, updated_at)
   on public.playbooks to authenticated;
 grant delete on public.playbooks to authenticated;
 
 drop policy if exists playbooks_select_member on public.playbooks;
+
 create policy playbooks_select_member on public.playbooks
   for select to authenticated
   using (id in (select authz.playbook_ids()));
 
 -- Created by the caller, personally or in an organization they belong to.
 drop policy if exists playbooks_insert_creator on public.playbooks;
+
 create policy playbooks_insert_creator on public.playbooks
   for insert to authenticated
   with check (
@@ -221,12 +225,14 @@ create policy playbooks_insert_creator on public.playbooks
 
 -- Editors change rules and details; visibility needs an owner (trigger below).
 drop policy if exists playbooks_update_editor on public.playbooks;
+
 create policy playbooks_update_editor on public.playbooks
   for update to authenticated
   using (authz.role_at_least(authz.playbook_role(id), 'editor'))
   with check (authz.role_at_least(authz.playbook_role(id), 'editor'));
 
 drop policy if exists playbooks_delete_owner on public.playbooks;
+
 create policy playbooks_delete_owner on public.playbooks
   for delete to authenticated
   using (authz.playbook_role(id) = 'owner');
@@ -252,6 +258,7 @@ $$;
 revoke all on function public.guard_playbook_visibility_change() from public, anon, authenticated;
 
 drop trigger if exists playbook_visibility_guard on public.playbooks;
+
 create trigger playbook_visibility_guard
   before update of visibility on public.playbooks
   for each row execute function public.guard_playbook_visibility_change();
@@ -280,6 +287,7 @@ grant delete on public.playbook_runs to authenticated;
 -- The caller's own runs, of playbooks the caller can still open: a run's
 -- rules snapshot is its playbook's policy (see buildJsonExport).
 drop policy if exists playbook_runs_select_runner on public.playbook_runs;
+
 create policy playbook_runs_select_runner on public.playbook_runs
   for select to authenticated
   using (
@@ -290,6 +298,7 @@ create policy playbook_runs_select_runner on public.playbook_runs
 -- A new run is running, of a playbook the caller can open, on a document the
 -- caller can open.
 drop policy if exists playbook_runs_insert_runner on public.playbook_runs;
+
 create policy playbook_runs_insert_runner on public.playbook_runs
   for insert to authenticated
   with check (
@@ -302,6 +311,7 @@ create policy playbook_runs_insert_runner on public.playbook_runs
 
 -- Only a running run, and only to running (heartbeat) or failed.
 drop policy if exists playbook_runs_update_runner on public.playbook_runs;
+
 create policy playbook_runs_update_runner on public.playbook_runs
   for update to authenticated
   using (user_id = (select authz.uid()) and status = 'running')
@@ -311,6 +321,7 @@ create policy playbook_runs_update_runner on public.playbook_runs
   );
 
 drop policy if exists playbook_runs_delete_runner on public.playbook_runs;
+
 create policy playbook_runs_delete_runner on public.playbook_runs
   for delete to authenticated
   using (user_id = (select authz.uid()));
@@ -336,6 +347,7 @@ grant update (stage, org_id, target_updated_at, status, error, completed_at, upd
   on public.playbook_imports to authenticated;
 
 drop policy if exists playbook_imports_select_importer on public.playbook_imports;
+
 create policy playbook_imports_select_importer on public.playbook_imports
   for select to authenticated
   using (user_id = (select authz.uid()));
@@ -345,6 +357,7 @@ create policy playbook_imports_select_importer on public.playbook_imports
 -- attempt). It holds that playbook only once target_updated_at is set, which
 -- the update policy allows to editors alone.
 drop policy if exists playbook_imports_insert_importer on public.playbook_imports;
+
 create policy playbook_imports_insert_importer on public.playbook_imports
   for insert to authenticated
   with check (
@@ -354,6 +367,7 @@ create policy playbook_imports_insert_importer on public.playbook_imports
   );
 
 drop policy if exists playbook_imports_update_importer on public.playbook_imports;
+
 create policy playbook_imports_update_importer on public.playbook_imports
   for update to authenticated
   using (user_id = (select authz.uid()) and status = 'running')
@@ -377,6 +391,7 @@ revoke all on public.playbook_sources from anon, authenticated;
 grant select, delete on public.playbook_sources to authenticated;
 
 drop policy if exists playbook_sources_select_viewer on public.playbook_sources;
+
 create policy playbook_sources_select_viewer on public.playbook_sources
   for select to authenticated
   using (playbook_id in (select authz.playbook_ids()));
@@ -385,6 +400,7 @@ create policy playbook_sources_select_viewer on public.playbook_sources
 -- the key comes from the row, which only add_playbook_source and the worker
 -- write.
 drop policy if exists playbook_sources_delete_editor on public.playbook_sources;
+
 create policy playbook_sources_delete_editor on public.playbook_sources
   for delete to authenticated
   using (authz.role_at_least(authz.playbook_role(playbook_id), 'editor'));
@@ -477,6 +493,7 @@ grant select on public.playbook_org_access_overrides to authenticated;
 -- The caller's own grants, and the recipients of a playbook the caller can
 -- open (the people dialog lists them to every viewer).
 drop policy if exists playbook_shares_select_viewer on public.playbook_shares;
+
 create policy playbook_shares_select_viewer on public.playbook_shares
   for select to authenticated
   using (
@@ -491,6 +508,7 @@ create policy playbook_shares_select_viewer on public.playbook_shares
 -- the caller owns, and the non-deny overrides of one the caller can open:
 -- who is walled off is for the playbook's owners to see.
 drop policy if exists playbook_org_access_overrides_select_viewer on public.playbook_org_access_overrides;
+
 create policy playbook_org_access_overrides_select_viewer on public.playbook_org_access_overrides
   for select to authenticated
   using (
@@ -788,26 +806,36 @@ grant execute on function public.playbook_running_replacements(uuid, uuid, text)
 -- deleteOrgPlaybooks (modules/orgs/orgs.dataCleanup.ts) for an organization
 -- owner, who cannot see a private playbook to delete it directly. The storage
 -- triggers queue the files' cleanup. Returns the number of playbooks deleted.
-create or replace function public.purge_org_playbooks(
-  p_org_id uuid,
-  p_user_id uuid
-)
-returns integer
-language plpgsql
-security definer
-set search_path = ''
+create or replace function public.purge_org_playbooks(p_org_id uuid, p_user_id uuid)
+ returns integer
+ language plpgsql
+ security definer
+ set search_path to ''
 as $$
 declare
   v_deleted integer;
 begin
+  perform authz.assert_mfa_if_enrolled();
   perform authz.assert_actor(p_user_id);
   if not authz.is_trusted_caller() and not authz.is_org_owner(p_org_id) then
     raise exception 'Only an organization owner can delete its playbooks.'
       using errcode = '42501';
   end if;
+  -- Work still running stops first: its waiting job goes, its running job
+  -- is marked canceled, and it writes nothing once its row is gone.
+  perform public.cancel_db_jobs(array(
+    select 'playbook.review:' || r.id::text
+      from public.playbook_runs r
+      join public.playbooks p on p.id = r.playbook_id
+     where p.org_id = p_org_id and r.status = 'running'
+    union all
+    select 'playbook.import:' || i.id::text
+      from public.playbook_imports i
+     where i.org_id = p_org_id and i.status = 'running'
+  ));
   delete from public.playbooks where org_id = p_org_id;
   get diagnostics v_deleted = row_count;
-  delete from public.playbook_imports where org_id = p_org_id and status <> 'running';
+  delete from public.playbook_imports where org_id = p_org_id;
   return v_deleted;
 end;
 $$;

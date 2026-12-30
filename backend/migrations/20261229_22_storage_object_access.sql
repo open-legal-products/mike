@@ -1,4 +1,4 @@
--- Migration date: 2026-12-16
+-- Migration date: 2026-12-29
 --
 -- Who may do what with a stored object, for the storage broker.
 --
@@ -245,7 +245,18 @@ begin
       from public.db_jobs j
       where j.id = left(s[3], 36)::uuid
         and j.kind = 'export.build'
-        and j.result ->> 'storage_path' = p_key
+        and (
+          j.result ->> 'storage_path' = p_key
+          -- An "Export everything" archive too large for one file is
+          -- stored in parts, each named in result.parts.
+          or (
+            jsonb_typeof(j.result -> 'parts') = 'array'
+            and exists (
+              select 1 from jsonb_array_elements(j.result -> 'parts') part
+              where part ->> 'storage_path' = p_key
+            )
+          )
+        )
     loop
       v_owned := true;
       if r.status = 'done'
@@ -372,3 +383,5 @@ revoke all on function public.storage_objects_access(text[]) from public, anon;
 grant execute on function public.storage_object_access(text) to authenticated, service_role;
 grant execute on function public.storage_object_deletable(text) to authenticated, service_role;
 grant execute on function public.storage_objects_access(text[]) to authenticated, service_role;
+
+notify pgrst, 'reload schema';

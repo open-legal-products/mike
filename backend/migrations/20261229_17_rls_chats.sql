@@ -1,9 +1,9 @@
--- Migration date: 2026-12-16
+-- Migration date: 2026-12-29
 
 -- Row-level security for assistant chats, Word add-in chats and memory.
 --
 -- In DB_ACCESS_MODE=user a request reaches these tables as the signed-in user
--- (see 20261216_01_authz_foundation.sql). This file decides what that user can
+-- (see 20261229_11_authz_request_identity.sql). This file decides what that user can
 -- touch, table by table, and makes the functions request paths call safe to
 -- call as that user.
 --
@@ -30,7 +30,7 @@
 --   assistant_turn_runs (new)    closed: binds assistant-message writes to a
 --                                turn the caller started
 --
--- Depends on 20261216_01 and 20261216_02. Safe to re-run.
+-- Depends on 20261229_11_authz_request_identity.sql. Safe to re-run.
 
 -- ---------------------------------------------------------------------------
 -- 1. Verdict helpers for policies
@@ -484,31 +484,37 @@ revoke all on function
 from public, anon, authenticated;
 
 drop trigger if exists chats_sync_project_org on public.chats;
+
 create trigger chats_sync_project_org
   before insert or update of project_id, org_id on public.chats
   for each row execute function public.chats_sync_project_org();
 
 drop trigger if exists require_active_organization on public.chats;
+
 create trigger require_active_organization
   before insert or update of org_id on public.chats
   for each row execute function public.chats_require_active_organization();
 
 drop trigger if exists chats_cleanup_direct_grants on public.chats;
+
 create trigger chats_cleanup_direct_grants
   after insert or update of project_id, org_id on public.chats
   for each row execute function public.chats_cleanup_direct_grants();
 
 drop trigger if exists clear_org_private_item_access on public.chats;
+
 create trigger clear_org_private_item_access
   after delete or update on public.chats
   for each row execute function public.chats_clear_org_private_item_access();
 
 drop trigger if exists org_archive_cleanup on public.chats;
+
 create trigger org_archive_cleanup
   after delete on public.chats
   for each row execute function public.chats_org_archive_cleanup();
 
 drop trigger if exists chats_guard_user_update on public.chats;
+
 create trigger chats_guard_user_update
   before update of title on public.chats
   for each row execute function public.chats_guard_user_update();
@@ -550,6 +556,7 @@ grant delete on public.chats to authenticated;
 -- the caller's own row as it is inserted (INSERT ... RETURNING), which the
 -- set computed before the insert cannot contain.
 drop policy if exists chats_select_member on public.chats;
+
 create policy chats_select_member on public.chats
   for select to authenticated
   using (
@@ -563,6 +570,7 @@ create policy chats_select_member on public.chats
 -- content.edit there; standalone it is filed in Personal or in a team
 -- organization the author belongs to.
 drop policy if exists chats_insert_author on public.chats;
+
 create policy chats_insert_author on public.chats
   for insert to authenticated
   with check (
@@ -577,6 +585,7 @@ create policy chats_insert_author on public.chats
 -- Settings: model and reasoning are content.edit; the title is guarded by
 -- chats_guard_user_update (owners, or the first title of an untitled chat).
 drop policy if exists chats_update_editor on public.chats;
+
 create policy chats_update_editor on public.chats
   for update to authenticated
   using (authz.role_at_least(authz.chat_role(id), 'editor'))
@@ -584,6 +593,7 @@ create policy chats_update_editor on public.chats
 
 -- Delete: owners delete any chat; an editor may delete a chat they started.
 drop policy if exists chats_delete_owner_or_author on public.chats;
+
 create policy chats_delete_owner_or_author on public.chats
   for delete to authenticated
   using (
@@ -598,6 +608,7 @@ create policy chats_delete_owner_or_author on public.chats
 grant select on public.chat_access_grants to authenticated;
 
 drop policy if exists chat_access_grants_select_member on public.chat_access_grants;
+
 create policy chat_access_grants_select_member on public.chat_access_grants
   for select to authenticated
   using (chat_id in (select authz.chat_ids()));
@@ -611,11 +622,13 @@ grant insert (id, chat_id, role, content, files, skill, playbook, author_user_id
   on public.chat_messages to authenticated;
 
 drop policy if exists chat_messages_select_member on public.chat_messages;
+
 create policy chat_messages_select_member on public.chat_messages
   for select to authenticated
   using (chat_id in (select authz.chat_ids()));
 
 drop policy if exists chat_messages_insert_editor on public.chat_messages;
+
 create policy chat_messages_insert_editor on public.chat_messages
   for insert to authenticated
   with check (
@@ -635,9 +648,8 @@ create policy chat_messages_insert_editor on public.chat_messages
 -- run the caller owns: never for another user's message, never for a message
 -- whose turn has ended, and never as a direct table write.
 --
--- NOTE: every call still has to pass PostgREST with a JWT that has not
--- expired. A run does not extend a token by itself: the backend exchanges
--- it while the run is open (public.run_token_renewable).
+-- NOTE: every call still has to come with a credential the database accepts:
+-- a run does not extend a session or a token by itself.
 
 create table if not exists public.assistant_turn_runs (
   message_id uuid primary key,
@@ -1042,6 +1054,7 @@ grant insert (chat_id, message_id, delegation_id, user_id, status, transcript)
   on public.chat_subagent_runs to authenticated;
 
 drop policy if exists chat_subagent_runs_select_own on public.chat_subagent_runs;
+
 create policy chat_subagent_runs_select_own on public.chat_subagent_runs
   for select to authenticated
   using (
@@ -1050,6 +1063,7 @@ create policy chat_subagent_runs_select_own on public.chat_subagent_runs
   );
 
 drop policy if exists chat_subagent_runs_insert_own_turn on public.chat_subagent_runs;
+
 create policy chat_subagent_runs_insert_own_turn on public.chat_subagent_runs
   for insert to authenticated
   with check (
@@ -1220,16 +1234,19 @@ grant insert (user_id, client_document_id, updated_at) on public.word_documents 
 grant update (user_id, client_document_id, updated_at) on public.word_documents to authenticated;
 
 drop policy if exists word_documents_select_own on public.word_documents;
+
 create policy word_documents_select_own on public.word_documents
   for select to authenticated
   using (user_id = (select authz.uid()));
 
 drop policy if exists word_documents_insert_own on public.word_documents;
+
 create policy word_documents_insert_own on public.word_documents
   for insert to authenticated
   with check (user_id = (select authz.uid()));
 
 drop policy if exists word_documents_update_own on public.word_documents;
+
 create policy word_documents_update_own on public.word_documents
   for update to authenticated
   using (user_id = (select authz.uid()))
@@ -1243,11 +1260,13 @@ grant update (title, model, reasoning_level, updated_at) on public.word_chats to
 grant delete on public.word_chats to authenticated;
 
 drop policy if exists word_chats_select_own on public.word_chats;
+
 create policy word_chats_select_own on public.word_chats
   for select to authenticated
   using (user_id = (select authz.uid()) and authz.workspace_reachable(org_id));
 
 drop policy if exists word_chats_insert_own on public.word_chats;
+
 create policy word_chats_insert_own on public.word_chats
   for insert to authenticated
   with check (
@@ -1260,12 +1279,14 @@ create policy word_chats_insert_own on public.word_chats
   );
 
 drop policy if exists word_chats_update_own on public.word_chats;
+
 create policy word_chats_update_own on public.word_chats
   for update to authenticated
   using (user_id = (select authz.uid()) and authz.workspace_reachable(org_id))
   with check (user_id = (select authz.uid()) and authz.workspace_reachable(org_id));
 
 drop policy if exists word_chats_delete_own on public.word_chats;
+
 create policy word_chats_delete_own on public.word_chats
   for delete to authenticated
   using (user_id = (select authz.uid()) and authz.workspace_reachable(org_id));
@@ -1276,11 +1297,13 @@ grant insert (id, chat_id, role, content, files, skill, playbook, author_user_id
   on public.word_chat_messages to authenticated;
 
 drop policy if exists word_chat_messages_select_own on public.word_chat_messages;
+
 create policy word_chat_messages_select_own on public.word_chat_messages
   for select to authenticated
   using (chat_id in (select authz.word_chat_ids()));
 
 drop policy if exists word_chat_messages_insert_own on public.word_chat_messages;
+
 create policy word_chat_messages_insert_own on public.word_chat_messages
   for insert to authenticated
   with check (
@@ -1303,6 +1326,7 @@ grant update (
 ) on public.word_document_edits to authenticated;
 
 drop policy if exists word_document_edits_select_own on public.word_document_edits;
+
 create policy word_document_edits_select_own on public.word_document_edits
   for select to authenticated
   using (
@@ -1313,6 +1337,7 @@ create policy word_document_edits_select_own on public.word_document_edits
   );
 
 drop policy if exists word_document_edits_insert_own on public.word_document_edits;
+
 create policy word_document_edits_insert_own on public.word_document_edits
   for insert to authenticated
   with check (
@@ -1324,6 +1349,7 @@ create policy word_document_edits_insert_own on public.word_document_edits
   );
 
 drop policy if exists word_document_edits_update_own on public.word_document_edits;
+
 create policy word_document_edits_update_own on public.word_document_edits
   for update to authenticated
   using (
@@ -1362,6 +1388,7 @@ revoke all on public.memory_consolidation_results from anon, authenticated;
 grant select on public.memory_files to authenticated;
 
 drop policy if exists memory_files_select_owner on public.memory_files;
+
 create policy memory_files_select_owner on public.memory_files
   for select to authenticated
   using (
@@ -1597,19 +1624,17 @@ begin
 end;
 $$;
 
-create or replace function public.delete_user_private_memories(
-  p_user_id uuid,
-  p_org_id uuid default null
-)
-returns integer
-language plpgsql
-security definer
-set search_path to 'public', 'pg_temp'
+create or replace function public.delete_user_private_memories(p_user_id uuid, p_org_id uuid default null::uuid)
+ returns integer
+ language plpgsql
+ security definer
+ set search_path to 'public', 'pg_temp'
 as $$
 declare
   target record;
   deleted_projects integer := 0;
 begin
+  perform authz.assert_mfa_if_enrolled();
   perform authz.assert_actor(p_user_id);
   if p_org_id is not null then
     for target in
@@ -2459,29 +2484,44 @@ set search_path = ''
 as $$
 declare
   v_count integer;
+  v_total integer := 0;
 begin
+  perform authz.assert_mfa_if_enrolled();
   perform authz.assert_actor(p_actor_id);
   if not authz.is_trusted_caller() and not authz.is_org_owner(p_org_id) then
     raise exception 'only an organization owner can delete its chats' using errcode = '42501';
   end if;
   delete from public.chats c
-  where c.org_id = p_org_id
-     or c.project_id in (select p.id from public.projects p where p.org_id = p_org_id);
+  where c.id in (
+    select c2.id from public.chats c2
+    where c2.org_id = p_org_id
+       or c2.project_id in (select p.id from public.projects p where p.org_id = p_org_id)
+    limit 500
+  );
   get diagnostics v_count = row_count;
-  return v_count;
+  v_total := v_total + v_count;
+  delete from public.tabular_review_chats t
+  where t.id in (
+    select t2.id from public.tabular_review_chats t2
+    where t2.review_id in (select r.id from public.tabular_reviews r where r.org_id = p_org_id)
+    limit 500
+  );
+  get diagnostics v_count = row_count;
+  return v_total + v_count;
 end;
 $$;
 
 create or replace function public.wipe_org_memories(p_org_id uuid, p_actor_id uuid)
-returns integer
-language plpgsql
-security definer
-set search_path = ''
+ returns integer
+ language plpgsql
+ security definer
+ set search_path to ''
 as $$
 declare
   v_file uuid;
   v_count integer := 0;
 begin
+  perform authz.assert_mfa_if_enrolled();
   perform authz.assert_actor(p_actor_id);
   if not authz.is_trusted_caller() and not authz.is_org_owner(p_org_id) then
     raise exception 'only an organization owner can delete its memory' using errcode = '42501';

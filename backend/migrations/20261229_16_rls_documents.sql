@@ -1,4 +1,4 @@
--- Migration date: 2026-12-16
+-- Migration date: 2026-12-29
 
 -- Documents, the library and uploads, as the signed-in user.
 --
@@ -26,7 +26,7 @@
 --                           a trigger; keys, sizes and ids are not writable
 --   upload_processing_jobs  closed (a queue)
 --
--- Depends on 20261216_01 and 20261216_02. Safe to re-run.
+-- Depends on 20261229_11_authz_request_identity.sql. Safe to re-run.
 
 -- ---------------------------------------------------------------------------
 -- Verdict helpers
@@ -447,26 +447,31 @@ revoke all on function
 from public, anon, authenticated;
 
 drop trigger if exists documents_sync_project_org on public.documents;
+
 create trigger documents_sync_project_org
   before insert or update of project_id, org_id on public.documents
   for each row execute function public.documents_sync_project_org_id();
 
 drop trigger if exists require_active_organization on public.documents;
+
 create trigger require_active_organization
   before insert or update of org_id on public.documents
   for each row execute function public.documents_require_active_organization();
 
 drop trigger if exists clear_org_private_item_access on public.documents;
+
 create trigger clear_org_private_item_access
   after delete or update on public.documents
   for each row execute function public.documents_clear_org_private_item_access();
 
 drop trigger if exists org_archive_cleanup on public.documents;
+
 create trigger org_archive_cleanup
   after delete on public.documents
   for each row execute function public.documents_org_archive_deleted_item();
 
 drop trigger if exists documents_validate_user_move on public.documents;
+
 create trigger documents_validate_user_move
   before update on public.documents
   for each row execute function public.documents_validate_user_move();
@@ -493,6 +498,7 @@ grant update (
 -- document is its uploader's (in Personal or a workspace they still belong
 -- to), plus standalone documents opened through private-content access.
 drop policy if exists documents_select_member on public.documents;
+
 create policy documents_select_member on public.documents
   for select to authenticated
   using (
@@ -513,6 +519,7 @@ create policy documents_select_member on public.documents
   );
 
 drop policy if exists documents_insert_editor on public.documents;
+
 create policy documents_insert_editor on public.documents
   for insert to authenticated
   with check (
@@ -524,6 +531,7 @@ create policy documents_insert_editor on public.documents
   );
 
 drop policy if exists documents_update_editor on public.documents;
+
 create policy documents_update_editor on public.documents
   for update to authenticated
   using (authz.document_editable(id))
@@ -535,6 +543,7 @@ create policy documents_update_editor on public.documents
   );
 
 drop policy if exists documents_delete_manager on public.documents;
+
 create policy documents_delete_manager on public.documents
   for delete to authenticated
   using (authz.document_can_delete(id));
@@ -550,6 +559,7 @@ grant select on public.document_versions to authenticated;
 grant update (filename) on public.document_versions to authenticated;
 
 drop policy if exists document_versions_select_member on public.document_versions;
+
 create policy document_versions_select_member on public.document_versions
   for select to authenticated
   using (exists (select 1 from public.documents d where d.id = document_id));
@@ -557,6 +567,7 @@ create policy document_versions_select_member on public.document_versions
 -- Renaming a version is content.edit (documents.versions renameVersion,
 -- documents.rename). Every other column is written by the functions below.
 drop policy if exists document_versions_update_editor on public.document_versions;
+
 create policy document_versions_update_editor on public.document_versions
   for update to authenticated
   using (authz.document_editable(document_id))
@@ -577,11 +588,13 @@ grant insert (
 grant update (status, resolved_at) on public.document_edits to authenticated;
 
 drop policy if exists document_edits_select_member on public.document_edits;
+
 create policy document_edits_select_member on public.document_edits
   for select to authenticated
   using (exists (select 1 from public.documents d where d.id = document_id));
 
 drop policy if exists document_edits_insert_editor on public.document_edits;
+
 create policy document_edits_insert_editor on public.document_edits
   for insert to authenticated
   with check (
@@ -591,6 +604,7 @@ create policy document_edits_insert_editor on public.document_edits
   );
 
 drop policy if exists document_edits_update_editor on public.document_edits;
+
 create policy document_edits_update_editor on public.document_edits
   for update to authenticated
   using (authz.document_editable(document_id))
@@ -606,6 +620,7 @@ revoke all on public.document_version_texts from anon, authenticated;
 grant select on public.document_version_texts to authenticated;
 
 drop policy if exists document_version_texts_select_member on public.document_version_texts;
+
 create policy document_version_texts_select_member on public.document_version_texts
   for select to authenticated
   using (exists (select 1 from public.document_versions v where v.id = version_id));
@@ -626,6 +641,7 @@ grant update (name, parent_folder_id, updated_at)
 -- A library folder is its owner's alone, in Personal or in a workspace they
 -- still belong to.
 drop policy if exists library_folders_select_owner on public.library_folders;
+
 create policy library_folders_select_owner on public.library_folders
   for select to authenticated
   using (
@@ -634,6 +650,7 @@ create policy library_folders_select_owner on public.library_folders
   );
 
 drop policy if exists library_folders_insert_owner on public.library_folders;
+
 create policy library_folders_insert_owner on public.library_folders
   for insert to authenticated
   with check (
@@ -646,6 +663,7 @@ create policy library_folders_insert_owner on public.library_folders
   );
 
 drop policy if exists library_folders_update_owner on public.library_folders;
+
 create policy library_folders_update_owner on public.library_folders
   for update to authenticated
   using (
@@ -665,6 +683,7 @@ create policy library_folders_update_owner on public.library_folders
   );
 
 drop policy if exists library_folders_delete_owner on public.library_folders;
+
 create policy library_folders_delete_owner on public.library_folders
   for delete to authenticated
   using (
@@ -833,11 +852,13 @@ revoke all on function
 from public, anon, authenticated;
 
 drop trigger if exists upload_sessions_guard_user_update on public.upload_sessions;
+
 create trigger upload_sessions_guard_user_update
   before update on public.upload_sessions
   for each row execute function public.upload_sessions_guard_user_update();
 
 drop trigger if exists upload_session_files_guard_user_update on public.upload_session_files;
+
 create trigger upload_session_files_guard_user_update
   before update on public.upload_session_files
   for each row execute function public.upload_session_files_guard_user_update();
@@ -858,17 +879,20 @@ grant update (status, error_code, observed_size_bytes, etag, updated_at)
   on public.upload_session_files to authenticated;
 
 drop policy if exists upload_sessions_select_owner on public.upload_sessions;
+
 create policy upload_sessions_select_owner on public.upload_sessions
   for select to authenticated
   using (user_id = (select authz.uid()));
 
 drop policy if exists upload_sessions_update_owner on public.upload_sessions;
+
 create policy upload_sessions_update_owner on public.upload_sessions
   for update to authenticated
   using (user_id = (select authz.uid()))
   with check (user_id = (select authz.uid()));
 
 drop policy if exists upload_session_files_select_owner on public.upload_session_files;
+
 create policy upload_session_files_select_owner on public.upload_session_files
   for select to authenticated
   using (
@@ -878,6 +902,7 @@ create policy upload_session_files_select_owner on public.upload_session_files
   );
 
 drop policy if exists upload_session_files_update_owner on public.upload_session_files;
+
 create policy upload_session_files_update_owner on public.upload_session_files
   for update to authenticated
   using (
@@ -1375,7 +1400,7 @@ begin
   end if;
 
   -- cleaned_at means "this session's storage objects have been deleted"; see
-  -- 20261216_13's predecessor for why only a completed session stamps it, and
+  -- 20260828_02_upload_sessions.sql for why only a completed session stamps it, and
   -- why an already-terminal session's timestamps do not move.
   update public.upload_sessions
   set status = next_status,

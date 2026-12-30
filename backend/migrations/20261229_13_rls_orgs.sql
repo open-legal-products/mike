@@ -1,4 +1,4 @@
--- Migration date: 2026-12-16
+-- Migration date: 2026-12-29
 
 -- Organizations and audit, as the signed-in user.
 --
@@ -43,7 +43,7 @@
 -- The trusted path (secret key: the worker, and the backend in service mode)
 -- passes the guards unchanged, so DB_ACCESS_MODE=service behaves as before.
 --
--- Depends on 20261216_01_authz_foundation.sql and 20261216_02_authz_verdicts.sql.
+-- Depends on 20261229_11_authz_request_identity.sql.
 -- Safe to re-run.
 
 -- ===========================================================================
@@ -180,12 +180,13 @@ grant update (
 -- columns are guarded here: a signed-in caller changes them only as an owner
 -- of the organization. The trusted path is unaffected.
 create or replace function public.organizations_guard_owner_columns()
-returns trigger
-language plpgsql
-security definer
-set search_path = ''
+ returns trigger
+ language plpgsql
+ security definer
+ set search_path to ''
 as $$
 begin
+  perform authz.assert_mfa_if_enrolled();
   if (new.allow_member_exports is distinct from old.allow_member_exports
       or new.allow_member_deletes is distinct from old.allow_member_deletes)
      and not authz.is_trusted_caller()
@@ -197,11 +198,13 @@ end;
 $$;
 
 drop trigger if exists organizations_guard_owner_columns on public.organizations;
+
 create trigger organizations_guard_owner_columns
   before update of allow_member_exports, allow_member_deletes on public.organizations
   for each row execute function public.organizations_guard_owner_columns();
 
 drop policy if exists organizations_select_member on public.organizations;
+
 create policy organizations_select_member on public.organizations
   for select to authenticated
   using (
@@ -215,6 +218,7 @@ create policy organizations_select_member on public.organizations
   );
 
 drop policy if exists organizations_update_admin on public.organizations;
+
 create policy organizations_update_admin on public.organizations
   for update to authenticated
   using (authz.is_team_org_admin(id))
@@ -231,6 +235,7 @@ grant select on public.org_members to authenticated;
 grant select on public.active_org_members to authenticated;
 
 drop policy if exists org_members_select_member on public.org_members;
+
 create policy org_members_select_member on public.org_members
   for select to authenticated
   using (
@@ -248,16 +253,19 @@ create policy org_members_select_member on public.org_members
 grant select, delete on public.org_logos to authenticated;
 grant insert (org_id, content_type, data_base64, updated_by, updated_at)
   on public.org_logos to authenticated;
+
 -- An upsert sets every column it sends, org_id included.
 grant update (org_id, content_type, data_base64, updated_by, updated_at)
   on public.org_logos to authenticated;
 
 drop policy if exists org_logos_select_member on public.org_logos;
+
 create policy org_logos_select_member on public.org_logos
   for select to authenticated
   using (org_id = any (array(select authz.org_ids())));
 
 drop policy if exists org_logos_insert_admin on public.org_logos;
+
 create policy org_logos_insert_admin on public.org_logos
   for insert to authenticated
   with check (
@@ -266,6 +274,7 @@ create policy org_logos_insert_admin on public.org_logos
   );
 
 drop policy if exists org_logos_update_admin on public.org_logos;
+
 create policy org_logos_update_admin on public.org_logos
   for update to authenticated
   using (authz.is_team_org_admin(org_id))
@@ -275,6 +284,7 @@ create policy org_logos_update_admin on public.org_logos
   );
 
 drop policy if exists org_logos_delete_admin on public.org_logos;
+
 create policy org_logos_delete_admin on public.org_logos
   for delete to authenticated
   using (authz.is_team_org_admin(org_id));
@@ -289,6 +299,7 @@ create policy org_logos_delete_admin on public.org_logos
 grant select on public.org_router_models to authenticated;
 
 drop policy if exists org_router_models_select_member on public.org_router_models;
+
 create policy org_router_models_select_member on public.org_router_models
   for select to authenticated
   using (org_id = any (array(select authz.org_ids())));
@@ -302,6 +313,7 @@ create policy org_router_models_select_member on public.org_router_models
 grant select on public.org_departure_archives to authenticated;
 
 drop policy if exists org_departure_archives_select_owner on public.org_departure_archives;
+
 create policy org_departure_archives_select_owner on public.org_departure_archives
   for select to authenticated
   using (authz.is_org_owner(org_id));
@@ -317,49 +329,14 @@ create policy org_departure_archives_select_owner on public.org_departure_archiv
 grant select on public.audit_events to authenticated;
 
 drop policy if exists audit_events_select_own on public.audit_events;
+
 create policy audit_events_select_own on public.audit_events
   for select to authenticated
   using (user_id = (select authz.uid()));
 
--- org_invitations, org_api_keys, org_departure_events and
--- org_private_content_access stay closed: no grant to authenticated and no
--- policy (any policy was dropped above), so a later grant alone cannot open
--- them.
-
--- ===========================================================================
--- Trigger functions that now fire as the signed-in user
--- ===========================================================================
---
--- These fire on writes users are allowed to make (their own projects, chats,
--- documents, skills, reviews and memory files once those domains open them,
--- and org_logos here) and touch tables the user cannot. Each one acts only on
--- the row being written, so running it as the owner cannot be steered at
--- another user's rows. The bodies are unchanged.
-
--- Locks the organization row (for key share needs UPDATE rights the user
--- does not hold) to refuse work in a deleted organization.
-alter function public.require_active_organization() security definer;
-alter function public.require_active_organization() set search_path = '';
-
--- Withdraws opened private-content access when its item moves, changes hands,
--- is archived or deleted.
-alter function public.clear_org_private_item_access() security definer;
-alter function public.clear_org_private_item_access() set search_path = '';
-
--- Drops the departure archive entry of an item being deleted.
-alter function public.org_archive_deleted_item() security definer;
-alter function public.org_archive_deleted_item() set search_path = '';
-
 -- Keeps organizations.logo_updated_at, which admins cannot write directly.
 alter function public.sync_org_logo_updated_at() security definer;
 alter function public.sync_org_logo_updated_at() set search_path = '';
-
--- Validates an access override against its resource and the member's role
--- (locks the resource row and the membership). Fires on the override tables,
--- which belong to the projects, skills and playbooks domains; made definer
--- here because it locks org_members, which no user can update.
-alter function public.validate_org_access_override() security definer;
-alter function public.validate_org_access_override() set search_path = '';
 
 -- ===========================================================================
 -- Internal helper
@@ -438,13 +415,14 @@ $$;
 
 -- Owner-only soft deletion (live definition, guarded).
 create or replace function public.soft_delete_organization(p_org_id uuid, p_actor_id uuid)
-returns void
-language plpgsql
-security definer
-set search_path = ''
+ returns void
+ language plpgsql
+ security definer
+ set search_path to ''
 as $$
 declare org public.organizations; actor_role text;
 begin
+  perform authz.assert_mfa_if_enrolled();
   perform authz.assert_actor(p_actor_id);
   select * into org from public.organizations where id=p_org_id and kind='team' for update;
   if not found then raise exception 'Organization not found' using errcode='P0002'; end if;
@@ -460,13 +438,14 @@ $$;
 
 -- Owner-only restore within the recovery period (live definition, guarded).
 create or replace function public.restore_organization(p_org_id uuid, p_actor_id uuid)
-returns void
-language plpgsql
-security definer
-set search_path = ''
+ returns void
+ language plpgsql
+ security definer
+ set search_path to ''
 as $$
 declare org public.organizations; actor_role text;
 begin
+  perform authz.assert_mfa_if_enrolled();
   perform authz.assert_actor(p_actor_id);
   select * into org from public.organizations where id=p_org_id and kind='team' for update;
   if not found then raise exception 'Organization not found' using errcode='P0002'; end if;
@@ -937,12 +916,13 @@ $$;
 
 -- The owner/admin check shared by the key writers.
 create or replace function public.org_api_key_assert_manager(p_org_id uuid)
-returns void
-language plpgsql
-stable
-set search_path = ''
+ returns void
+ language plpgsql
+ stable
+ set search_path to ''
 as $$
 begin
+  perform authz.assert_mfa_if_enrolled();
   if not authz.is_trusted_caller() and not authz.is_team_org_admin(p_org_id) then
     raise exception 'Only an organization owner or admin can change its keys' using errcode = '42501';
   end if;
@@ -1076,12 +1056,13 @@ $$;
 -- replace_org_router_models (live definition, guarded): owners and admins of
 -- a live team organization.
 create or replace function public.replace_org_router_models(target_org_id uuid, target_router text, target_model_ids text[])
-returns void
-language plpgsql
-security definer
-set search_path = ''
+ returns void
+ language plpgsql
+ security definer
+ set search_path to ''
 as $$
 begin
+  perform authz.assert_mfa_if_enrolled();
   if not authz.is_trusted_caller() and not authz.is_team_org_admin(target_org_id) then
     raise exception 'Only an organization owner or admin can change its models' using errcode = '42501';
   end if;
@@ -1117,13 +1098,13 @@ begin
 end;
 $$;
 
--- ===========================================================================
--- Ownerless organization items (lib/access.ts)
--- ===========================================================================
+-- ---------------------------------------------------------------------------
+-- Ownerless organization items
+-- ---------------------------------------------------------------------------
 --
--- Whether a private project or skill has no Owner left matters only to an
--- organization owner (resolveOrgContentRole). Anyone else is told "no", which
--- is also what they are told when the check fails.
+-- checkProjectAccess, the accessible-project list and the organization's
+-- resource list ask these only for organizations the caller owns. A
+-- signed-in caller gets an answer only there: elsewhere false / nothing.
 
 create or replace function public.org_item_is_ownerless(p_kind text, p_item_id uuid)
 returns boolean
@@ -1132,25 +1113,20 @@ stable
 security definer
 set search_path = ''
 as $$
-  select case
-    when not (
-      authz.is_trusted_caller()
-      or authz.is_org_owner(case p_kind
-        when 'project' then (select p.org_id from public.projects p where p.id = p_item_id)
-        when 'skill' then (select w.org_id from public.skills w where w.id = p_item_id)
-      end)
-    ) then false
-    else case p_kind
-      when 'project' then coalesce((
-        select public.project_is_ownerless(p.id, p.user_id, p.org_id)
-        from public.projects p where p.id = p_item_id
-      ), false)
-      when 'skill' then coalesce((
-        select public.skill_is_ownerless(w.id, w.user_id, w.org_id)
-        from public.skills w where w.id = p_item_id
-      ), false)
-      else false
-    end
+  select case p_kind
+    when 'project' then coalesce((
+      select public.project_is_ownerless(p.id, p.user_id, p.org_id)
+      from public.projects p
+      where p.id = p_item_id
+        and (authz.is_trusted_caller() or authz.is_org_owner(p.org_id))
+    ), false)
+    when 'skill' then coalesce((
+      select public.skill_is_ownerless(w.id, w.user_id, w.org_id)
+      from public.skills w
+      where w.id = p_item_id
+        and (authz.is_trusted_caller() or authz.is_org_owner(w.org_id))
+    ), false)
+    else false
   end;
 $$;
 
@@ -1165,15 +1141,15 @@ as $$
   -- the planner evaluates them for the whole set at once instead of calling
   -- a function (three subqueries) per private item. Keep the conditions in
   -- step with those functions: not archived, creator no longer a member of
-  -- the item's organization, and no 'owner' override. Only organizations the
-  -- caller owns are answered for.
-  with owned as materialized (
-    select o.id from unnest(p_org_ids) o(id)
-    where authz.is_trusted_caller() or authz.is_org_owner(o.id)
+  -- the item's organization, and no 'owner' override.
+  with orgs as materialized (
+    select distinct requested.id
+    from unnest(p_org_ids) as requested(id)
+    where authz.is_trusted_caller() or authz.is_org_owner(requested.id)
   )
   select 'project'::text, p.id
   from public.projects p
-  where p.org_id in (select id from owned)
+  where p.org_id in (select orgs.id from orgs)
     and p.visibility <> 'organization'
     and p.archived_at is null
     and not exists (
@@ -1187,7 +1163,7 @@ as $$
   union all
   select 'skill'::text, w.id
   from public.skills w
-  where w.org_id in (select id from owned)
+  where w.org_id in (select orgs.id from orgs)
     and w.visibility <> 'organization'
     and w.archived_at is null
     and not exists (
@@ -1250,14 +1226,17 @@ begin
 end;
 $$;
 
-create or replace function public.resolve_org_departure_archive(p_org_id uuid, p_archive_id uuid, p_actor_id uuid, p_successor_id uuid DEFAULT NULL::uuid, p_delete boolean DEFAULT false)
-returns void
-language plpgsql
-security definer
-set search_path = ''
+create or replace function public.resolve_org_departure_archive(p_org_id uuid, p_archive_id uuid, p_actor_id uuid, p_successor_id uuid default null::uuid, p_delete boolean default false)
+ returns void
+ language plpgsql
+ security definer
+ set search_path to ''
 as $$
 declare archived public.org_departure_archives; item_table text; dependent record;
 begin
+  if p_delete then
+    perform authz.assert_mfa_if_enrolled();
+  end if;
   perform authz.assert_actor(p_actor_id);
   if not authz.is_trusted_caller() and coalesce(public.org_live_member_role(p_org_id, p_actor_id), '') <> 'owner' then
     raise exception 'Only organization owners can manage archived work' using errcode='42501';
@@ -1634,26 +1613,11 @@ $$;
 -- recorded after a deletion). Events the database itself records
 -- (private-content access, departures, deletion, restore, purge) cannot be
 -- written this way. The trusted path records for any user, as before.
-create or replace function public.record_audit_event(
-  p_user_id uuid,
-  p_action text,
-  p_status text default 'completed',
-  p_title text default null,
-  p_surface text default null,
-  p_org_id uuid default null,
-  p_project_id uuid default null,
-  p_chat_id uuid default null,
-  p_document_id uuid default null,
-  p_review_id uuid default null,
-  p_model text default null,
-  p_detail jsonb default null,
-  p_user_email text default null
-)
-returns uuid
-language plpgsql
-volatile
-security definer
-set search_path = ''
+create or replace function public.record_audit_event(p_user_id uuid, p_action text, p_status text default 'completed'::text, p_title text default null::text, p_surface text default null::text, p_org_id uuid default null::uuid, p_project_id uuid default null::uuid, p_chat_id uuid default null::uuid, p_document_id uuid default null::uuid, p_review_id uuid default null::uuid, p_model text default null::text, p_detail jsonb default null::jsonb, p_user_email text default null::text)
+ returns uuid
+ language plpgsql
+ security definer
+ set search_path to ''
 as $$
 declare
   v_trusted boolean := authz.is_trusted_caller();
@@ -1690,8 +1654,18 @@ begin
     if v_org is null and p_detail ? 'org_id' and p_detail->>'org_id' ~* v_uuid then
       v_org := (p_detail->>'org_id')::uuid;
     end if;
+    -- Events about administering the organization come from its owners and
+    -- admins.
+    if v_org is not null
+       and (p_action in ('org.member.role_changed', 'org.member.removed', 'org.data.deleted',
+                         'org.invite.created', 'org.invite.resent', 'org.invite.cancelled')
+            or p_action like 'org.api\_key.%' or p_action like 'org.router\_models.%'
+            or p_action like 'org.member\_exports.%' or p_action like 'org.member\_deletes.%')
+       and coalesce(authz.org_role(v_org), '') not in ('owner', 'admin') then
+      raise exception 'This event is recorded by an organization admin' using errcode = '42501';
+    end if;
     if v_org is not null and authz.org_role(v_org) is null
-       and not exists (
+       and not (p_action in ('org.invite.accepted', 'org.invite.declined') and exists (
          -- A live invitation, or one the caller answered just now (the
          -- declined event is recorded after the answer).
          select 1 from public.org_invitations i
@@ -1700,7 +1674,7 @@ begin
              (i.status = 'pending' and i.expires_at > now())
              or coalesce(i.declined_at, i.accepted_at) > now() - interval '10 minutes'
            )
-       )
+       ))
        and not (
          p_action = 'org.member.left' and exists (
            select 1 from public.org_departure_events e
@@ -1846,5 +1820,35 @@ grant execute on function
   public.audit_organization_names(uuid[], uuid),
   public.record_audit_event(uuid, text, text, text, text, uuid, uuid, uuid, uuid, uuid, text, jsonb, text)
 to authenticated;
+revoke all on function public.ownerless_org_item_ids(uuid[]) from public, anon;
+grant execute on function public.ownerless_org_item_ids(uuid[]) to authenticated, service_role;
+revoke all on function public.org_item_is_ownerless(text, uuid) from public, anon;
+grant execute on function public.org_item_is_ownerless(text, uuid) to authenticated, service_role;
+
+create or replace function public.org_members_by_email(p_org_id uuid, p_emails text[])
+returns table (email text, user_id uuid, role text, confirmed boolean)
+language plpgsql stable security definer set search_path = ''
+as $$
+-- Not `language sql`, which Postgres would check against auth.users when this
+-- file is loaded: what that table has is the sign-in's business, not this one's.
+begin
+  -- A signed-in caller is answered about an organization it belongs to, and
+  -- about no other.
+  if not authz.is_trusted_caller() and authz.org_role(p_org_id) is null then
+    return;
+  end if;
+  return query
+  select p.email, m.user_id, m.role, u.email_confirmed_at is not null and lower(u.email) = p.email
+  from public.user_profiles p
+  join public.org_members m on m.user_id = p.user_id and m.org_id = p_org_id
+  join auth.users u on u.id = p.user_id
+  where p.email = any (p_emails);
+end;
+$$;
+
+revoke all on function public.org_members_by_email(uuid, text[])
+  from public, anon;
+grant execute on function public.org_members_by_email(uuid, text[])
+  to authenticated, service_role;
 
 notify pgrst, 'reload schema';

@@ -1,4 +1,4 @@
--- Migration date: 2026-12-16
+-- Migration date: 2026-12-29
 
 -- Tabular reviews, as the signed-in user.
 --
@@ -24,7 +24,7 @@
 --     feeding it (filterReadableReviewRows), and nothing can attach a
 --     document the caller cannot read (filterAccessibleDocumentIds).
 --
--- Depends on 20261216_01_authz_foundation.sql and 20261216_02_authz_verdicts.sql.
+-- Depends on 20261229_11_authz_request_identity.sql.
 -- Safe to re-run.
 
 -- ---------------------------------------------------------------------------
@@ -549,26 +549,31 @@ revoke all on function
 from public, anon, authenticated;
 
 drop trigger if exists tabular_reviews_sync_project_org on public.tabular_reviews;
+
 create trigger tabular_reviews_sync_project_org
   before insert or update of project_id, org_id on public.tabular_reviews
   for each row execute function public.tabular_reviews_sync_project_org();
 
 drop trigger if exists require_active_organization on public.tabular_reviews;
+
 create trigger require_active_organization
   before insert or update of org_id on public.tabular_reviews
   for each row execute function public.tabular_reviews_require_active_org();
 
 drop trigger if exists tabular_reviews_cleanup_direct_grants on public.tabular_reviews;
+
 create trigger tabular_reviews_cleanup_direct_grants
   after insert or update of project_id, org_id on public.tabular_reviews
   for each row execute function public.tabular_reviews_cleanup_direct_grants();
 
 drop trigger if exists clear_org_private_item_access on public.tabular_reviews;
+
 create trigger clear_org_private_item_access
   after delete or update on public.tabular_reviews
   for each row execute function public.tabular_reviews_clear_private_access();
 
 drop trigger if exists org_archive_cleanup on public.tabular_reviews;
+
 create trigger org_archive_cleanup
   after delete on public.tabular_reviews
   for each row execute function public.tabular_reviews_archive_cleanup();
@@ -576,6 +581,7 @@ create trigger org_archive_cleanup
 -- Named to fire after tabular_reviews_sync_project_org (BEFORE triggers run in
 -- name order), so it sees the organization the project assigns.
 drop trigger if exists tabular_reviews_user_write_guard on public.tabular_reviews;
+
 create trigger tabular_reviews_user_write_guard
   before insert or update on public.tabular_reviews
   for each row execute function public.tabular_reviews_user_write_guard();
@@ -607,6 +613,7 @@ alter table public.tabular_reviews enable row level security;
 -- statement has just written (insert ... returning), which the set of
 -- reviews computed for the statement cannot contain yet.
 drop policy if exists tabular_reviews_select_member on public.tabular_reviews;
+
 create policy tabular_reviews_select_member on public.tabular_reviews
   for select to authenticated
   using (
@@ -620,6 +627,7 @@ create policy tabular_reviews_select_member on public.tabular_reviews
 -- createTabularReview: the caller is the creator; in a project they must be
 -- an editor there; standalone, Personal or a team organization they belong to.
 drop policy if exists tabular_reviews_insert_creator on public.tabular_reviews;
+
 create policy tabular_reviews_insert_creator on public.tabular_reviews
   for insert to authenticated
   with check (
@@ -638,6 +646,7 @@ create policy tabular_reviews_insert_creator on public.tabular_reviews
 -- updateTabularReview: content.edit on the review now, and still editor on
 -- the row as written (a move needs write access where it lands).
 drop policy if exists tabular_reviews_update_editor on public.tabular_reviews;
+
 create policy tabular_reviews_update_editor on public.tabular_reviews
   for update to authenticated
   using (id in (select authz.editable_review_ids()))
@@ -652,6 +661,7 @@ create policy tabular_reviews_update_editor on public.tabular_reviews
 -- a review they can still edit, which createTabularReview's rollback and
 -- clearAccountData rely on.
 drop policy if exists tabular_reviews_delete_owner on public.tabular_reviews;
+
 create policy tabular_reviews_delete_owner on public.tabular_reviews
   for delete to authenticated
   using (
@@ -687,6 +697,7 @@ grant update (sort_index) on public.tabular_review_rows to authenticated;
 alter table public.tabular_review_rows enable row level security;
 
 drop policy if exists tabular_review_rows_select_member on public.tabular_review_rows;
+
 create policy tabular_review_rows_select_member on public.tabular_review_rows
   for select to authenticated
   using (
@@ -697,6 +708,7 @@ create policy tabular_review_rows_select_member on public.tabular_review_rows
 -- A row may name only a document the caller can read (no confused deputy:
 -- attaching a document to a review one can edit must not expose it).
 drop policy if exists tabular_review_rows_insert_editor on public.tabular_review_rows;
+
 create policy tabular_review_rows_insert_editor on public.tabular_review_rows
   for insert to authenticated
   with check (
@@ -705,6 +717,7 @@ create policy tabular_review_rows_insert_editor on public.tabular_review_rows
   );
 
 drop policy if exists tabular_review_rows_update_editor on public.tabular_review_rows;
+
 create policy tabular_review_rows_update_editor on public.tabular_review_rows
   for update to authenticated
   using (
@@ -714,6 +727,7 @@ create policy tabular_review_rows_update_editor on public.tabular_review_rows
   with check (review_id in (select authz.editable_review_ids()));
 
 drop policy if exists tabular_review_rows_delete_editor on public.tabular_review_rows;
+
 create policy tabular_review_rows_delete_editor on public.tabular_review_rows
   for delete to authenticated
   using (
@@ -733,11 +747,13 @@ grant insert (row_id, document_id, sort_index)
 alter table public.tabular_review_row_sources enable row level security;
 
 drop policy if exists tabular_review_row_sources_select_member on public.tabular_review_row_sources;
+
 create policy tabular_review_row_sources_select_member on public.tabular_review_row_sources
   for select to authenticated
   using (row_id in (select authz.review_row_ids()));
 
 drop policy if exists tabular_review_row_sources_insert_editor on public.tabular_review_row_sources;
+
 create policy tabular_review_row_sources_insert_editor on public.tabular_review_row_sources
   for insert to authenticated
   with check (
@@ -764,6 +780,7 @@ grant update (content, status, generation_id)
 alter table public.tabular_cells enable row level security;
 
 drop policy if exists tabular_cells_select_member on public.tabular_cells;
+
 create policy tabular_cells_select_member on public.tabular_cells
   for select to authenticated
   using (
@@ -774,6 +791,7 @@ create policy tabular_cells_select_member on public.tabular_cells
 -- The cell's row must be a visible row of the same review, carrying the same
 -- document.
 drop policy if exists tabular_cells_insert_editor on public.tabular_cells;
+
 create policy tabular_cells_insert_editor on public.tabular_cells
   for insert to authenticated
   with check (
@@ -790,6 +808,7 @@ create policy tabular_cells_insert_editor on public.tabular_cells
   );
 
 drop policy if exists tabular_cells_update_editor on public.tabular_cells;
+
 create policy tabular_cells_update_editor on public.tabular_cells
   for update to authenticated
   using (
@@ -802,6 +821,7 @@ create policy tabular_cells_update_editor on public.tabular_cells
   );
 
 drop policy if exists tabular_cells_delete_editor on public.tabular_cells;
+
 create policy tabular_cells_delete_editor on public.tabular_cells
   for delete to authenticated
   using (
@@ -828,11 +848,13 @@ grant update (title, model, reasoning_level, updated_at)
 alter table public.tabular_review_chats enable row level security;
 
 drop policy if exists tabular_review_chats_select_member on public.tabular_review_chats;
+
 create policy tabular_review_chats_select_member on public.tabular_review_chats
   for select to authenticated
   using (review_id in (select authz.review_ids()));
 
 drop policy if exists tabular_review_chats_insert_editor on public.tabular_review_chats;
+
 create policy tabular_review_chats_insert_editor on public.tabular_review_chats
   for insert to authenticated
   with check (
@@ -841,6 +863,7 @@ create policy tabular_review_chats_insert_editor on public.tabular_review_chats
   );
 
 drop policy if exists tabular_review_chats_update_creator on public.tabular_review_chats;
+
 create policy tabular_review_chats_update_creator on public.tabular_review_chats
   for update to authenticated
   using (
@@ -859,6 +882,7 @@ create policy tabular_review_chats_update_creator on public.tabular_review_chats
   );
 
 drop policy if exists tabular_review_chats_delete_creator on public.tabular_review_chats;
+
 create policy tabular_review_chats_delete_creator on public.tabular_review_chats
   for delete to authenticated
   using (
@@ -887,11 +911,13 @@ grant update (content, annotations)
 alter table public.tabular_review_chat_messages enable row level security;
 
 drop policy if exists tabular_review_chat_messages_select_member on public.tabular_review_chat_messages;
+
 create policy tabular_review_chat_messages_select_member on public.tabular_review_chat_messages
   for select to authenticated
   using (chat_id in (select authz.review_chat_ids()));
 
 drop policy if exists tabular_review_chat_messages_insert_author on public.tabular_review_chat_messages;
+
 create policy tabular_review_chat_messages_insert_author on public.tabular_review_chat_messages
   for insert to authenticated
   with check (
@@ -906,6 +932,7 @@ create policy tabular_review_chat_messages_insert_author on public.tabular_revie
 
 -- markSavedTabularChatTurnStopped: the caller's own stored answer.
 drop policy if exists tabular_review_chat_messages_update_author on public.tabular_review_chat_messages;
+
 create policy tabular_review_chat_messages_update_author on public.tabular_review_chat_messages
   for update to authenticated
   using (

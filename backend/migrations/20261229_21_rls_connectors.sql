@@ -1,4 +1,4 @@
--- Migration date: 2026-12-16
+-- Migration date: 2026-12-29
 
 -- Connectors and integrations as the signed-in user: remote MCP connectors,
 -- Google Drive, Gmail and Google Calendar.
@@ -28,7 +28,7 @@
 --                                security-definer functions below read and
 --                                write the caller's own rows only.
 --
--- Depends on 20261216_01_authz_foundation.sql and 20261216_02_authz_verdicts.sql.
+-- Depends on 20261229_11_authz_request_identity.sql.
 -- Safe to re-run.
 
 -- ---------------------------------------------------------------------------
@@ -77,6 +77,7 @@ revoke all on public.user_mcp_connectors from anon, authenticated;
 revoke all on public.user_mcp_connectors from public;
 
 grant select on public.user_mcp_connectors to authenticated;
+
 -- What createUserMcpConnector sends. id, created_at, updated_at and
 -- last_used_at take their defaults; require_write_approval and read_only
 -- start at their safe defaults (approval on, writes allowed).
@@ -84,6 +85,7 @@ grant insert (
   user_id, org_id, name, transport, server_url, auth_type, enabled,
   tool_policy, encrypted_auth_config, auth_config_iv, auth_config_tag
 ) on public.user_mcp_connectors to authenticated;
+
 -- Never user_id, org_id, id, created_at or tool_policy: a connector cannot
 -- change hands or workspace.
 grant update (
@@ -94,6 +96,7 @@ grant update (
 grant delete on public.user_mcp_connectors to authenticated;
 
 drop policy if exists user_mcp_connectors_select_owner on public.user_mcp_connectors;
+
 create policy user_mcp_connectors_select_owner on public.user_mcp_connectors
   for select to authenticated
   using (
@@ -102,6 +105,7 @@ create policy user_mcp_connectors_select_owner on public.user_mcp_connectors
   );
 
 drop policy if exists user_mcp_connectors_insert_owner on public.user_mcp_connectors;
+
 create policy user_mcp_connectors_insert_owner on public.user_mcp_connectors
   for insert to authenticated
   with check (
@@ -112,6 +116,7 @@ create policy user_mcp_connectors_insert_owner on public.user_mcp_connectors
 -- The idle cleanup (lib/storedCredentials.ts) deletes a credential whose
 -- updated_at and last_used_at are both old; neither may be set ahead of now.
 drop policy if exists user_mcp_connectors_update_owner on public.user_mcp_connectors;
+
 create policy user_mcp_connectors_update_owner on public.user_mcp_connectors
   for update to authenticated
   using (
@@ -126,6 +131,7 @@ create policy user_mcp_connectors_update_owner on public.user_mcp_connectors
   );
 
 drop policy if exists user_mcp_connectors_delete_owner on public.user_mcp_connectors;
+
 create policy user_mcp_connectors_delete_owner on public.user_mcp_connectors
   for delete to authenticated
   using (
@@ -143,16 +149,19 @@ revoke all on public.user_mcp_connector_tools from anon, authenticated;
 revoke all on public.user_mcp_connector_tools from public;
 
 grant select on public.user_mcp_connector_tools to authenticated;
+
 -- requires_confirmation, annotations and the names come from the server's
 -- tool list (sync_user_mcp_connector_tools), never from a direct write.
 grant update (enabled, updated_at) on public.user_mcp_connector_tools to authenticated;
 
 drop policy if exists user_mcp_connector_tools_select_owner on public.user_mcp_connector_tools;
+
 create policy user_mcp_connector_tools_select_owner on public.user_mcp_connector_tools
   for select to authenticated
   using (connector_id in (select authz.mcp_connector_ids()));
 
 drop policy if exists user_mcp_connector_tools_update_owner on public.user_mcp_connector_tools;
+
 create policy user_mcp_connector_tools_update_owner on public.user_mcp_connector_tools
   for update to authenticated
   using (connector_id in (select authz.mcp_connector_ids()))
@@ -173,6 +182,7 @@ revoke all on public.user_mcp_tool_audit_logs from public;
 grant select on public.user_mcp_tool_audit_logs to authenticated;
 
 drop policy if exists user_mcp_tool_audit_logs_select_owner on public.user_mcp_tool_audit_logs;
+
 create policy user_mcp_tool_audit_logs_select_owner on public.user_mcp_tool_audit_logs
   for select to authenticated
   using (user_id = (select authz.uid()));

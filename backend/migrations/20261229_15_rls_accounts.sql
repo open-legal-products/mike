@@ -1,4 +1,4 @@
--- Migration date: 2026-12-16
+-- Migration date: 2026-12-29
 
 -- Row-level security for the accounts domain: profiles, personal settings,
 -- personal provider keys, the CourtListener connector, quick actions, usage
@@ -31,7 +31,7 @@
 -- Other people's profiles are reached only through lookup_profiles_by_ids and
 -- lookup_profiles_by_emails, which take exact inputs and return the minimum.
 --
--- Depends on 20261216_01 and 20261216_02. Safe to re-run.
+-- Depends on 20261229_11_authz_request_identity.sql. Safe to re-run.
 
 -- ---------------------------------------------------------------------------
 -- Helpers (schema authz: verdicts about the caller only)
@@ -52,10 +52,8 @@ begin
   if authz.is_trusted_caller() then
     return;
   end if;
-  if exists (
-    select 1 from auth.mfa_factors f
-    where f.user_id = authz.uid() and f.status = 'verified'
-  ) and coalesce(auth.jwt() ->> 'aal', '') <> 'aal2' then
+  if authz.has_verified_factor(authz.uid())
+     and coalesce(authz.claim('aal'), '') <> 'aal2' then
     raise exception 'mfa_verification_required' using errcode = '42501';
   end if;
 end;
@@ -239,16 +237,19 @@ grant update (
 ) on public.user_profiles to authenticated;
 
 drop policy if exists user_profiles_select_own on public.user_profiles;
+
 create policy user_profiles_select_own on public.user_profiles
   for select to authenticated
-  using (user_id = (select authz.uid()));
+  using (user_id = (select authz.uid_in('/user_profiles')));
 
 drop policy if exists user_profiles_insert_own on public.user_profiles;
+
 create policy user_profiles_insert_own on public.user_profiles
   for insert to authenticated
   with check (user_id = (select authz.uid()));
 
 drop policy if exists user_profiles_update_own on public.user_profiles;
+
 create policy user_profiles_update_own on public.user_profiles
   for update to authenticated
   using (user_id = (select authz.uid()))
@@ -265,22 +266,12 @@ set search_path = ''
 as $$
 declare
   v_uid uuid := authz.uid();
-  v_email text;
 begin
   if v_uid is null then
     raise exception 'sync_own_profile_email needs a signed-in caller'
       using errcode = '42501';
   end if;
-  select lower(btrim(u.email)) into v_email from auth.users u where u.id = v_uid;
-  if coalesce(v_email, '') = '' then
-    return;
-  end if;
-  insert into public.user_profiles as p (user_id, email)
-  values (v_uid, v_email)
-  on conflict (user_id) do update
-    set email = excluded.email,
-        updated_at = now()
-    where p.email is distinct from excluded.email;
+  perform authz.sync_profile_email(v_uid);
 end;
 $$;
 
@@ -397,7 +388,12 @@ security definer
 set search_path = ''
 as $$
 begin
-  perform authz.assert_actor(p_user_id);
+  -- authz.assert_actor, asked of the one identity this function may be
+  -- called with.
+  if not (authz.is_trusted_caller()
+          or coalesce(p_user_id = authz.uid_in('/rpc/reset_own_message_credits'), false)) then
+    raise exception 'caller is not the acting user' using errcode = '42501';
+  end if;
   update public.user_profiles
      set message_credits_used = 0,
          credits_reset_date = now() + interval '30 days',
@@ -427,12 +423,7 @@ begin
   if p_enabled is null then
     raise exception 'p_enabled is required' using errcode = '22023';
   end if;
-  if p_enabled and not exists (
-    select 1 from auth.mfa_factors f
-    where f.user_id = p_user_id
-      and f.factor_type = 'totp'
-      and f.status = 'verified'
-  ) then
+  if p_enabled and not authz.has_verified_factor(p_user_id, true) then
     return false;
   end if;
   insert into public.user_profiles (user_id) values (p_user_id)
@@ -567,9 +558,10 @@ revoke all on public.user_router_models from anon, authenticated;
 grant select on public.user_router_models to authenticated;
 
 drop policy if exists user_router_models_select_own on public.user_router_models;
+
 create policy user_router_models_select_own on public.user_router_models
   for select to authenticated
-  using (user_id = (select authz.uid()));
+  using (user_id = (select authz.uid_in('/user_router_models')));
 
 create or replace function public.replace_user_router_models(
   target_user_id uuid,
@@ -635,11 +627,13 @@ grant update (
 ) on public.quick_actions to authenticated;
 
 drop policy if exists quick_actions_select_own on public.quick_actions;
+
 create policy quick_actions_select_own on public.quick_actions
   for select to authenticated
   using (user_id = (select authz.uid()));
 
 drop policy if exists quick_actions_insert_own on public.quick_actions;
+
 create policy quick_actions_insert_own on public.quick_actions
   for insert to authenticated
   with check (
@@ -648,6 +642,7 @@ create policy quick_actions_insert_own on public.quick_actions
   );
 
 drop policy if exists quick_actions_update_own on public.quick_actions;
+
 create policy quick_actions_update_own on public.quick_actions
   for update to authenticated
   using (user_id = (select authz.uid()))
@@ -657,6 +652,7 @@ create policy quick_actions_update_own on public.quick_actions
   );
 
 drop policy if exists quick_actions_delete_own on public.quick_actions;
+
 create policy quick_actions_delete_own on public.quick_actions
   for delete to authenticated
   using (user_id = (select authz.uid()));
@@ -676,6 +672,7 @@ grant select on public.api_key_usage_daily to authenticated;
 -- every member's usage in an organization the caller owns or administers
 -- (viewerScope in usage.service.ts).
 drop policy if exists api_key_usage_daily_select_visible on public.api_key_usage_daily;
+
 create policy api_key_usage_daily_select_visible on public.api_key_usage_daily
   for select to authenticated
   using (
@@ -704,11 +701,13 @@ grant select on public.courtlistener_citation_index to authenticated;
 grant select on public.courtlistener_opinion_cluster_index to authenticated;
 
 drop policy if exists courtlistener_citation_index_select_all on public.courtlistener_citation_index;
+
 create policy courtlistener_citation_index_select_all on public.courtlistener_citation_index
   for select to authenticated
   using (true);
 
 drop policy if exists courtlistener_opinion_cluster_index_select_all on public.courtlistener_opinion_cluster_index;
+
 create policy courtlistener_opinion_cluster_index_select_all on public.courtlistener_opinion_cluster_index
   for select to authenticated
   using (true);

@@ -1,4 +1,4 @@
--- Migration date: 2026-12-16
+-- Migration date: 2026-12-29
 
 -- Skills: row-level security for user requests.
 --
@@ -28,7 +28,7 @@
 --                                   hands the key to the backend.
 --   hidden_skills, skill_addons     closed: no request path uses them.
 --
--- Depends on 20261216_01 and 20261216_02. Safe to re-run.
+-- Depends on 20261229_11_authz_request_identity.sql. Safe to re-run.
 
 -- ---------------------------------------------------------------------------
 -- Verdict helpers
@@ -52,29 +52,6 @@ as $$
       and o.deleted_at is null
       and o.kind <> 'personal'
   );
-$$;
-
--- The caller's role on a skill's instructions and assets (skillContentRole):
--- an organization-wide skill runs in other members' assistants, so only its
--- creator and the organization's admins may change what it says, whatever
--- grant anybody else holds. Everyone else who can open it reads it.
-create or replace function authz.skill_content_role(p_skill_id uuid)
-returns text
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select case
-    when w.visibility = 'organization'
-      and w.user_id is distinct from authz.uid()
-      and not authz.is_org_admin(w.org_id)
-      and authz.skill_role(w.id) is not null
-    then 'viewer'
-    else authz.skill_role(w.id)
-  end
-  from public.skills w
-  where w.id = p_skill_id;
 $$;
 
 -- Small per-caller sets for the skills read policy. A policy that asks
@@ -181,7 +158,6 @@ as $$
 $$;
 
 revoke all on function authz.skill_org_assignable(uuid) from public, anon;
-revoke all on function authz.skill_content_role(uuid) from public, anon;
 revoke all on function authz.skill_shared_ids() from public, anon;
 revoke all on function authz.skill_override_ids() from public, anon;
 revoke all on function authz.skill_denied_ids() from public, anon;
@@ -190,7 +166,6 @@ revoke all on function authz.skill_private_access_ids() from public, anon;
 revoke all on function authz.skill_is_ownerless(uuid) from public, anon;
 grant execute on function
   authz.skill_org_assignable(uuid),
-  authz.skill_content_role(uuid),
   authz.skill_shared_ids(),
   authz.skill_override_ids(),
   authz.skill_denied_ids(),
@@ -371,26 +346,31 @@ revoke all on function public.skills_cleanup_inherited_direct_grants() from publ
 revoke all on function public.skills_guard_user_update() from public, anon, authenticated;
 
 drop trigger if exists clear_org_private_item_access on public.skills;
+
 create trigger clear_org_private_item_access
   after delete or update on public.skills
   for each row execute function public.skills_clear_org_private_item_access();
 
 drop trigger if exists org_archive_cleanup on public.skills;
+
 create trigger org_archive_cleanup
   after delete on public.skills
   for each row execute function public.skills_org_archive_cleanup();
 
 drop trigger if exists require_active_organization on public.skills;
+
 create trigger require_active_organization
   before insert or update of org_id on public.skills
   for each row execute function public.skills_require_active_organization();
 
 drop trigger if exists skills_cleanup_direct_grants on public.skills;
+
 create trigger skills_cleanup_direct_grants
   after insert or update of org_id on public.skills
   for each row execute function public.skills_cleanup_inherited_direct_grants();
 
 drop trigger if exists skills_guard_user_update on public.skills;
+
 create trigger skills_guard_user_update
   before update on public.skills
   for each row execute function public.skills_guard_user_update();
@@ -444,6 +424,7 @@ grant delete on public.skills to authenticated;
 --                  or public and not denied to the caller; or opened through
 --                  audited private-content access.
 drop policy if exists skills_select_accessible on public.skills;
+
 create policy skills_select_accessible on public.skills
   for select to authenticated
   using (
@@ -480,6 +461,7 @@ create policy skills_select_accessible on public.skills
 -- (POST /skills; the table itself does not constrain type). It may claim
 -- creator authorship only when it starts blank (createSkill).
 drop policy if exists skills_insert_own on public.skills;
+
 create policy skills_insert_own on public.skills
   for insert to authenticated
   with check (
@@ -496,6 +478,7 @@ create policy skills_insert_own on public.skills
 
 -- Editors edit (content.edit). The guard trigger applies the finer rules.
 drop policy if exists skills_update_editor on public.skills;
+
 create policy skills_update_editor on public.skills
   for update to authenticated
   using (authz.role_at_least(authz.skill_role(id), 'editor'))
@@ -503,6 +486,7 @@ create policy skills_update_editor on public.skills
 
 -- Owners delete (container.delete).
 drop policy if exists skills_delete_owner on public.skills;
+
 create policy skills_delete_owner on public.skills
   for delete to authenticated
   using (authz.skill_role(id) = 'owner');
@@ -517,6 +501,7 @@ create policy skills_delete_owner on public.skills
 grant select on public.skill_shares to authenticated;
 
 drop policy if exists skill_shares_select_accessible on public.skill_shares;
+
 create policy skill_shares_select_accessible on public.skill_shares
   for select to authenticated
   using (exists (select 1 from public.skills w where w.id = skill_id));
@@ -530,6 +515,7 @@ create policy skill_shares_select_accessible on public.skill_shares
 grant select on public.skill_org_access_overrides to authenticated;
 
 drop policy if exists skill_org_access_overrides_select_visible on public.skill_org_access_overrides;
+
 create policy skill_org_access_overrides_select_visible on public.skill_org_access_overrides
   for select to authenticated
   using (
@@ -542,6 +528,7 @@ create policy skill_org_access_overrides_select_visible on public.skill_org_acce
 grant select on public.default_skill_installations to authenticated;
 
 drop policy if exists default_skill_installations_select_own on public.default_skill_installations;
+
 create policy default_skill_installations_select_own on public.default_skill_installations
   for select to authenticated
   using (user_id = (select authz.uid()));
@@ -558,6 +545,7 @@ grant select (
 ) on public.skill_open_source_submissions to authenticated;
 
 drop policy if exists skill_open_source_submissions_select_own on public.skill_open_source_submissions;
+
 create policy skill_open_source_submissions_select_own on public.skill_open_source_submissions
   for select to authenticated
   using (submitted_by_user_id = (select authz.uid()));
@@ -571,6 +559,7 @@ create policy skill_open_source_submissions_select_own on public.skill_open_sour
 grant select on public.mike_skills to authenticated;
 
 drop policy if exists mike_skills_select_all on public.mike_skills;
+
 create policy mike_skills_select_all on public.mike_skills
   for select to authenticated
   using (true);
@@ -585,6 +574,7 @@ grant select (
 ) on public.mike_skill_assets to authenticated;
 
 drop policy if exists mike_skill_assets_select_active_addon on public.mike_skill_assets;
+
 create policy mike_skill_assets_select_active_addon on public.mike_skill_assets
   for select to authenticated
   using (
