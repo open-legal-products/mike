@@ -20,7 +20,7 @@ import {
 } from "../../lib/queue/extractionQueue";
 
 // The background job queue under user-scoped access (migration
-// 20261216_03_jobs_enqueue.sql). db_jobs is closed: the worker holds the
+// 20261229_12_jobs_enqueue.sql). db_jobs is closed: the worker holds the
 // secret key and acts on whatever a row says, so a signed-in user reaches the
 // queue only through enqueue_job and the narrow read functions, and only for
 // work and jobs that are theirs. Runs against a real stack; see

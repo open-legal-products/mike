@@ -20,8 +20,8 @@ import { deleteUserWorkspaceData } from "../../application/accounts/clearAccount
 import { deleteOrgData } from "../../application/organizations/purgeContent";
 
 // Settings > Privacy & Data for every feature, for an account whose requests
-// act as the account (DB_ACCESS_MODE=user, migrations 20261218_13 and
-// 20261218_24): the per-feature exports and "Export all" queue through
+// act as the account (DB_ACCESS_MODE=user, migration
+// 20261229_23): the per-feature exports and "Export all" queue through
 // enqueue_job, each bulk delete runs under row-level security, deleting only
 // what the account could delete one item at a time, takes the export files
 // that copy what it deleted, and stops running playbook work before deleting

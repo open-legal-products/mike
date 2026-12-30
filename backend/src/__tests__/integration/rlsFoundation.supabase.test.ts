@@ -10,7 +10,7 @@ import {
 } from "../helpers/rlsStack";
 
 // The request gate and the identity helpers every policy is built on
-// (migrations 20261216_01 and _02). Runs against a real stack; see
+// (migration 20261229_11). Runs against a real stack; see
 // scripts/test-stack.sh.
 const maybeDescribe = rlsStackAvailable ? describe : describe.skip;
 /**

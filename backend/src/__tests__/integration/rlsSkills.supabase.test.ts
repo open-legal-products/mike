@@ -9,7 +9,7 @@ import {
     type RlsUser,
 } from "../helpers/rlsStack";
 
-// Skills under row-level security (migration 20261216_15_rls_skills.sql).
+// Skills under row-level security (migration 20261229_18_rls_skills.sql).
 // Every user acts through `user.db`, exactly as the backend does in
 // DB_ACCESS_MODE=user; what a write really did is read back with the secret
 // key. Runs against a real stack; see scripts/test-stack.sh.

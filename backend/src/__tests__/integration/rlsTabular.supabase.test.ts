@@ -9,7 +9,7 @@ import {
     type RlsUser,
 } from "../helpers/rlsStack";
 
-// Tabular reviews as the signed-in user (migration 20261216_17_rls_tabular).
+// Tabular reviews as the signed-in user (migration 20261229_20_rls_tabular).
 // Every denied case reads the data back with the secret key to prove it is
 // unchanged. Runs against a real stack; see scripts/test-stack.sh.
 const maybeDescribe = rlsStackAvailable ? describe : describe.skip;

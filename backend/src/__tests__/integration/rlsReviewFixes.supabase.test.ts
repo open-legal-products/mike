@@ -14,8 +14,8 @@ import {
     userDbFor,
 } from "../helpers/rlsStack";
 
-// Regression tests for the fixes in migration 20261216_21_authz_review_fixes:
-// each block is a hole the adversarial review of 20261216_01.._20 opened, sent
+// Regression tests for holes an adversarial review of the user-mode
+// migrations (20261229_11 to _24) found: each block is one of them, sent
 // as a real request by a signed-in user through the backend's path (`db`:
 // publishable key, the user's token, the gate header). Every block also has
 // a positive control, so a refusal cannot pass because the seeding was wrong.
@@ -69,7 +69,7 @@ const jobRow = (id: string) =>
 const jobCount = (userId: string, kind: string) =>
     sql(`select count(*) from public.db_jobs where requested_by = '${userId}' and kind = '${kind}'`);
 
-maybeDescribe("authz review fixes (migration 20261216_21)", () => {
+maybeDescribe("authz review fixes", () => {
     let stack: RlsStack;
     const users: RlsUser[] = [];
     const projects: string[] = [];
@@ -622,7 +622,7 @@ maybeDescribe("authz review fixes (migration 20261216_21)", () => {
     // 6. Schema authz and the anonymous role
     // -----------------------------------------------------------------------
 
-    // 20261229_07 gave the anonymous role the schema back, for the one
+    // The anonymous role holds the schema (20261229_11), for the one
     // function PostgREST calls as it before every request.
     it("gives anon nothing in schema authz but the gate, while authenticated keeps the schema (control)", () => {
         expect(sql(`select string_agg(p.oid::regprocedure::text, ',') from pg_proc p

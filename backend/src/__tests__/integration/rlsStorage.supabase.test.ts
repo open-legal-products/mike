@@ -9,7 +9,7 @@ import {
 } from "../helpers/rlsStack";
 
 // public.storage_object_access and friends (migration
-// 20261216_19_storage_object_access.sql): what the storage broker asks, as
+// 20261229_22_storage_object_access.sql): what the storage broker asks, as
 // the signed-in user, before it touches a stored object. Runs against a real
 // stack; see scripts/test-stack.sh.
 const maybeDescribe = rlsStackAvailable ? describe : describe.skip;

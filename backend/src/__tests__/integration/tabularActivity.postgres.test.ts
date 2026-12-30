@@ -36,7 +36,7 @@ describe.skipIf(!container).each(["fresh", "upgraded"])("review activity in Post
             sql(migration);
             sql(migration);
             // Then the one that opens the lease to a review's editors.
-            sql(readFileSync(resolve("migrations/20261216_17_rls_tabular.sql"), "utf8"));
+            sql(readFileSync(resolve("migrations/20261229_20_rls_tabular.sql"), "utf8"));
         }
     }, 60_000);
 

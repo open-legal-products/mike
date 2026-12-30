@@ -9,7 +9,7 @@ import {
     type RlsUser,
 } from "../helpers/rlsStack";
 
-// Projects as the signed-in user (migration 20261216_12_rls_projects.sql).
+// Projects as the signed-in user (migration 20261229_14_rls_projects.sql).
 //
 // Every case below acts through `user.db`, the client the backend uses in
 // DB_ACCESS_MODE=user, and reads the outcome back with the secret key. The
@@ -991,7 +991,7 @@ maybeDescribe("projects under row-level security", () => {
 
         it("both project-id helpers are fast for an organization owner and agree", () => {
             // authz.project_ids() once ran the per-row project list (hundreds
-            // of ms here); since 20261216_20 it is the set-based one.
+            // of ms here); it is the set-based one (20261229_14).
             const [owner] = perfUsers;
             const shared = executionMs(explain(owner, "select count(*) from authz.project_ids()"));
             const own = executionMs(explain(owner, "select count(*) from authz.accessible_project_ids()"));

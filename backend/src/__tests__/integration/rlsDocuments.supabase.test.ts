@@ -10,7 +10,7 @@ import {
 } from "../helpers/rlsStack";
 
 // Documents, the library and uploads as the signed-in user (migration
-// 20261216_13_rls_documents.sql).
+// 20261229_16_rls_documents.sql).
 //
 // Every case acts through `user.db`, the client the backend uses in
 // DB_ACCESS_MODE=user, and reads the outcome back with the secret key. The

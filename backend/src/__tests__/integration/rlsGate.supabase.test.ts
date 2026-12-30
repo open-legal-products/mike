@@ -14,7 +14,7 @@ import {
 } from "../helpers/rlsStack";
 
 // The sign-in rules the request gate enforces by itself (migration
-// 20261216_20): an account whose deletion was requested, and "require
+// 20261229_11): an account whose deletion was requested, and "require
 // two-factor at sign-in" for a session that has not used its second factor.
 // The backend's middleware enforces both too; these tests prove a request
 // that never passes through the middleware is held to them as well.
@@ -30,7 +30,7 @@ maybeDescribe("request gate: sign-in rules", () => {
 
     // An ordinary read of the caller's own content. (The profile itself is
     // the one thing a session owing its second factor may still read:
-    // 20261216_23, covered in rlsIntegration.)
+    // 20261229_11, covered in rlsIntegration.)
     const ownProfile = (who: RlsUser) =>
         who.db.from("chats").select("id").eq("user_id", who.id);
 

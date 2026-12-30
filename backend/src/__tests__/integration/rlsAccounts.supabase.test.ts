@@ -37,7 +37,7 @@ import { setMfaOnLogin } from "../../modules/user/user.mfa";
 import { saveResponseStyle } from "../../modules/user/user.responseStyle";
 import { saveWebSearchSettings } from "../../modules/user/user.webSearch";
 
-// Row-level security for the accounts domain (20261216_10_rls_accounts.sql):
+// Row-level security for the accounts domain (20261229_15_rls_accounts.sql):
 // profiles and the lookups of other people, personal settings, provider keys,
 // the CourtListener connector, quick actions, usage totals, the Word sign-in
 // handoff and the CourtListener reference index. Runs against a real stack;
@@ -215,7 +215,7 @@ maybeDescribe("accounts: row-level security and guarded functions", () => {
         it("shows the deletion fence to its owner only through the session-state call, and keeps it out of their reach", async () => {
             sql(`update public.user_profiles set account_deletion_requested_at = now() where user_id = '${bob.id}'`);
             try {
-                // The request gate refuses the account everything else (20261216_20).
+                // The request gate refuses the account everything else (20261229_11).
                 const read = await bob.db.from("user_profiles").select("account_deletion_requested_at").eq("user_id", bob.id).maybeSingle();
                 expect(read.error?.message).toBe("account_deletion_pending");
                 const state = await bob.db.rpc("auth_session_state");

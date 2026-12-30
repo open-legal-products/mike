@@ -25,7 +25,7 @@ import {
 // What it must not be able to do is read a row before the database has looked
 // up a live session, say whose request it is by itself, or get out of the
 // role the policies are written for
-// (migrations/20261229_04_request_identity.sql).
+// (migrations/20261229_11_authz_request_identity.sql).
 //
 // Through the data API there is no such login: rlsFoundation and rlsGate try
 // the gate, which stands in the same place.

@@ -27,7 +27,7 @@ import {
 } from "../helpers/rlsStack";
 
 // Organizations and the audit ledger as the signed-in user
-// (migration 20261216_11_rls_orgs.sql). Every case acts through `user.db`,
+// (migration 20261229_13_rls_orgs.sql). Every case acts through `user.db`,
 // the path the backend takes in DB_ACCESS_MODE=user, and reads the result
 // back with a direct database session, which no policy filters.
 const maybeDescribe = rlsStackAvailable ? describe : describe.skip;

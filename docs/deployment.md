@@ -780,7 +780,7 @@ Through Supabase, what the API holds instead of the secret key:
 
 To turn it on:
 
-1. Apply the pending migrations, `20261216_01` to `20261229_04` (a fresh
+1. Apply the pending migrations, `20261229_11` to `20261229_24` (a fresh
    `schema.sql` includes them). They do not change how the backend behaves
    in the default mode; [what they do change](#what-the-migrations-change-with-the-mode-off)
    is below.

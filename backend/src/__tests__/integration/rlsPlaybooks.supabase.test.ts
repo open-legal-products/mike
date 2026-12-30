@@ -18,7 +18,7 @@ import {
 } from "../../modules/playbooks/playbooks.access";
 import type { OrgRole } from "../../lib/access";
 
-// Playbooks as the signed-in user (migration 20261216_16_rls_playbooks.sql):
+// Playbooks as the signed-in user (migration 20261229_19_rls_playbooks.sql):
 // the SQL access rule against the module's own TypeScript rule, every table's
 // policies and grants, and the functions that write what a user may not.
 // Runs against a real stack; see scripts/test-stack.sh.

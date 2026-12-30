@@ -10,7 +10,7 @@ import {
 } from "../helpers/rlsStack";
 
 // Connectors and integrations as the signed-in user (migration
-// 20261216_18_rls_connectors.sql). Every table here holds, or controls the
+// 20261229_21_rls_connectors.sql). Every table here holds, or controls the
 // use of, a person's third-party credentials, and every connection is private
 // to its person: no other user, an organization's owners and admins included,
 // may see or use it. Runs against a real stack; see scripts/test-stack.sh.

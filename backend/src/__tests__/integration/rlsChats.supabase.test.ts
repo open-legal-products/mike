@@ -11,7 +11,7 @@ import {
 } from "../helpers/rlsStack";
 
 // Row-level security for chats, Word chats and memory
-// (migration 20261216_14_rls_chats.sql), proven as real signed-in users
+// (migration 20261229_17_rls_chats.sql), proven as real signed-in users
 // against a local stack. Every write a user attempts is read back with the
 // secret key, so a test sees what really happened, not what the API said.
 const maybeDescribe = rlsStackAvailable ? describe : describe.skip;
