@@ -112,57 +112,60 @@ $$;
 -- Exactly the ids for which authz.playbook_role is not null.
 create or replace function authz.playbook_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  with orgs as (
-    select m.org_id, m.role
-    from public.org_members m
-    join public.organizations o on o.id = m.org_id
-    where m.user_id = authz.uid()
-      and o.deleted_at is null
-  )
-  -- Created: personal, or in an organization the caller still belongs to.
-  select b.id
-  from public.playbooks b
-  where b.user_id = authz.uid()
-    and (b.org_id is null or b.org_id in (select orgs.org_id from orgs))
-  union
-  -- Public in the caller's organizations, unless the caller is denied (an
-  -- organization owner owns every public playbook, deny or not).
-  select b.id
-  from public.playbooks b
-  join orgs on orgs.org_id = b.org_id
-  where b.visibility = 'organization'
-    and (
-      orgs.role = 'owner'
-      or not exists (
-        select 1
-        from public.playbook_org_access_overrides o
-        where o.playbook_id = b.id
-          and o.org_id = b.org_id
-          and o.user_id = authz.uid()
-          and o.role = 'deny'
-      )
+begin
+  return query
+    with orgs as (
+      select m.org_id, m.role
+      from public.org_members m
+      join public.organizations o on o.id = m.org_id
+      where m.user_id = authz.uid()
+        and o.deleted_at is null
     )
-  union
-  -- Given by an override in an organization the caller belongs to.
-  select o.playbook_id
-  from public.playbook_org_access_overrides o
-  join public.playbooks b on b.id = o.playbook_id and b.org_id = o.org_id
-  join orgs on orgs.org_id = b.org_id
-  where o.user_id = authz.uid()
-    and o.role <> 'deny'
-  union
-  -- Shared with the caller's confirmed address (personal playbooks only).
-  select s.playbook_id
-  from public.playbook_shares s
-  join public.playbooks b on b.id = s.playbook_id
-  where b.org_id is null
-    and authz.email() <> ''
-    and s.shared_with_email = authz.email();
+    -- Created: personal, or in an organization the caller still belongs to.
+    select b.id
+    from public.playbooks b
+    where b.user_id = authz.uid()
+      and (b.org_id is null or b.org_id in (select orgs.org_id from orgs))
+    union
+    -- Public in the caller's organizations, unless the caller is denied (an
+    -- organization owner owns every public playbook, deny or not).
+    select b.id
+    from public.playbooks b
+    join orgs on orgs.org_id = b.org_id
+    where b.visibility = 'organization'
+      and (
+        orgs.role = 'owner'
+        or not exists (
+          select 1
+          from public.playbook_org_access_overrides o
+          where o.playbook_id = b.id
+            and o.org_id = b.org_id
+            and o.user_id = authz.uid()
+            and o.role = 'deny'
+        )
+      )
+    union
+    -- Given by an override in an organization the caller belongs to.
+    select o.playbook_id
+    from public.playbook_org_access_overrides o
+    join public.playbooks b on b.id = o.playbook_id and b.org_id = o.org_id
+    join orgs on orgs.org_id = b.org_id
+    where o.user_id = authz.uid()
+      and o.role <> 'deny'
+    union
+    -- Shared with the caller's confirmed address (personal playbooks only).
+    select s.playbook_id
+    from public.playbook_shares s
+    join public.playbooks b on b.id = s.playbook_id
+    where b.org_id is null
+      and authz.email() <> ''
+      and s.shared_with_email = authz.email();
+end;
 $$;
 
 grant execute on function authz.playbook_role(uuid), authz.playbook_ids()

@@ -34,14 +34,17 @@
 -- Reviews the caller may change: editor or owner.
 create or replace function authz.editable_review_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select a.review_id
-  from public.review_list_access(authz.uid()::text, authz.email(), null, null) a
-  where a.role in ('owner', 'editor');
+begin
+  return query
+    select a.review_id
+    from public.review_list_access(authz.uid()::text, authz.email(), null, null) a
+    where a.role in ('owner', 'editor');
+end;
 $$;
 
 -- The caller's role on a review row given its columns rather than its id.
@@ -82,92 +85,101 @@ $$;
 -- authz.document_role, once per distinct document.
 create or replace function authz.hidden_review_row_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  with reviews as materialized (
-    select r.id
-    from public.tabular_reviews r
-    where r.id in (select authz.review_ids())
-  ),
-  member_orgs as materialized (
-    select authz.org_ids() as org_id
-  ),
-  member_projects as materialized (
-    select authz.project_ids() as project_id
-  ),
-  sources as materialized (
-    select rr.id as row_id,
-      coalesce(s.document_id, rr.document_id) as document_id
-    from reviews rv
-    join public.tabular_review_rows rr on rr.review_id = rv.id
-    left join public.tabular_review_row_sources s on s.row_id = rr.id
-  ),
-  classified as materialized (
-    select src.row_id,
-      src.document_id,
-      case
-        when d.org_id is not null and o.deleted_at is not null then 'hidden'
-        when d.project_id is not null then
-          case when d.project_id in (select mp.project_id from member_projects mp)
-            then 'readable' else 'hidden' end
-        when d.skill_id is null
-          and d.user_id = authz.uid()
-          and (
-            d.org_id is null
-            or o.kind <> 'team'
-            or d.org_id in (select m.org_id from member_orgs m)
-          ) then 'readable'
-        else 'unsettled'
-      end as verdict
-    from sources src
-    join public.documents d on d.id = src.document_id
-    left join public.organizations o on o.id = d.org_id
-  ),
-  -- Materialized so the per-document verdict runs only on these, never
-  -- pushed down onto a scan of every document.
-  verdicts as materialized (
-    select v.document_id, authz.document_role(v.document_id) as role
-    from (
-      select distinct c.document_id from classified c where c.verdict = 'unsettled'
-    ) v
-  )
-  select c.row_id from classified c where c.verdict = 'hidden'
-  union
-  select c.row_id
-  from classified c
-  join verdicts v on v.document_id = c.document_id
-  where c.verdict = 'unsettled' and v.role is null;
+begin
+  return query
+    with reviews as materialized (
+      select r.id
+      from public.tabular_reviews r
+      where r.id in (select authz.review_ids())
+    ),
+    member_orgs as materialized (
+      select authz.org_ids() as org_id
+    ),
+    member_projects as materialized (
+      select authz.project_ids() as project_id
+    ),
+    sources as materialized (
+      select rr.id as row_id,
+        coalesce(s.document_id, rr.document_id) as document_id
+      from reviews rv
+      join public.tabular_review_rows rr on rr.review_id = rv.id
+      left join public.tabular_review_row_sources s on s.row_id = rr.id
+    ),
+    classified as materialized (
+      select src.row_id,
+        src.document_id,
+        case
+          when d.org_id is not null and o.deleted_at is not null then 'hidden'
+          when d.project_id is not null then
+            case when d.project_id in (select mp.project_id from member_projects mp)
+              then 'readable' else 'hidden' end
+          when d.skill_id is null
+            and d.user_id = authz.uid()
+            and (
+              d.org_id is null
+              or o.kind <> 'team'
+              or d.org_id in (select m.org_id from member_orgs m)
+            ) then 'readable'
+          else 'unsettled'
+        end as verdict
+      from sources src
+      join public.documents d on d.id = src.document_id
+      left join public.organizations o on o.id = d.org_id
+    ),
+    -- Materialized so the per-document verdict runs only on these, never
+    -- pushed down onto a scan of every document.
+    verdicts as materialized (
+      select v.document_id, authz.document_role(v.document_id) as role
+      from (
+        select distinct c.document_id from classified c where c.verdict = 'unsettled'
+      ) v
+    )
+    select c.row_id from classified c where c.verdict = 'hidden'
+    union
+    select c.row_id
+    from classified c
+    join verdicts v on v.document_id = c.document_id
+    where c.verdict = 'unsettled' and v.role is null;
+end;
 $$;
 
 -- Rows the caller can see (in a review they can open, every source readable).
 create or replace function authz.review_row_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select rr.id
-  from public.tabular_review_rows rr
-  where rr.review_id in (select authz.review_ids())
-    and not (rr.id in (select authz.hidden_review_row_ids()));
+begin
+  return query
+    select rr.id
+    from public.tabular_review_rows rr
+    where rr.review_id in (select authz.review_ids())
+      and not (rr.id in (select authz.hidden_review_row_ids()));
+end;
 $$;
 
 -- Rows the caller can see in a review they may change.
 create or replace function authz.editable_review_row_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select rr.id
-  from public.tabular_review_rows rr
-  where rr.review_id in (select authz.editable_review_ids())
-    and not (rr.id in (select authz.hidden_review_row_ids()));
+begin
+  return query
+    select rr.id
+    from public.tabular_review_rows rr
+    where rr.review_id in (select authz.editable_review_ids())
+      and not (rr.id in (select authz.hidden_review_row_ids()));
+end;
 $$;
 
 -- A team organization (not personal, not deleted) the caller belongs to.
@@ -205,28 +217,34 @@ $$;
 -- Assistant chats in reviews the caller can open (read is collaborative).
 create or replace function authz.review_chat_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select c.id
-  from public.tabular_review_chats c
-  where c.review_id in (select authz.review_ids());
+begin
+  return query
+    select c.id
+    from public.tabular_review_chats c
+    where c.review_id in (select authz.review_ids());
+end;
 $$;
 
 -- The caller's own chats in reviews they may change: where they post turns.
 create or replace function authz.own_editable_review_chat_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select c.id
-  from public.tabular_review_chats c
-  where c.user_id = authz.uid()
-    and c.review_id in (select authz.editable_review_ids());
+begin
+  return query
+    select c.id
+    from public.tabular_review_chats c
+    where c.user_id = authz.uid()
+      and c.review_id in (select authz.editable_review_ids());
+end;
 $$;
 
 -- Whether a message belongs to a chat (memory_input_message_id must point

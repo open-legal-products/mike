@@ -41,11 +41,13 @@ alter default privileges in schema authz revoke execute on functions from public
 -- current_user so the answer is the same inside a security-definer function.
 create or replace function authz.request_role()
 returns text
-language sql
+language plpgsql
 stable
 set search_path = ''
 as $$
-  select coalesce(nullif(current_setting('role', true), ''), 'none');
+begin
+  return coalesce(nullif(current_setting('role', true), ''), 'none');
+end;
 $$;
 
 -- A login is confined when it can become `authenticated` or `anon`, bypasses
@@ -53,40 +55,46 @@ $$;
 -- user is must not be its own to say. PostgREST's login is told apart by
 -- name; a superuser, a login that bypasses row-level security (the backend's
 -- privileged one) and the owner of this schema are trusted.
+-- plpgsql here and below where a function is asked many times a request: its
+-- plan is kept for the connection, and an SQL function's is made every call.
 create or replace function authz.login_is_confined()
 returns boolean
-language sql
+language plpgsql
 stable
 set search_path = ''
 as $$
-  select case
-    when session_user = 'authenticator' then false
-    else (pg_catalog.pg_has_role(session_user, 'authenticated', 'MEMBER')
+begin
+  if session_user = 'authenticator' then
+    return false;
+  end if;
+  return (pg_catalog.pg_has_role(session_user, 'authenticated', 'MEMBER')
           or pg_catalog.pg_has_role(session_user, 'anon', 'MEMBER'))
-      and not exists (
-        select 1 from pg_catalog.pg_roles r
-        where r.rolname = session_user and (r.rolsuper or r.rolbypassrls))
-      and not exists (
-        select 1 from pg_catalog.pg_namespace n
-        where n.nspname = 'authz'
-          and pg_catalog.pg_has_role(session_user, n.nspowner, 'USAGE'))
-  end;
+    and not exists (
+      select 1 from pg_catalog.pg_roles r
+      where r.rolname = session_user and (r.rolsuper or r.rolbypassrls))
+    and not exists (
+      select 1 from pg_catalog.pg_namespace n
+      where n.nspname = 'authz'
+        and pg_catalog.pg_has_role(session_user, n.nspowner, 'USAGE'));
+end;
 $$;
 
 -- The worker, migrations and the secret key: no request role, or
 -- service_role. A confined login is never trusted, whatever role it took.
 create or replace function authz.is_trusted_caller()
 returns boolean
-language sql
+language plpgsql
 stable
 set search_path = ''
 as $$
-  select case authz.request_role()
-    when 'service_role' then true
-    when 'authenticated' then false
-    when 'anon' then false
-    else session_user <> 'authenticator' and not authz.login_is_confined()
-  end;
+begin
+  case authz.request_role()
+    when 'service_role' then return true;
+    when 'authenticated' then return false;
+    when 'anon' then return false;
+    else return session_user <> 'authenticator' and not authz.login_is_confined();
+  end case;
+end;
 $$;
 
 -- ---------------------------------------------------------------------------
@@ -113,6 +121,7 @@ on conflict (id) do nothing;
 
 -- HMAC-SHA256 (RFC 2104) from the built-in sha256, so that neither the note
 -- nor a token's signature depends on where pgcrypto is installed.
+-- The key meets its two pads eight bytes at a time.
 create or replace function authz.hmac_sha256(p_key bytea, p_message bytea)
 returns bytea
 language plpgsql
@@ -120,18 +129,15 @@ immutable
 set search_path = ''
 as $$
 declare
-  v_key bytea := p_key;
-  v_inner bytea := decode(repeat('36', 64), 'hex');
-  v_outer bytea := decode(repeat('5c', 64), 'hex');
-  v_at integer;
+  v_key text := rpad(encode(case when length(p_key) > 64 then sha256(p_key) else p_key end, 'hex'), 128, '0');
+  v_inner bytea := '';
+  v_outer bytea := '';
+  v_word bigint;
 begin
-  if length(v_key) > 64 then
-    v_key := sha256(v_key);
-  end if;
-  v_key := v_key || decode(repeat('00', 64 - length(v_key)), 'hex');
-  for v_at in 0..63 loop
-    v_inner := set_byte(v_inner, v_at, get_byte(v_key, v_at) # 54);
-    v_outer := set_byte(v_outer, v_at, get_byte(v_key, v_at) # 92);
+  for v_at in 0..7 loop
+    v_word := ('x' || substr(v_key, v_at * 16 + 1, 16))::bit(64)::bigint;
+    v_inner := v_inner || int8send(v_word # 3906369333256140342);  -- 0x36 eight times
+    v_outer := v_outer || int8send(v_word # 6655295901103053916);  -- 0x5c eight times
   end loop;
   return sha256(v_outer || sha256(v_inner || p_message));
 end;
@@ -140,13 +146,17 @@ revoke all on function authz.hmac_sha256(bytea, bytea) from public, anon, authen
 
 create or replace function authz.sign_identity(p_payload text)
 returns text
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select encode(authz.hmac_sha256(k.key, convert_to(p_payload, 'UTF8')), 'hex')
-  from authz.identity_keys k;
+declare
+  v_key bytea;
+begin
+  select k.key into v_key from authz.identity_keys k;
+  return encode(authz.hmac_sha256(v_key, convert_to(p_payload, 'UTF8')), 'hex');
+end;
 $$;
 revoke all on function authz.sign_identity(text) from public, anon, authenticated, service_role;
 
@@ -171,23 +181,26 @@ security definer
 set search_path = ''
 as $$
 declare
-  v_note text := nullif(current_setting('authz.identity', true), '');
-  v_signature text;
+  v_note text := current_setting('authz.identity', true);
+  v_dot integer;
   v_payload text;
+  v_key bytea;
   v_identity jsonb;
 begin
-  if v_note is null then
+  if v_note is null or v_note = '' then
     return null;
   end if;
-  v_signature := split_part(v_note, '.', 1);
-  v_payload := substr(v_note, length(v_signature) + 2);
-  if v_signature = '' or v_payload = '' then
+  v_dot := position('.' in v_note);
+  if v_dot < 2 or v_dot = length(v_note) then
     return null;
   end if;
+  v_payload := substr(v_note, v_dot + 1);
+  select k.key into v_key from authz.identity_keys k;
   -- Hashed before they are compared, so how long the comparison takes says
   -- nothing about how much of a guess was right.
-  if sha256(convert_to(v_signature, 'UTF8'))
-     is distinct from sha256(convert_to(authz.sign_identity(v_payload), 'UTF8')) then
+  if sha256(convert_to(left(v_note, v_dot - 1), 'UTF8'))
+     is distinct from sha256(convert_to(
+       encode(authz.hmac_sha256(v_key, convert_to(v_payload, 'UTF8')), 'hex'), 'UTF8')) then
     return null;
   end if;
   v_identity := v_payload::jsonb;
@@ -222,21 +235,30 @@ $$;
 revoke all on function authz.no_identity() from public, anon;
 grant execute on function authz.no_identity() to authenticated, service_role;
 
--- The caller of a confined login, from its note. p_path is what the asker
--- is: null for anything at all, which a limited note is refused for under
--- the name of the rule its session owes.
-create or replace function authz.confined_uid(p_path text)
+-- The signed-in user's id, or null: from the note where the transaction has
+-- one, which only authz.begin_request leaves and only on a confined login;
+-- otherwise from the request's verified token claims, as Supabase's
+-- auth.uid() does, without touching the auth schema (the API roles are not
+-- granted it on every stack, and this runs for the secret key as well).
+-- p_path is what the asker is: null for anything at all, which a limited
+-- note is refused for under the name of the rule its session owes.
+create or replace function authz.caller_uid(p_path text)
 returns uuid
 language plpgsql
 stable
-security definer
 set search_path = ''
 as $$
 declare
   v_identity jsonb := authz.verified_identity();
 begin
   if v_identity is null then
-    return authz.no_identity();
+    if authz.login_is_confined() then
+      return authz.no_identity();
+    end if;
+    return coalesce(
+      nullif(current_setting('request.jwt.claim.sub', true), ''),
+      nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'
+    )::uuid;
   end if;
   if v_identity ? 'scope' and (p_path is null or v_identity ->> 'scope' is distinct from p_path) then
     raise exception '%', coalesce(v_identity ->> 'owes', 'mfa_verification_required')
@@ -245,58 +267,53 @@ begin
   return (v_identity ->> 'sub')::uuid;
 end;
 $$;
-revoke all on function authz.confined_uid(text) from public, anon;
-grant execute on function authz.confined_uid(text) to authenticated, service_role;
+revoke all on function authz.caller_uid(text) from public, anon;
+grant execute on function authz.caller_uid(text) to authenticated, service_role;
 
--- The signed-in user's id, or null.
--- Read from the request's verified token claims, as Supabase's auth.uid()
--- does, without touching the auth schema: the API roles are not granted that
--- schema on every stack (the desktop app's local database, for one), and
--- this runs for the secret key as well.
 create or replace function authz.uid()
 returns uuid
-language sql
+language plpgsql
 stable
 set search_path = ''
 as $$
-  select case
-    when not authz.login_is_confined() then
-      coalesce(
-        nullif(current_setting('request.jwt.claim.sub', true), ''),
-        nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'
-      )::uuid
-    else authz.confined_uid(null)
-  end;
+begin
+  return authz.caller_uid(null);
+end;
 $$;
 
--- The same, for the one table a limited note may be for.
+-- The same, for the one table or function a limited note may be for.
 create or replace function authz.uid_in(p_path text)
 returns uuid
-language sql
+language plpgsql
 stable
 set search_path = ''
 as $$
-  select case
-    when not authz.login_is_confined() then authz.uid()
-    else authz.confined_uid(p_path)
-  end;
+begin
+  return authz.caller_uid(p_path);
+end;
 $$;
 revoke all on function authz.uid_in(text) from public, anon;
 grant execute on function authz.uid_in(text) to authenticated, service_role;
 
--- One claim of the caller's token (`aal`, `session_id`): PostgREST's, or the
--- note's for a confined login.
+-- One claim of the caller's token (`aal`, `session_id`): the note's, or
+-- PostgREST's.
 create or replace function authz.claim(p_name text)
 returns text
-language sql
+language plpgsql
 stable
 set search_path = ''
 as $$
-  select case
-    when not authz.login_is_confined() then
-      nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> p_name
-    else authz.verified_identity() ->> p_name
-  end;
+declare
+  v_identity jsonb := authz.verified_identity();
+begin
+  if v_identity is not null then
+    return v_identity ->> p_name;
+  end if;
+  if authz.login_is_confined() then
+    return null;
+  end if;
+  return nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> p_name;
+end;
 $$;
 revoke all on function authz.login_is_confined(), authz.claim(text) from public, anon;
 grant execute on function authz.login_is_confined(), authz.claim(text) to authenticated, service_role;
@@ -307,21 +324,25 @@ grant execute on function authz.login_is_confined(), authz.claim(text) to authen
 -- column or a parameter the user can write.
 create or replace function authz.email()
 returns text
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select coalesce(
+declare
+  v_uid uuid := authz.uid();
+begin
+  return coalesce(
     (
       select lower(u.email)
       from auth.users u
-      where u.id = authz.uid()
+      where u.id = v_uid
         and u.email is not null
         and u.email_confirmed_at is not null
     ),
     ''
   );
+end;
 $$;
 
 -- ---------------------------------------------------------------------------
@@ -523,6 +544,38 @@ $$;
 revoke all on function authz.session_alive() from public, anon;
 grant execute on function authz.session_alive() to authenticated, service_role;
 
+-- The rule a session of this account at this assurance level owes, or null.
+create or replace function authz.sign_in_rule_of(p_user_id uuid, p_aal text)
+returns text
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_deletion timestamptz;
+  v_mfa boolean;
+begin
+  select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
+    into v_deletion, v_mfa
+  from public.user_profiles p
+  where p.user_id = p_user_id;
+
+  if v_deletion is not null then
+    return 'account_deletion_pending';
+  end if;
+  -- The backend's rule (requireAuth): the setting is on, the account has a
+  -- verified second factor, and this session has not used it.
+  if v_mfa
+     and coalesce(p_aal, '') <> 'aal2'
+     and authz.has_verified_factor(p_user_id) then
+    return 'mfa_verification_required';
+  end if;
+  return null;
+end;
+$$;
+revoke all on function authz.sign_in_rule_of(uuid, text) from public, anon, authenticated, service_role;
+
 -- The rule the caller's session owes, or null. The session itself must still
 -- exist.
 create or replace function authz.owed_sign_in_rule()
@@ -532,10 +585,6 @@ stable
 security definer
 set search_path = ''
 as $$
-declare
-  v_uid uuid := authz.uid();
-  v_deletion timestamptz;
-  v_mfa boolean;
 begin
   -- The token's session must still exist, so signing out, "sign out
   -- everywhere", deleting the account or ending the session in the
@@ -544,23 +593,7 @@ begin
   if not authz.session_alive() then
     raise exception 'session_not_found' using errcode = '42501';
   end if;
-
-  select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
-    into v_deletion, v_mfa
-  from public.user_profiles p
-  where p.user_id = v_uid;
-
-  if v_deletion is not null then
-    return 'account_deletion_pending';
-  end if;
-  -- The backend's rule (requireAuth): the setting is on, the account has a
-  -- verified second factor, and this session has not used it.
-  if v_mfa
-     and coalesce(authz.claim('aal'), '') <> 'aal2'
-     and authz.has_verified_factor(v_uid) then
-    return 'mfa_verification_required';
-  end if;
-  return null;
+  return authz.sign_in_rule_of(authz.uid(), authz.claim('aal'));
 end;
 $$;
 revoke all on function authz.owed_sign_in_rule() from public, anon, authenticated, service_role;
@@ -923,12 +956,14 @@ revoke all on function authz.set_session_max_days(integer) from public, anon, au
 -- can tell at startup that the database goes by the number it was given.
 create or replace function authz.session_max_seconds()
 returns integer
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select coalesce((select k.max_seconds from authz.session_secrets k), 2592000);
+begin
+  return coalesce((select k.max_seconds from authz.session_secrets k), 2592000);
+end;
 $$;
 revoke all on function authz.session_max_seconds() from public, anon;
 grant execute on function authz.session_max_seconds() to authenticated, service_role;
@@ -939,15 +974,19 @@ grant execute on function authz.session_max_seconds() to authenticated, service_
 -- no secret is registered.
 create or replace function authz.sealed_session(p_token text)
 returns text
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select translate(
-    rtrim(encode(authz.hmac_sha256(k.secret, convert_to('mike-session-v2:' || p_token, 'UTF8')), 'base64'), '='),
-    '+/', '-_')
-  from authz.session_secrets k;
+declare
+  v_secret bytea;
+begin
+  select k.secret into v_secret from authz.session_secrets k;
+  return translate(
+    rtrim(encode(authz.hmac_sha256(v_secret, convert_to('mike-session-v2:' || p_token, 'UTF8')), 'base64'), '='),
+    '+/', '-_');
+end;
 $$;
 revoke all on function authz.sealed_session(text) from public, anon, authenticated, service_role;
 
@@ -977,7 +1016,8 @@ grant execute on function authz.session_secret_is(text) to authenticated;
 -- database finds the session itself and leaves the signed note that
 -- authz.uid() believes, for this transaction and this backend process only. A
 -- call that is refused leaves no note, so nothing later in the transaction
--- reads a row.
+-- reads a row. Only a confined login is given one: no other needs it, and
+-- authz.uid() then never has to ask which kind of login holds a note.
 create or replace function authz.begin_request(
   p_scheme text,
   p_credential text,
@@ -1003,6 +1043,9 @@ begin
       using errcode = '42501';
   end if;
   perform set_config('authz.identity', '', true);
+  if not authz.login_is_confined() then
+    raise exception 'session_not_found' using errcode = '42501';
+  end if;
 
   if p_scheme = 'session' then
     -- Only where the accounts are the backend's own: Supabase Auth keeps
@@ -1039,27 +1082,22 @@ begin
     raise exception 'session_not_found' using errcode = '42501';
   end if;
 
-  v_payload := jsonb_build_object(
+  -- A session that owes a sign-in rule is refused, or, for the few things
+  -- such a session may still ask, noted as good for that one thing only.
+  -- What is asked is the caller's word, so it must not be worth more.
+  v_owes := authz.sign_in_rule_of(v_user, v_aal);
+  if v_owes is not null and not authz.sign_in_rule_spares(v_owes, p_method, p_path) then
+    raise exception '%', v_owes using errcode = '42501';
+  end if;
+
+  v_payload := (jsonb_build_object(
     'sub', v_user,
     'aal', v_aal,
     'session_id', v_session,
     'pid', pg_backend_pid(),
     'at', to_char(transaction_timestamp() at time zone 'UTC', 'YYYYMMDDHH24MISSUS')
-  )::text;
-  perform set_config('authz.identity', authz.sign_identity(v_payload) || '.' || v_payload, true);
-
-  -- A session that owes a sign-in rule is refused, or, for the few things
-  -- such a session may still ask, noted as good for that one thing only.
-  -- What is asked is the caller's word, so it must not be worth more.
-  v_owes := authz.owed_sign_in_rule();
-  if v_owes is null then
-    return;
-  end if;
-  if not authz.sign_in_rule_spares(v_owes, p_method, p_path) then
-    perform set_config('authz.identity', '', true);
-    raise exception '%', v_owes using errcode = '42501';
-  end if;
-  v_payload := (v_payload::jsonb || jsonb_build_object('scope', p_path, 'owes', v_owes))::text;
+  ) || case when v_owes is null then '{}'::jsonb
+            else jsonb_build_object('scope', p_path, 'owes', v_owes) end)::text;
   perform set_config('authz.identity', authz.sign_identity(v_payload) || '.' || v_payload, true);
 end;
 $$;
@@ -1326,16 +1364,19 @@ $$;
 -- Every live organization the caller belongs to.
 create or replace function authz.org_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select m.org_id
-  from public.org_members m
-  join public.organizations o on o.id = m.org_id
-  where m.user_id = authz.uid()
-    and o.deleted_at is null;
+begin
+  return query
+    select m.org_id
+    from public.org_members m
+    join public.organizations o on o.id = m.org_id
+    where m.user_id = authz.uid()
+      and o.deleted_at is null;
+end;
 $$;
 
 -- Owners and admins administer an organization.
@@ -1392,13 +1433,16 @@ $$;
 
 create or replace function authz.skill_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select a.skill_id
-  from public.skill_list_access(authz.uid()::text, authz.email(), null) a;
+begin
+  return query
+    select a.skill_id
+    from public.skill_list_access(authz.uid()::text, authz.email(), null) a;
+end;
 $$;
 
 
@@ -1432,13 +1476,16 @@ $$;
 
 create or replace function authz.review_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select a.review_id
-  from public.review_list_access(authz.uid()::text, authz.email(), null, null) a;
+begin
+  return query
+    select a.review_id
+    from public.review_list_access(authz.uid()::text, authz.email(), null, null) a;
+end;
 $$;
 
 

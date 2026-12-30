@@ -80,31 +80,34 @@ $$;
 -- for every such document, computed once per statement for the select policy.
 create or replace function authz.private_document_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select distinct d.id
-  from public.org_private_content_access a
-  cross join lateral (
-    select a.item_id as document_id where a.kind = 'document'
-    union all
-    select x.document_id
-    from public.org_item_document_ids(a.kind, a.item_id) x
-    where a.kind <> 'document'
-  ) ids
-  join public.documents d
-    on d.id = ids.document_id
-   and d.org_id = a.org_id
-   and d.archived_at is null
-   and d.project_id is null
-   and d.skill_id is null
-  where a.user_id = authz.uid()
-    and public.can_access_org_private_content(a.org_id, a.user_id)
-    and exists (
-      select 1 from public.org_private_content_item(a.org_id, a.kind, a.item_id)
-    );
+begin
+  return query
+    select distinct d.id
+    from public.org_private_content_access a
+    cross join lateral (
+      select a.item_id as document_id where a.kind = 'document'
+      union all
+      select x.document_id
+      from public.org_item_document_ids(a.kind, a.item_id) x
+      where a.kind <> 'document'
+    ) ids
+    join public.documents d
+      on d.id = ids.document_id
+     and d.org_id = a.org_id
+     and d.archived_at is null
+     and d.project_id is null
+     and d.skill_id is null
+    where a.user_id = authz.uid()
+      and public.can_access_org_private_content(a.org_id, a.user_id)
+      and exists (
+        select 1 from public.org_private_content_item(a.org_id, a.kind, a.item_id)
+      );
+end;
 $$;
 
 -- canManageDocument (modules/documents/documents.access.ts): content.edit

@@ -51,15 +51,18 @@ $$;
 -- for policies: connector_id in (select authz.mcp_connector_ids()).
 create or replace function authz.mcp_connector_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select c.id
-  from public.user_mcp_connectors c
-  where c.user_id = authz.uid()
-    and (c.org_id is null or c.org_id in (select authz.org_ids()));
+begin
+  return query
+    select c.id
+    from public.user_mcp_connectors c
+    where c.user_id = authz.uid()
+      and (c.org_id is null or c.org_id in (select authz.org_ids()));
+end;
 $$;
 
 grant execute on function

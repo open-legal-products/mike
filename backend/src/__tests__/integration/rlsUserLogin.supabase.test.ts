@@ -340,6 +340,89 @@ maybeDescribe("the login requests act on, used directly", () => {
         await client.query("reset authz.identity");
     });
 
+    // authz.uid() believes a note wherever it finds a good one, without asking
+    // what kind of login holds it. That is sound only while nothing but
+    // begin_request makes one, begin_request gives one to this login alone,
+    // and what PostgREST would have set never outranks it.
+    it("gets its note from begin_request alone, and no other login is given one", async () => {
+        const client = await connect();
+        const claims = JSON.stringify({ sub: alice.id, role: "authenticated", aal: "aal2" });
+
+        // With a note of Bob's in the transaction, claims that name Alice are not read.
+        const both = await transaction(client, [
+            ...opening(bob),
+            ["select set_config('request.jwt.claims', $1, true)", [claims]],
+            ["select set_config('request.jwt.claim.sub', $1, true)", [alice.id]],
+            "select authz.uid() as uid, authz.claim('aal') as aal, authz.claim('sub') as sub",
+            `select count(*)::int as n from public.projects where id = '${project}'`,
+        ]);
+        expect(both[4].rows?.[0]).toMatchObject({ uid: bob.id, sub: bob.id });
+        expect(both[4].rows?.[0].aal).not.toBe("aal2");
+        expect(last(both).rows?.[0].n).toBe(0);
+
+        // Spoiling the note does not fall back to the claims: it is refused.
+        const spoiled = await transaction(client, [
+            ...opening(bob),
+            ["select set_config('request.jwt.claims', $1, true)", [claims]],
+            "select set_config('authz.identity', current_setting('authz.identity') || ' ', true)",
+            "select authz.uid() as uid",
+        ]);
+        expect(last(spoiled).code).toBe(REFUSED);
+        for (const ask of ["select authz.claim('sub') as sub", "select authz.email() as email", "select authz.session_alive() as alive"]) {
+            const emptied = await transaction(client, [
+                ...opening(bob),
+                ["select set_config('request.jwt.claims', $1, true)", [claims]],
+                "select set_config('authz.identity', '', true)",
+                ask,
+            ]);
+            const answer = last(emptied);
+            // Refused, or told nothing: never Alice.
+            if (answer.code === null) expect(JSON.stringify(answer.rows), ask).not.toContain(alice.id);
+            else expect(answer.code, ask).toBe(REFUSED);
+            if (answer.code === null) expect(Object.values(answer.rows[0])[0] ?? null, ask).toBeNull();
+        }
+
+        // A refused begin_request makes nobody of the transaction, and
+        // undoing it brings back only who was there before.
+        await client.query("begin");
+        try {
+            await client.query("set local role authenticated");
+            const { scheme: bobScheme, credential: bobCredential } = databaseIdentity(bob.token);
+            await client.query("select authz.begin_request($1, $2, 'GET', '/projects')", [bobScheme, bobCredential]);
+            await client.query("savepoint before");
+            expect((await ask(client, "select authz.begin_request($1, 'not-a-credential', 'GET', '/projects')", [bobScheme])).code).toBe(REFUSED);
+            expect((await ask(client, "select authz.uid() as uid")).code).toBe("25P02");
+            await client.query("rollback to savepoint before");
+            expect((await ask(client, "select authz.uid() as uid")).rows?.[0].uid).toBe(bob.id);
+        } finally {
+            await client.query("rollback");
+        }
+
+        // The owner's login, and any that is not confined, is given no note:
+        // it has no use for one, and a note on it would be believed.
+        const { scheme, credential } = databaseIdentity(bob.token);
+        const owner = new Client({ connectionString: process.env.SUPABASE_TEST_DB_URL });
+        await owner.connect();
+        connections.push(owner);
+        const trusted = await transaction(owner, [
+            "set local role authenticated",
+            ["select authz.begin_request($1, $2, 'GET', '/projects')", [scheme, credential]],
+        ]);
+        expect(last(trusted)).toMatchObject({ code: REFUSED, message: "session_not_found" });
+        // A copied note is as dead there as anywhere, so its claims are what it goes by, as before.
+        const own = await transaction(client, [...opening(bob), "select current_setting('authz.identity') as note"]);
+        const copied = await transaction(owner, [
+            "set local role authenticated",
+            ["select set_config('authz.identity', $1, true)", [last(own).rows?.[0].note]],
+            ["select set_config('request.jwt.claims', $1, true)", [claims]],
+            "select authz.uid() as uid",
+        ]);
+        expect(last(copied).rows?.[0].uid).toBe(alice.id);
+        expect(sql(`
+            select string_agg(p.proname, ',' order by p.proname) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname = 'authz' and p.prosrc ~ 'authz[.]sign_identity[(]'`)).toBe("begin_request");
+    });
+
     it("is told who a request is only by a credential the database finds", async () => {
         const client = await connect();
         const begin = async (scheme: string, credential: string | null) =>

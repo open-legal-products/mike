@@ -38,90 +38,97 @@
 -- bulk use this one.
 create or replace function authz.accessible_projects()
 returns table (project_id uuid, role text)
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  with me as materialized (
-    select authz.uid() as id, authz.email() as email
-  ),
-  ladder as (
-    -- Personal projects the caller created.
-    select p.id, 'owner'::text as role
-    from me
-    join public.projects p on p.user_id = me.id
-    where p.org_id is null and p.archived_at is null
-    union all
-    -- Personal projects shared with the caller's confirmed address.
-    select p.id, g.role
-    from me
-    join public.project_access_grants g on g.email = me.email
-    join public.projects p on p.id = g.project_id
-    where me.email <> ''
-      and p.org_id is null
-      and p.archived_at is null
-      and p.user_id is distinct from me.id
-    union all
-    -- Projects of live organizations the caller belongs to. Only rows the
-    -- ladder can admit are candidates: the caller's own, public ones, any
-    -- with an override for the caller, and all of them for an org owner.
-    select p.id,
-      case
-        when p.user_id = m.user_id then 'owner'
-        when m.role = 'owner' and (
-          p.visibility = 'organization'
-          or (
-            not exists (
-              select 1 from public.org_members creator
-              where creator.org_id = p.org_id and creator.user_id = p.user_id
+#variable_conflict use_column
+begin
+  return query
+    with me as materialized (
+      select authz.uid() as id, authz.email() as email
+    ),
+    ladder as (
+      -- Personal projects the caller created.
+      select p.id, 'owner'::text as role
+      from me
+      join public.projects p on p.user_id = me.id
+      where p.org_id is null and p.archived_at is null
+      union all
+      -- Personal projects shared with the caller's confirmed address.
+      select p.id, g.role
+      from me
+      join public.project_access_grants g on g.email = me.email
+      join public.projects p on p.id = g.project_id
+      where me.email <> ''
+        and p.org_id is null
+        and p.archived_at is null
+        and p.user_id is distinct from me.id
+      union all
+      -- Projects of live organizations the caller belongs to. Only rows the
+      -- ladder can admit are candidates: the caller's own, public ones, any
+      -- with an override for the caller, and all of them for an org owner.
+      select p.id,
+        case
+          when p.user_id = m.user_id then 'owner'
+          when m.role = 'owner' and (
+            p.visibility = 'organization'
+            or (
+              not exists (
+                select 1 from public.org_members creator
+                where creator.org_id = p.org_id and creator.user_id = p.user_id
+              )
+              and not exists (
+                select 1 from public.project_org_access_overrides oo
+                where oo.project_id = p.id and oo.role = 'owner'
+              )
             )
-            and not exists (
-              select 1 from public.project_org_access_overrides oo
-              where oo.project_id = p.id and oo.role = 'owner'
-            )
-          )
-        ) then 'owner'
-        when ov.role = 'deny' then null
-        when ov.role in ('owner', 'editor', 'viewer') then ov.role
-        when p.visibility = 'organization' then 'editor'
-        else null
-      end
-    from me
-    join public.org_members m on m.user_id = me.id
-    join public.organizations o on o.id = m.org_id and o.deleted_at is null
-    join public.projects p on p.org_id = m.org_id and p.archived_at is null
-    left join public.project_org_access_overrides ov
-      on ov.project_id = p.id and ov.org_id = p.org_id and ov.user_id = m.user_id
-    where p.user_id = m.user_id
-       or p.visibility = 'organization'
-       or m.role = 'owner'
-       or ov.role is not null
-  ),
-  opened as (
-    -- Private work an organization administrator opened on the record.
-    select p.id,
-      public.org_private_access_role(p.org_id, 'project', p.id, me.id::text) as role
-    from me
-    join public.org_private_content_access a
-      on a.user_id = me.id and a.kind = 'project'
-    join public.projects p on p.id = a.item_id
-  )
-  select coalesce(l.id, x.id), coalesce(l.role, x.role)
-  from (select * from ladder where ladder.role is not null) l
-  full join opened x on x.id = l.id
-  where coalesce(l.role, x.role) is not null;
+          ) then 'owner'
+          when ov.role = 'deny' then null
+          when ov.role in ('owner', 'editor', 'viewer') then ov.role
+          when p.visibility = 'organization' then 'editor'
+          else null
+        end
+      from me
+      join public.org_members m on m.user_id = me.id
+      join public.organizations o on o.id = m.org_id and o.deleted_at is null
+      join public.projects p on p.org_id = m.org_id and p.archived_at is null
+      left join public.project_org_access_overrides ov
+        on ov.project_id = p.id and ov.org_id = p.org_id and ov.user_id = m.user_id
+      where p.user_id = m.user_id
+         or p.visibility = 'organization'
+         or m.role = 'owner'
+         or ov.role is not null
+    ),
+    opened as (
+      -- Private work an organization administrator opened on the record.
+      select p.id,
+        public.org_private_access_role(p.org_id, 'project', p.id, me.id::text) as role
+      from me
+      join public.org_private_content_access a
+        on a.user_id = me.id and a.kind = 'project'
+      join public.projects p on p.id = a.item_id
+    )
+    select coalesce(l.id, x.id), coalesce(l.role, x.role)
+    from (select * from ladder where ladder.role is not null) l
+    full join opened x on x.id = l.id
+    where coalesce(l.role, x.role) is not null;
+end;
 $$;
 
 -- Ids only, for policies:  using (project_id in (select authz.accessible_project_ids()))
 create or replace function authz.accessible_project_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select a.project_id from authz.accessible_projects() a;
+begin
+  return query
+    select a.project_id from authz.accessible_projects() a;
+end;
 $$;
 
 -- A folder's parent must be a folder of the same project, and never the
@@ -1532,12 +1539,15 @@ to authenticated, service_role;
 --   using (project_id in (select authz.project_ids()))
 create or replace function authz.project_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select authz.accessible_project_ids();
+begin
+  return query
+    select authz.accessible_project_ids();
+end;
 $$;
 revoke all on function authz.project_ids() from public, anon;
 grant execute on function authz.project_ids() to authenticated, service_role;

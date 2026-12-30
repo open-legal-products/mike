@@ -77,17 +77,20 @@ $$;
 -- or not: what the recovery list (listDeletedOrganizations) reads.
 create or replace function authz.deleted_owned_org_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select m.org_id
-  from public.org_members m
-  join public.organizations o on o.id = m.org_id
-  where m.user_id = authz.uid()
-    and m.role = 'owner'
-    and o.deleted_at is not null;
+begin
+  return query
+    select m.org_id
+    from public.org_members m
+    join public.organizations o on o.id = m.org_id
+    where m.user_id = authz.uid()
+      and m.role = 'owner'
+      and o.deleted_at is not null;
+end;
 $$;
 
 revoke all on function authz.is_team_org_admin(uuid), authz.deleted_owned_org_ids()

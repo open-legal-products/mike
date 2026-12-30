@@ -66,80 +66,95 @@ $$;
 -- Personal skills shared with the caller's confirmed address.
 create or replace function authz.skill_shared_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select s.skill_id
-  from public.skill_shares s
-  where authz.email() <> ''
-    and lower(s.shared_with_email) = authz.email();
+begin
+  return query
+    select s.skill_id
+    from public.skill_shares s
+    where authz.email() <> ''
+      and lower(s.shared_with_email) = authz.email();
+end;
 $$;
 
 -- Skills the caller holds an Owner, Editor or Viewer override on.
 create or replace function authz.skill_override_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select o.skill_id
-  from public.skill_org_access_overrides o
-  where o.user_id = authz.uid()
-    and o.role in ('owner', 'editor', 'viewer');
+begin
+  return query
+    select o.skill_id
+    from public.skill_org_access_overrides o
+    where o.user_id = authz.uid()
+      and o.role in ('owner', 'editor', 'viewer');
+end;
 $$;
 
 -- Skills the caller is walled off from.
 create or replace function authz.skill_denied_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select o.skill_id
-  from public.skill_org_access_overrides o
-  where o.user_id = authz.uid()
-    and o.role = 'deny';
+begin
+  return query
+    select o.skill_id
+    from public.skill_org_access_overrides o
+    where o.user_id = authz.uid()
+      and o.role = 'deny';
+end;
 $$;
 
 -- Live organizations the caller owns.
 create or replace function authz.owned_org_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select m.org_id
-  from public.org_members m
-  join public.organizations o on o.id = m.org_id
-  where m.user_id = authz.uid()
-    and m.role = 'owner'
-    and o.deleted_at is null;
+begin
+  return query
+    select m.org_id
+    from public.org_members m
+    join public.organizations o on o.id = m.org_id
+    where m.user_id = authz.uid()
+      and m.role = 'owner'
+      and o.deleted_at is null;
+end;
 $$;
 
 -- Private skills opened to the caller through the audited private-content
 -- path (public.org_private_access_role).
 create or replace function authz.skill_private_access_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select a.item_id
-  from public.org_private_content_access a
-  join public.skills w
-    on w.id = a.item_id
-   and w.org_id = a.org_id
-   and w.archived_at is null
-   and w.visibility = 'private'
-  where a.user_id = authz.uid()
-    and a.kind = 'skill'
-    and public.can_access_org_private_content(a.org_id, a.user_id);
+begin
+  return query
+    select a.item_id
+    from public.org_private_content_access a
+    join public.skills w
+      on w.id = a.item_id
+     and w.org_id = a.org_id
+     and w.archived_at is null
+     and w.visibility = 'private'
+    where a.user_id = authz.uid()
+      and a.kind = 'skill'
+      and public.can_access_org_private_content(a.org_id, a.user_id);
+end;
 $$;
 
 -- skill_is_ownerless for one skill, readable from a policy.

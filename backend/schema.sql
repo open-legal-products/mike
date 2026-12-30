@@ -12452,11 +12452,13 @@ alter default privileges in schema authz revoke execute on functions from public
 -- current_user so the answer is the same inside a security-definer function.
 create or replace function authz.request_role()
 returns text
-language sql
+language plpgsql
 stable
 set search_path = ''
 as $$
-  select coalesce(nullif(current_setting('role', true), ''), 'none');
+begin
+  return coalesce(nullif(current_setting('role', true), ''), 'none');
+end;
 $$;
 
 -- A login is confined when it can become `authenticated` or `anon`, bypasses
@@ -12464,40 +12466,46 @@ $$;
 -- user is must not be its own to say. PostgREST's login is told apart by
 -- name; a superuser, a login that bypasses row-level security (the backend's
 -- privileged one) and the owner of this schema are trusted.
+-- plpgsql here and below where a function is asked many times a request: its
+-- plan is kept for the connection, and an SQL function's is made every call.
 create or replace function authz.login_is_confined()
 returns boolean
-language sql
+language plpgsql
 stable
 set search_path = ''
 as $$
-  select case
-    when session_user = 'authenticator' then false
-    else (pg_catalog.pg_has_role(session_user, 'authenticated', 'MEMBER')
+begin
+  if session_user = 'authenticator' then
+    return false;
+  end if;
+  return (pg_catalog.pg_has_role(session_user, 'authenticated', 'MEMBER')
           or pg_catalog.pg_has_role(session_user, 'anon', 'MEMBER'))
-      and not exists (
-        select 1 from pg_catalog.pg_roles r
-        where r.rolname = session_user and (r.rolsuper or r.rolbypassrls))
-      and not exists (
-        select 1 from pg_catalog.pg_namespace n
-        where n.nspname = 'authz'
-          and pg_catalog.pg_has_role(session_user, n.nspowner, 'USAGE'))
-  end;
+    and not exists (
+      select 1 from pg_catalog.pg_roles r
+      where r.rolname = session_user and (r.rolsuper or r.rolbypassrls))
+    and not exists (
+      select 1 from pg_catalog.pg_namespace n
+      where n.nspname = 'authz'
+        and pg_catalog.pg_has_role(session_user, n.nspowner, 'USAGE'));
+end;
 $$;
 
 -- The worker, migrations and the secret key: no request role, or
 -- service_role. A confined login is never trusted, whatever role it took.
 create or replace function authz.is_trusted_caller()
 returns boolean
-language sql
+language plpgsql
 stable
 set search_path = ''
 as $$
-  select case authz.request_role()
-    when 'service_role' then true
-    when 'authenticated' then false
-    when 'anon' then false
-    else session_user <> 'authenticator' and not authz.login_is_confined()
-  end;
+begin
+  case authz.request_role()
+    when 'service_role' then return true;
+    when 'authenticated' then return false;
+    when 'anon' then return false;
+    else return session_user <> 'authenticator' and not authz.login_is_confined();
+  end case;
+end;
 $$;
 
 -- ---------------------------------------------------------------------------
@@ -12524,6 +12532,7 @@ on conflict (id) do nothing;
 
 -- HMAC-SHA256 (RFC 2104) from the built-in sha256, so that neither the note
 -- nor a token's signature depends on where pgcrypto is installed.
+-- The key meets its two pads eight bytes at a time.
 create or replace function authz.hmac_sha256(p_key bytea, p_message bytea)
 returns bytea
 language plpgsql
@@ -12531,18 +12540,15 @@ immutable
 set search_path = ''
 as $$
 declare
-  v_key bytea := p_key;
-  v_inner bytea := decode(repeat('36', 64), 'hex');
-  v_outer bytea := decode(repeat('5c', 64), 'hex');
-  v_at integer;
+  v_key text := rpad(encode(case when length(p_key) > 64 then sha256(p_key) else p_key end, 'hex'), 128, '0');
+  v_inner bytea := '';
+  v_outer bytea := '';
+  v_word bigint;
 begin
-  if length(v_key) > 64 then
-    v_key := sha256(v_key);
-  end if;
-  v_key := v_key || decode(repeat('00', 64 - length(v_key)), 'hex');
-  for v_at in 0..63 loop
-    v_inner := set_byte(v_inner, v_at, get_byte(v_key, v_at) # 54);
-    v_outer := set_byte(v_outer, v_at, get_byte(v_key, v_at) # 92);
+  for v_at in 0..7 loop
+    v_word := ('x' || substr(v_key, v_at * 16 + 1, 16))::bit(64)::bigint;
+    v_inner := v_inner || int8send(v_word # 3906369333256140342);  -- 0x36 eight times
+    v_outer := v_outer || int8send(v_word # 6655295901103053916);  -- 0x5c eight times
   end loop;
   return sha256(v_outer || sha256(v_inner || p_message));
 end;
@@ -12551,13 +12557,17 @@ revoke all on function authz.hmac_sha256(bytea, bytea) from public, anon, authen
 
 create or replace function authz.sign_identity(p_payload text)
 returns text
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select encode(authz.hmac_sha256(k.key, convert_to(p_payload, 'UTF8')), 'hex')
-  from authz.identity_keys k;
+declare
+  v_key bytea;
+begin
+  select k.key into v_key from authz.identity_keys k;
+  return encode(authz.hmac_sha256(v_key, convert_to(p_payload, 'UTF8')), 'hex');
+end;
 $$;
 revoke all on function authz.sign_identity(text) from public, anon, authenticated, service_role;
 
@@ -12582,23 +12592,26 @@ security definer
 set search_path = ''
 as $$
 declare
-  v_note text := nullif(current_setting('authz.identity', true), '');
-  v_signature text;
+  v_note text := current_setting('authz.identity', true);
+  v_dot integer;
   v_payload text;
+  v_key bytea;
   v_identity jsonb;
 begin
-  if v_note is null then
+  if v_note is null or v_note = '' then
     return null;
   end if;
-  v_signature := split_part(v_note, '.', 1);
-  v_payload := substr(v_note, length(v_signature) + 2);
-  if v_signature = '' or v_payload = '' then
+  v_dot := position('.' in v_note);
+  if v_dot < 2 or v_dot = length(v_note) then
     return null;
   end if;
+  v_payload := substr(v_note, v_dot + 1);
+  select k.key into v_key from authz.identity_keys k;
   -- Hashed before they are compared, so how long the comparison takes says
   -- nothing about how much of a guess was right.
-  if sha256(convert_to(v_signature, 'UTF8'))
-     is distinct from sha256(convert_to(authz.sign_identity(v_payload), 'UTF8')) then
+  if sha256(convert_to(left(v_note, v_dot - 1), 'UTF8'))
+     is distinct from sha256(convert_to(
+       encode(authz.hmac_sha256(v_key, convert_to(v_payload, 'UTF8')), 'hex'), 'UTF8')) then
     return null;
   end if;
   v_identity := v_payload::jsonb;
@@ -12633,21 +12646,30 @@ $$;
 revoke all on function authz.no_identity() from public, anon;
 grant execute on function authz.no_identity() to authenticated, service_role;
 
--- The caller of a confined login, from its note. p_path is what the asker
--- is: null for anything at all, which a limited note is refused for under
--- the name of the rule its session owes.
-create or replace function authz.confined_uid(p_path text)
+-- The signed-in user's id, or null: from the note where the transaction has
+-- one, which only authz.begin_request leaves and only on a confined login;
+-- otherwise from the request's verified token claims, as Supabase's
+-- auth.uid() does, without touching the auth schema (the API roles are not
+-- granted it on every stack, and this runs for the secret key as well).
+-- p_path is what the asker is: null for anything at all, which a limited
+-- note is refused for under the name of the rule its session owes.
+create or replace function authz.caller_uid(p_path text)
 returns uuid
 language plpgsql
 stable
-security definer
 set search_path = ''
 as $$
 declare
   v_identity jsonb := authz.verified_identity();
 begin
   if v_identity is null then
-    return authz.no_identity();
+    if authz.login_is_confined() then
+      return authz.no_identity();
+    end if;
+    return coalesce(
+      nullif(current_setting('request.jwt.claim.sub', true), ''),
+      nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'
+    )::uuid;
   end if;
   if v_identity ? 'scope' and (p_path is null or v_identity ->> 'scope' is distinct from p_path) then
     raise exception '%', coalesce(v_identity ->> 'owes', 'mfa_verification_required')
@@ -12656,58 +12678,53 @@ begin
   return (v_identity ->> 'sub')::uuid;
 end;
 $$;
-revoke all on function authz.confined_uid(text) from public, anon;
-grant execute on function authz.confined_uid(text) to authenticated, service_role;
+revoke all on function authz.caller_uid(text) from public, anon;
+grant execute on function authz.caller_uid(text) to authenticated, service_role;
 
--- The signed-in user's id, or null.
--- Read from the request's verified token claims, as Supabase's auth.uid()
--- does, without touching the auth schema: the API roles are not granted that
--- schema on every stack (the desktop app's local database, for one), and
--- this runs for the secret key as well.
 create or replace function authz.uid()
 returns uuid
-language sql
+language plpgsql
 stable
 set search_path = ''
 as $$
-  select case
-    when not authz.login_is_confined() then
-      coalesce(
-        nullif(current_setting('request.jwt.claim.sub', true), ''),
-        nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'
-      )::uuid
-    else authz.confined_uid(null)
-  end;
+begin
+  return authz.caller_uid(null);
+end;
 $$;
 
--- The same, for the one table a limited note may be for.
+-- The same, for the one table or function a limited note may be for.
 create or replace function authz.uid_in(p_path text)
 returns uuid
-language sql
+language plpgsql
 stable
 set search_path = ''
 as $$
-  select case
-    when not authz.login_is_confined() then authz.uid()
-    else authz.confined_uid(p_path)
-  end;
+begin
+  return authz.caller_uid(p_path);
+end;
 $$;
 revoke all on function authz.uid_in(text) from public, anon;
 grant execute on function authz.uid_in(text) to authenticated, service_role;
 
--- One claim of the caller's token (`aal`, `session_id`): PostgREST's, or the
--- note's for a confined login.
+-- One claim of the caller's token (`aal`, `session_id`): the note's, or
+-- PostgREST's.
 create or replace function authz.claim(p_name text)
 returns text
-language sql
+language plpgsql
 stable
 set search_path = ''
 as $$
-  select case
-    when not authz.login_is_confined() then
-      nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> p_name
-    else authz.verified_identity() ->> p_name
-  end;
+declare
+  v_identity jsonb := authz.verified_identity();
+begin
+  if v_identity is not null then
+    return v_identity ->> p_name;
+  end if;
+  if authz.login_is_confined() then
+    return null;
+  end if;
+  return nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> p_name;
+end;
 $$;
 revoke all on function authz.login_is_confined(), authz.claim(text) from public, anon;
 grant execute on function authz.login_is_confined(), authz.claim(text) to authenticated, service_role;
@@ -12718,21 +12735,25 @@ grant execute on function authz.login_is_confined(), authz.claim(text) to authen
 -- column or a parameter the user can write.
 create or replace function authz.email()
 returns text
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select coalesce(
+declare
+  v_uid uuid := authz.uid();
+begin
+  return coalesce(
     (
       select lower(u.email)
       from auth.users u
-      where u.id = authz.uid()
+      where u.id = v_uid
         and u.email is not null
         and u.email_confirmed_at is not null
     ),
     ''
   );
+end;
 $$;
 
 -- ---------------------------------------------------------------------------
@@ -12934,6 +12955,38 @@ $$;
 revoke all on function authz.session_alive() from public, anon;
 grant execute on function authz.session_alive() to authenticated, service_role;
 
+-- The rule a session of this account at this assurance level owes, or null.
+create or replace function authz.sign_in_rule_of(p_user_id uuid, p_aal text)
+returns text
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_deletion timestamptz;
+  v_mfa boolean;
+begin
+  select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
+    into v_deletion, v_mfa
+  from public.user_profiles p
+  where p.user_id = p_user_id;
+
+  if v_deletion is not null then
+    return 'account_deletion_pending';
+  end if;
+  -- The backend's rule (requireAuth): the setting is on, the account has a
+  -- verified second factor, and this session has not used it.
+  if v_mfa
+     and coalesce(p_aal, '') <> 'aal2'
+     and authz.has_verified_factor(p_user_id) then
+    return 'mfa_verification_required';
+  end if;
+  return null;
+end;
+$$;
+revoke all on function authz.sign_in_rule_of(uuid, text) from public, anon, authenticated, service_role;
+
 -- The rule the caller's session owes, or null. The session itself must still
 -- exist.
 create or replace function authz.owed_sign_in_rule()
@@ -12943,10 +12996,6 @@ stable
 security definer
 set search_path = ''
 as $$
-declare
-  v_uid uuid := authz.uid();
-  v_deletion timestamptz;
-  v_mfa boolean;
 begin
   -- The token's session must still exist, so signing out, "sign out
   -- everywhere", deleting the account or ending the session in the
@@ -12955,23 +13004,7 @@ begin
   if not authz.session_alive() then
     raise exception 'session_not_found' using errcode = '42501';
   end if;
-
-  select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
-    into v_deletion, v_mfa
-  from public.user_profiles p
-  where p.user_id = v_uid;
-
-  if v_deletion is not null then
-    return 'account_deletion_pending';
-  end if;
-  -- The backend's rule (requireAuth): the setting is on, the account has a
-  -- verified second factor, and this session has not used it.
-  if v_mfa
-     and coalesce(authz.claim('aal'), '') <> 'aal2'
-     and authz.has_verified_factor(v_uid) then
-    return 'mfa_verification_required';
-  end if;
-  return null;
+  return authz.sign_in_rule_of(authz.uid(), authz.claim('aal'));
 end;
 $$;
 revoke all on function authz.owed_sign_in_rule() from public, anon, authenticated, service_role;
@@ -13332,12 +13365,14 @@ revoke all on function authz.set_session_max_days(integer) from public, anon, au
 -- can tell at startup that the database goes by the number it was given.
 create or replace function authz.session_max_seconds()
 returns integer
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select coalesce((select k.max_seconds from authz.session_secrets k), 2592000);
+begin
+  return coalesce((select k.max_seconds from authz.session_secrets k), 2592000);
+end;
 $$;
 revoke all on function authz.session_max_seconds() from public, anon;
 grant execute on function authz.session_max_seconds() to authenticated, service_role;
@@ -13348,15 +13383,19 @@ grant execute on function authz.session_max_seconds() to authenticated, service_
 -- no secret is registered.
 create or replace function authz.sealed_session(p_token text)
 returns text
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select translate(
-    rtrim(encode(authz.hmac_sha256(k.secret, convert_to('mike-session-v2:' || p_token, 'UTF8')), 'base64'), '='),
-    '+/', '-_')
-  from authz.session_secrets k;
+declare
+  v_secret bytea;
+begin
+  select k.secret into v_secret from authz.session_secrets k;
+  return translate(
+    rtrim(encode(authz.hmac_sha256(v_secret, convert_to('mike-session-v2:' || p_token, 'UTF8')), 'base64'), '='),
+    '+/', '-_');
+end;
 $$;
 revoke all on function authz.sealed_session(text) from public, anon, authenticated, service_role;
 
@@ -13386,7 +13425,8 @@ grant execute on function authz.session_secret_is(text) to authenticated;
 -- database finds the session itself and leaves the signed note that
 -- authz.uid() believes, for this transaction and this backend process only. A
 -- call that is refused leaves no note, so nothing later in the transaction
--- reads a row.
+-- reads a row. Only a confined login is given one: no other needs it, and
+-- authz.uid() then never has to ask which kind of login holds a note.
 create or replace function authz.begin_request(
   p_scheme text,
   p_credential text,
@@ -13412,6 +13452,9 @@ begin
       using errcode = '42501';
   end if;
   perform set_config('authz.identity', '', true);
+  if not authz.login_is_confined() then
+    raise exception 'session_not_found' using errcode = '42501';
+  end if;
 
   if p_scheme = 'session' then
     -- Only where the accounts are the backend's own: Supabase Auth keeps
@@ -13448,27 +13491,22 @@ begin
     raise exception 'session_not_found' using errcode = '42501';
   end if;
 
-  v_payload := jsonb_build_object(
+  -- A session that owes a sign-in rule is refused, or, for the few things
+  -- such a session may still ask, noted as good for that one thing only.
+  -- What is asked is the caller's word, so it must not be worth more.
+  v_owes := authz.sign_in_rule_of(v_user, v_aal);
+  if v_owes is not null and not authz.sign_in_rule_spares(v_owes, p_method, p_path) then
+    raise exception '%', v_owes using errcode = '42501';
+  end if;
+
+  v_payload := (jsonb_build_object(
     'sub', v_user,
     'aal', v_aal,
     'session_id', v_session,
     'pid', pg_backend_pid(),
     'at', to_char(transaction_timestamp() at time zone 'UTC', 'YYYYMMDDHH24MISSUS')
-  )::text;
-  perform set_config('authz.identity', authz.sign_identity(v_payload) || '.' || v_payload, true);
-
-  -- A session that owes a sign-in rule is refused, or, for the few things
-  -- such a session may still ask, noted as good for that one thing only.
-  -- What is asked is the caller's word, so it must not be worth more.
-  v_owes := authz.owed_sign_in_rule();
-  if v_owes is null then
-    return;
-  end if;
-  if not authz.sign_in_rule_spares(v_owes, p_method, p_path) then
-    perform set_config('authz.identity', '', true);
-    raise exception '%', v_owes using errcode = '42501';
-  end if;
-  v_payload := (v_payload::jsonb || jsonb_build_object('scope', p_path, 'owes', v_owes))::text;
+  ) || case when v_owes is null then '{}'::jsonb
+            else jsonb_build_object('scope', p_path, 'owes', v_owes) end)::text;
   perform set_config('authz.identity', authz.sign_identity(v_payload) || '.' || v_payload, true);
 end;
 $$;
@@ -13735,16 +13773,19 @@ $$;
 -- Every live organization the caller belongs to.
 create or replace function authz.org_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select m.org_id
-  from public.org_members m
-  join public.organizations o on o.id = m.org_id
-  where m.user_id = authz.uid()
-    and o.deleted_at is null;
+begin
+  return query
+    select m.org_id
+    from public.org_members m
+    join public.organizations o on o.id = m.org_id
+    where m.user_id = authz.uid()
+      and o.deleted_at is null;
+end;
 $$;
 
 -- Owners and admins administer an organization.
@@ -13801,13 +13842,16 @@ $$;
 
 create or replace function authz.skill_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select a.skill_id
-  from public.skill_list_access(authz.uid()::text, authz.email(), null) a;
+begin
+  return query
+    select a.skill_id
+    from public.skill_list_access(authz.uid()::text, authz.email(), null) a;
+end;
 $$;
 
 
@@ -13841,13 +13885,16 @@ $$;
 
 create or replace function authz.review_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select a.review_id
-  from public.review_list_access(authz.uid()::text, authz.email(), null, null) a;
+begin
+  return query
+    select a.review_id
+    from public.review_list_access(authz.uid()::text, authz.email(), null, null) a;
+end;
 $$;
 
 
@@ -15119,17 +15166,20 @@ $$;
 -- or not: what the recovery list (listDeletedOrganizations) reads.
 create or replace function authz.deleted_owned_org_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select m.org_id
-  from public.org_members m
-  join public.organizations o on o.id = m.org_id
-  where m.user_id = authz.uid()
-    and m.role = 'owner'
-    and o.deleted_at is not null;
+begin
+  return query
+    select m.org_id
+    from public.org_members m
+    join public.organizations o on o.id = m.org_id
+    where m.user_id = authz.uid()
+      and m.role = 'owner'
+      and o.deleted_at is not null;
+end;
 $$;
 
 revoke all on function authz.is_team_org_admin(uuid), authz.deleted_owned_org_ids()
@@ -16423,90 +16473,97 @@ grant execute on function public.org_members_by_email(uuid, text[])
 -- bulk use this one.
 create or replace function authz.accessible_projects()
 returns table (project_id uuid, role text)
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  with me as materialized (
-    select authz.uid() as id, authz.email() as email
-  ),
-  ladder as (
-    -- Personal projects the caller created.
-    select p.id, 'owner'::text as role
-    from me
-    join public.projects p on p.user_id = me.id
-    where p.org_id is null and p.archived_at is null
-    union all
-    -- Personal projects shared with the caller's confirmed address.
-    select p.id, g.role
-    from me
-    join public.project_access_grants g on g.email = me.email
-    join public.projects p on p.id = g.project_id
-    where me.email <> ''
-      and p.org_id is null
-      and p.archived_at is null
-      and p.user_id is distinct from me.id
-    union all
-    -- Projects of live organizations the caller belongs to. Only rows the
-    -- ladder can admit are candidates: the caller's own, public ones, any
-    -- with an override for the caller, and all of them for an org owner.
-    select p.id,
-      case
-        when p.user_id = m.user_id then 'owner'
-        when m.role = 'owner' and (
-          p.visibility = 'organization'
-          or (
-            not exists (
-              select 1 from public.org_members creator
-              where creator.org_id = p.org_id and creator.user_id = p.user_id
+#variable_conflict use_column
+begin
+  return query
+    with me as materialized (
+      select authz.uid() as id, authz.email() as email
+    ),
+    ladder as (
+      -- Personal projects the caller created.
+      select p.id, 'owner'::text as role
+      from me
+      join public.projects p on p.user_id = me.id
+      where p.org_id is null and p.archived_at is null
+      union all
+      -- Personal projects shared with the caller's confirmed address.
+      select p.id, g.role
+      from me
+      join public.project_access_grants g on g.email = me.email
+      join public.projects p on p.id = g.project_id
+      where me.email <> ''
+        and p.org_id is null
+        and p.archived_at is null
+        and p.user_id is distinct from me.id
+      union all
+      -- Projects of live organizations the caller belongs to. Only rows the
+      -- ladder can admit are candidates: the caller's own, public ones, any
+      -- with an override for the caller, and all of them for an org owner.
+      select p.id,
+        case
+          when p.user_id = m.user_id then 'owner'
+          when m.role = 'owner' and (
+            p.visibility = 'organization'
+            or (
+              not exists (
+                select 1 from public.org_members creator
+                where creator.org_id = p.org_id and creator.user_id = p.user_id
+              )
+              and not exists (
+                select 1 from public.project_org_access_overrides oo
+                where oo.project_id = p.id and oo.role = 'owner'
+              )
             )
-            and not exists (
-              select 1 from public.project_org_access_overrides oo
-              where oo.project_id = p.id and oo.role = 'owner'
-            )
-          )
-        ) then 'owner'
-        when ov.role = 'deny' then null
-        when ov.role in ('owner', 'editor', 'viewer') then ov.role
-        when p.visibility = 'organization' then 'editor'
-        else null
-      end
-    from me
-    join public.org_members m on m.user_id = me.id
-    join public.organizations o on o.id = m.org_id and o.deleted_at is null
-    join public.projects p on p.org_id = m.org_id and p.archived_at is null
-    left join public.project_org_access_overrides ov
-      on ov.project_id = p.id and ov.org_id = p.org_id and ov.user_id = m.user_id
-    where p.user_id = m.user_id
-       or p.visibility = 'organization'
-       or m.role = 'owner'
-       or ov.role is not null
-  ),
-  opened as (
-    -- Private work an organization administrator opened on the record.
-    select p.id,
-      public.org_private_access_role(p.org_id, 'project', p.id, me.id::text) as role
-    from me
-    join public.org_private_content_access a
-      on a.user_id = me.id and a.kind = 'project'
-    join public.projects p on p.id = a.item_id
-  )
-  select coalesce(l.id, x.id), coalesce(l.role, x.role)
-  from (select * from ladder where ladder.role is not null) l
-  full join opened x on x.id = l.id
-  where coalesce(l.role, x.role) is not null;
+          ) then 'owner'
+          when ov.role = 'deny' then null
+          when ov.role in ('owner', 'editor', 'viewer') then ov.role
+          when p.visibility = 'organization' then 'editor'
+          else null
+        end
+      from me
+      join public.org_members m on m.user_id = me.id
+      join public.organizations o on o.id = m.org_id and o.deleted_at is null
+      join public.projects p on p.org_id = m.org_id and p.archived_at is null
+      left join public.project_org_access_overrides ov
+        on ov.project_id = p.id and ov.org_id = p.org_id and ov.user_id = m.user_id
+      where p.user_id = m.user_id
+         or p.visibility = 'organization'
+         or m.role = 'owner'
+         or ov.role is not null
+    ),
+    opened as (
+      -- Private work an organization administrator opened on the record.
+      select p.id,
+        public.org_private_access_role(p.org_id, 'project', p.id, me.id::text) as role
+      from me
+      join public.org_private_content_access a
+        on a.user_id = me.id and a.kind = 'project'
+      join public.projects p on p.id = a.item_id
+    )
+    select coalesce(l.id, x.id), coalesce(l.role, x.role)
+    from (select * from ladder where ladder.role is not null) l
+    full join opened x on x.id = l.id
+    where coalesce(l.role, x.role) is not null;
+end;
 $$;
 
 -- Ids only, for policies:  using (project_id in (select authz.accessible_project_ids()))
 create or replace function authz.accessible_project_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select a.project_id from authz.accessible_projects() a;
+begin
+  return query
+    select a.project_id from authz.accessible_projects() a;
+end;
 $$;
 
 -- A folder's parent must be a folder of the same project, and never the
@@ -17034,12 +17091,15 @@ to authenticated, service_role;
 --   using (project_id in (select authz.project_ids()))
 create or replace function authz.project_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select authz.accessible_project_ids();
+begin
+  return query
+    select authz.accessible_project_ids();
+end;
 $$;
 revoke all on function authz.project_ids() from public, anon;
 grant execute on function authz.project_ids() to authenticated, service_role;
@@ -17123,17 +17183,20 @@ $$;
 -- The organizations whose usage the caller administers.
 create or replace function authz.admin_org_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select m.org_id
-  from public.org_members m
-  join public.organizations o on o.id = m.org_id
-  where m.user_id = authz.uid()
-    and m.role in ('owner', 'admin')
-    and o.deleted_at is null;
+begin
+  return query
+    select m.org_id
+    from public.org_members m
+    join public.organizations o on o.id = m.org_id
+    where m.user_id = authz.uid()
+      and m.role in ('owner', 'admin')
+      and o.deleted_at is null;
+end;
 $$;
 
 -- Of p_user_ids, the people the caller shares something with: themself, a
@@ -17144,87 +17207,92 @@ $$;
 -- the caller's reachable projects, reviews and skills are computed once.
 create or replace function authz.related_user_ids(p_user_ids uuid[])
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
+-- One plan whatever the ids: planning this costs ten times what running it does.
+set plan_cache_mode = 'force_generic_plan'
 as $$
-  with me as (
-    select authz.uid() as uid, authz.email() as email
-  ),
-  targets as (
-    select p.user_id, lower(nullif(btrim(p.email), '')) as email
-    from public.user_profiles p
-    where p.user_id = any (p_user_ids)
-  ),
-  my_orgs as materialized (select o as org_id from authz.org_ids() o),
-  my_projects as materialized (select x as project_id from authz.project_ids() x),
-  my_reviews as materialized (select x as review_id from authz.review_ids() x),
-  my_skills as materialized (select x as skill_id from authz.skill_ids() x)
-  select t.user_id
-  from targets t cross join me
-  where me.uid is not null
-    and (
-      t.user_id = me.uid
-      or exists (
-        select 1 from public.org_members m
-        where m.user_id = t.user_id
-          and m.org_id in (select org_id from my_orgs)
-      )
-      or exists (
-        select 1 from public.org_invitations i
-        where i.status = 'pending'
-          and i.org_id in (select org_id from my_orgs)
-          and lower(i.email) = t.email
-      )
-      or exists (
-        select 1 from public.org_invitations i
-        where i.status = 'pending'
-          and me.email <> ''
-          and lower(i.email) = me.email
-          and i.invited_by = t.user_id
-      )
-      or exists (
-        select 1 from public.projects pr
-        where pr.user_id = t.user_id
-          and pr.id in (select project_id from my_projects)
-      )
-      or exists (
-        select 1 from public.project_access_grants g
-        where g.email = t.email
-          and g.project_id in (select project_id from my_projects)
-      )
-      or exists (
-        select 1 from public.tabular_reviews r
-        where r.user_id = t.user_id
-          and r.id in (select review_id from my_reviews)
-      )
-      or exists (
-        select 1 from public.tabular_review_access_grants g
-        where g.email = t.email
-          and g.tabular_review_id in (select review_id from my_reviews)
-      )
-      or exists (
-        select 1 from public.skills s
-        where s.user_id = t.user_id
-          and s.id in (select skill_id from my_skills)
-      )
-      or exists (
-        select 1 from public.skill_shares sh
-        where sh.skill_id in (select skill_id from my_skills)
-          and (sh.shared_by_user_id = t.user_id or lower(sh.shared_with_email) = t.email)
-      )
-      or exists (
-        select 1 from public.chat_access_grants g
-        join public.chats c on c.id = g.chat_id
-        where c.user_id = me.uid and g.email = t.email
-      )
-      or exists (
-        select 1 from public.chat_access_grants g
-        join public.chats c on c.id = g.chat_id
-        where me.email <> '' and g.email = me.email and c.user_id = t.user_id
-      )
-    );
+begin
+  return query
+    with me as (
+      select authz.uid() as uid, authz.email() as email
+    ),
+    targets as (
+      select p.user_id, lower(nullif(btrim(p.email), '')) as email
+      from public.user_profiles p
+      where p.user_id = any (p_user_ids)
+    ),
+    my_orgs as materialized (select o as org_id from authz.org_ids() o),
+    my_projects as materialized (select x as project_id from authz.project_ids() x),
+    my_reviews as materialized (select x as review_id from authz.review_ids() x),
+    my_skills as materialized (select x as skill_id from authz.skill_ids() x)
+    select t.user_id
+    from targets t cross join me
+    where me.uid is not null
+      and (
+        t.user_id = me.uid
+        or exists (
+          select 1 from public.org_members m
+          where m.user_id = t.user_id
+            and m.org_id in (select org_id from my_orgs)
+        )
+        or exists (
+          select 1 from public.org_invitations i
+          where i.status = 'pending'
+            and i.org_id in (select org_id from my_orgs)
+            and lower(i.email) = t.email
+        )
+        or exists (
+          select 1 from public.org_invitations i
+          where i.status = 'pending'
+            and me.email <> ''
+            and lower(i.email) = me.email
+            and i.invited_by = t.user_id
+        )
+        or exists (
+          select 1 from public.projects pr
+          where pr.user_id = t.user_id
+            and pr.id in (select project_id from my_projects)
+        )
+        or exists (
+          select 1 from public.project_access_grants g
+          where g.email = t.email
+            and g.project_id in (select project_id from my_projects)
+        )
+        or exists (
+          select 1 from public.tabular_reviews r
+          where r.user_id = t.user_id
+            and r.id in (select review_id from my_reviews)
+        )
+        or exists (
+          select 1 from public.tabular_review_access_grants g
+          where g.email = t.email
+            and g.tabular_review_id in (select review_id from my_reviews)
+        )
+        or exists (
+          select 1 from public.skills s
+          where s.user_id = t.user_id
+            and s.id in (select skill_id from my_skills)
+        )
+        or exists (
+          select 1 from public.skill_shares sh
+          where sh.skill_id in (select skill_id from my_skills)
+            and (sh.shared_by_user_id = t.user_id or lower(sh.shared_with_email) = t.email)
+        )
+        or exists (
+          select 1 from public.chat_access_grants g
+          join public.chats c on c.id = g.chat_id
+          where c.user_id = me.uid and g.email = t.email
+        )
+        or exists (
+          select 1 from public.chat_access_grants g
+          join public.chats c on c.id = g.chat_id
+          where me.email <> '' and g.email = me.email and c.user_id = t.user_id
+        )
+      );
+end;
 $$;
 
 revoke all on function authz.assert_mfa_if_enrolled() from public, anon;
@@ -18017,31 +18085,34 @@ $$;
 -- for every such document, computed once per statement for the select policy.
 create or replace function authz.private_document_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select distinct d.id
-  from public.org_private_content_access a
-  cross join lateral (
-    select a.item_id as document_id where a.kind = 'document'
-    union all
-    select x.document_id
-    from public.org_item_document_ids(a.kind, a.item_id) x
-    where a.kind <> 'document'
-  ) ids
-  join public.documents d
-    on d.id = ids.document_id
-   and d.org_id = a.org_id
-   and d.archived_at is null
-   and d.project_id is null
-   and d.skill_id is null
-  where a.user_id = authz.uid()
-    and public.can_access_org_private_content(a.org_id, a.user_id)
-    and exists (
-      select 1 from public.org_private_content_item(a.org_id, a.kind, a.item_id)
-    );
+begin
+  return query
+    select distinct d.id
+    from public.org_private_content_access a
+    cross join lateral (
+      select a.item_id as document_id where a.kind = 'document'
+      union all
+      select x.document_id
+      from public.org_item_document_ids(a.kind, a.item_id) x
+      where a.kind <> 'document'
+    ) ids
+    join public.documents d
+      on d.id = ids.document_id
+     and d.org_id = a.org_id
+     and d.archived_at is null
+     and d.project_id is null
+     and d.skill_id is null
+    where a.user_id = authz.uid()
+      and public.can_access_org_private_content(a.org_id, a.user_id)
+      and exists (
+        select 1 from public.org_private_content_item(a.org_id, a.kind, a.item_id)
+      );
+end;
 $$;
 
 -- canManageDocument (modules/documents/documents.access.ts): content.edit
@@ -19271,15 +19342,18 @@ $$;
 -- The caller's own Word chats in workspaces they can still reach.
 create or replace function authz.word_chat_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select c.id
-  from public.word_chats c
-  where c.user_id = authz.uid()
-    and authz.workspace_reachable(c.org_id);
+begin
+  return query
+    select c.id
+    from public.word_chats c
+    where c.user_id = authz.uid()
+      and authz.workspace_reachable(c.org_id);
+end;
 $$;
 
 -- Whether the caller may write to a memory conversation (a chat they may
@@ -19361,113 +19435,117 @@ returns table(
   created_at timestamptz, updated_at timestamptz, project_name text,
   is_owner boolean, access_role text
 )
-language sql
+language plpgsql
 stable
 set search_path = ''
 as $$
-with actor as materialized (
-  select
-    case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-         then p_user_id::uuid end as id,
-    case when coalesce(p_user_email, '') <> '' then lower(p_user_email) end as email
-),
-membership as materialized (
-  select m.org_id, m.role,
-         (o.kind = 'team' and o.deleted_at is null
-          and (m.role = 'owner' or (m.role = 'admin' and m.can_access_private_content))) as opens_private
-  from public.org_members m
-  join public.organizations o on o.id = m.org_id
-  where m.user_id = (select id from actor)
-),
-project_candidates as materialized (
-  select p.id from public.projects p where p.user_id = (select id from actor)
-  union
-  select p.id from public.projects p join membership m on m.org_id = p.org_id
-  union
-  select g.project_id from public.project_access_grants g where g.email = (select email from actor)
-  union
-  select x.item_id from public.org_private_content_access x
-    where x.user_id = (select id from actor) and x.kind = 'project'
-),
-reachable_projects as materialized (
-  select p.id, p.name,
-    coalesce(
+#variable_conflict use_column
+begin
+  return query
+  with actor as materialized (
+    select
+      case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+           then p_user_id::uuid end as id,
+      case when coalesce(p_user_email, '') <> '' then lower(p_user_email) end as email
+  ),
+  membership as materialized (
+    select m.org_id, m.role,
+           (o.kind = 'team' and o.deleted_at is null
+            and (m.role = 'owner' or (m.role = 'admin' and m.can_access_private_content))) as opens_private
+    from public.org_members m
+    join public.organizations o on o.id = m.org_id
+    where m.user_id = (select id from actor)
+  ),
+  project_candidates as materialized (
+    select p.id from public.projects p where p.user_id = (select id from actor)
+    union
+    select p.id from public.projects p join membership m on m.org_id = p.org_id
+    union
+    select g.project_id from public.project_access_grants g where g.email = (select email from actor)
+    union
+    select x.item_id from public.org_private_content_access x
+      where x.user_id = (select id from actor) and x.kind = 'project'
+  ),
+  reachable_projects as materialized (
+    select p.id, p.name,
+      coalesce(
+        case
+          when p.org_id is not null and (o.id is null or o.deleted_at is not null) then null
+          when p.archived_at is not null then null
+          when p.org_id is not null then
+            case
+              when m.org_id is null then null
+              when p.user_id = (select id from actor) then 'owner'
+              when m.role = 'owner' and (p.visibility = 'organization'
+                   or public.project_is_ownerless(p.id, p.user_id, p.org_id)) then 'owner'
+              when ov.role = 'deny' then null
+              when ov.role in ('owner', 'editor', 'viewer') then ov.role
+              when p.visibility = 'organization' then 'editor'
+            end
+          when p.user_id = (select id from actor) then 'owner'
+          else g.role
+        end,
+        case when x.item_id is not null and m.opens_private
+                  and p.archived_at is null and p.visibility = 'private' then 'viewer' end
+      ) as role
+    from project_candidates c
+    join public.projects p on p.id = c.id
+    left join public.organizations o on o.id = p.org_id
+    left join membership m on m.org_id = p.org_id
+    left join public.project_org_access_overrides ov
+      on ov.project_id = p.id and ov.org_id = p.org_id and ov.user_id = (select id from actor)
+    left join public.project_access_grants g on g.project_id = p.id and g.email = (select email from actor)
+    left join public.org_private_content_access x
+      on x.org_id = p.org_id and x.user_id = (select id from actor) and x.kind = 'project' and x.item_id = p.id
+  ),
+  granted_chats as materialized (
+    select g.chat_id, g.role from public.chat_access_grants g where g.email = (select email from actor)
+  ),
+  opened_chats as materialized (
+    select x.org_id, x.item_id from public.org_private_content_access x
+    where x.user_id = (select id from actor) and x.kind = 'chat'
+  )
+  select c.id, c.project_id, c.user_id::text as user_id, c.title, c.model, c.created_at, c.updated_at,
+         rp.name as project_name,
+         coalesce(c.user_id = (select id from actor), false) as is_owner,
+         verdict.role as access_role
+  from public.chats c
+  left join reachable_projects rp on rp.id = c.project_id
+  left join granted_chats g on g.chat_id = c.id
+  left join opened_chats x on x.item_id = c.id and x.org_id = c.org_id
+  left join membership m on m.org_id = c.org_id
+  left join public.organizations o on o.id = c.org_id
+  cross join lateral (
+    select coalesce(
       case
-        when p.org_id is not null and (o.id is null or o.deleted_at is not null) then null
-        when p.archived_at is not null then null
-        when p.org_id is not null then
-          case
-            when m.org_id is null then null
-            when p.user_id = (select id from actor) then 'owner'
-            when m.role = 'owner' and (p.visibility = 'organization'
-                 or public.project_is_ownerless(p.id, p.user_id, p.org_id)) then 'owner'
-            when ov.role = 'deny' then null
-            when ov.role in ('owner', 'editor', 'viewer') then ov.role
-            when p.visibility = 'organization' then 'editor'
-          end
-        when p.user_id = (select id from actor) then 'owner'
+        when c.org_id is not null and (o.id is null or o.deleted_at is not null) then null
+        when c.project_id is not null then rp.role
+        when o.kind = 'team' then
+          case when m.org_id is null then null
+               when c.user_id = (select id from actor) then 'owner'
+               else g.role end
+        when c.user_id = (select id from actor) then 'owner'
         else g.role
       end,
-      case when x.item_id is not null and m.opens_private
-                and p.archived_at is null and p.visibility = 'private' then 'viewer' end
+      case when x.item_id is not null and m.opens_private and c.project_id is null then 'viewer' end
     ) as role
-  from project_candidates c
-  join public.projects p on p.id = c.id
-  left join public.organizations o on o.id = p.org_id
-  left join membership m on m.org_id = p.org_id
-  left join public.project_org_access_overrides ov
-    on ov.project_id = p.id and ov.org_id = p.org_id and ov.user_id = (select id from actor)
-  left join public.project_access_grants g on g.project_id = p.id and g.email = (select email from actor)
-  left join public.org_private_content_access x
-    on x.org_id = p.org_id and x.user_id = (select id from actor) and x.kind = 'project' and x.item_id = p.id
-),
-granted_chats as materialized (
-  select g.chat_id, g.role from public.chat_access_grants g where g.email = (select email from actor)
-),
-opened_chats as materialized (
-  select x.org_id, x.item_id from public.org_private_content_access x
-  where x.user_id = (select id from actor) and x.kind = 'chat'
-)
-select c.id, c.project_id, c.user_id::text as user_id, c.title, c.model, c.created_at, c.updated_at,
-       rp.name as project_name,
-       coalesce(c.user_id = (select id from actor), false) as is_owner,
-       verdict.role as access_role
-from public.chats c
-left join reachable_projects rp on rp.id = c.project_id
-left join granted_chats g on g.chat_id = c.id
-left join opened_chats x on x.item_id = c.id and x.org_id = c.org_id
-left join membership m on m.org_id = c.org_id
-left join public.organizations o on o.id = c.org_id
-cross join lateral (
-  select coalesce(
-    case
-      when c.org_id is not null and (o.id is null or o.deleted_at is not null) then null
-      when c.project_id is not null then rp.role
-      when o.kind = 'team' then
-        case when m.org_id is null then null
-             when c.user_id = (select id from actor) then 'owner'
-             else g.role end
-      when c.user_id = (select id from actor) then 'owner'
-      else g.role
-    end,
-    case when x.item_id is not null and m.opens_private and c.project_id is null then 'viewer' end
-  ) as role
-) verdict
-where c.archived_at is null
-  and public.workspace_matches(p_workspace, c.org_id)
-  and (
-    p_before_updated_at is null
-    or c.updated_at < p_before_updated_at
-    or (c.updated_at = p_before_updated_at and c.id > p_before_id)
-  )
-  and (c.user_id = (select id from actor)
-    or c.project_id = any (array(select id from reachable_projects where role is not null))
-    or c.id = any (array(select chat_id from granted_chats))
-    or c.id = any (array(select item_id from opened_chats)))
-  and verdict.role is not null
-order by c.updated_at desc, c.id asc
-limit case when p_limit is null then null else greatest(1, least(p_limit, 100)) end
-offset greatest(coalesce(p_offset, 0), 0);
+  ) verdict
+  where c.archived_at is null
+    and public.workspace_matches(p_workspace, c.org_id)
+    and (
+      p_before_updated_at is null
+      or c.updated_at < p_before_updated_at
+      or (c.updated_at = p_before_updated_at and c.id > p_before_id)
+    )
+    and (c.user_id = (select id from actor)
+      or c.project_id = any (array(select id from reachable_projects where role is not null))
+      or c.id = any (array(select chat_id from granted_chats))
+      or c.id = any (array(select item_id from opened_chats)))
+    and verdict.role is not null
+  order by c.updated_at desc, c.id asc
+  limit case when p_limit is null then null else greatest(1, least(p_limit, 100)) end
+  offset greatest(coalesce(p_offset, 0), 0);
+end;
 $$;
 
 revoke all on function public.chats_overview_rows(text, text, integer, integer, timestamptz, uuid, text)
@@ -19483,14 +19561,17 @@ grant execute on function public.get_chats_overview(text, text, integer, integer
 -- Every chat the caller can open: the overview's rows for the caller.
 create or replace function authz.chat_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select o.id
-  from public.chats_overview_rows(authz.uid()::text, authz.email()) o
-  where authz.uid() is not null;
+begin
+  return query
+    select o.id
+    from public.chats_overview_rows(authz.uid()::text, authz.email()) o
+    where authz.uid() is not null;
+end;
 $$;
 
 grant execute on function authz.chat_ids() to authenticated, service_role;
@@ -20674,80 +20755,95 @@ $$;
 -- Personal skills shared with the caller's confirmed address.
 create or replace function authz.skill_shared_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select s.skill_id
-  from public.skill_shares s
-  where authz.email() <> ''
-    and lower(s.shared_with_email) = authz.email();
+begin
+  return query
+    select s.skill_id
+    from public.skill_shares s
+    where authz.email() <> ''
+      and lower(s.shared_with_email) = authz.email();
+end;
 $$;
 
 -- Skills the caller holds an Owner, Editor or Viewer override on.
 create or replace function authz.skill_override_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select o.skill_id
-  from public.skill_org_access_overrides o
-  where o.user_id = authz.uid()
-    and o.role in ('owner', 'editor', 'viewer');
+begin
+  return query
+    select o.skill_id
+    from public.skill_org_access_overrides o
+    where o.user_id = authz.uid()
+      and o.role in ('owner', 'editor', 'viewer');
+end;
 $$;
 
 -- Skills the caller is walled off from.
 create or replace function authz.skill_denied_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select o.skill_id
-  from public.skill_org_access_overrides o
-  where o.user_id = authz.uid()
-    and o.role = 'deny';
+begin
+  return query
+    select o.skill_id
+    from public.skill_org_access_overrides o
+    where o.user_id = authz.uid()
+      and o.role = 'deny';
+end;
 $$;
 
 -- Live organizations the caller owns.
 create or replace function authz.owned_org_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select m.org_id
-  from public.org_members m
-  join public.organizations o on o.id = m.org_id
-  where m.user_id = authz.uid()
-    and m.role = 'owner'
-    and o.deleted_at is null;
+begin
+  return query
+    select m.org_id
+    from public.org_members m
+    join public.organizations o on o.id = m.org_id
+    where m.user_id = authz.uid()
+      and m.role = 'owner'
+      and o.deleted_at is null;
+end;
 $$;
 
 -- Private skills opened to the caller through the audited private-content
 -- path (public.org_private_access_role).
 create or replace function authz.skill_private_access_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select a.item_id
-  from public.org_private_content_access a
-  join public.skills w
-    on w.id = a.item_id
-   and w.org_id = a.org_id
-   and w.archived_at is null
-   and w.visibility = 'private'
-  where a.user_id = authz.uid()
-    and a.kind = 'skill'
-    and public.can_access_org_private_content(a.org_id, a.user_id);
+begin
+  return query
+    select a.item_id
+    from public.org_private_content_access a
+    join public.skills w
+      on w.id = a.item_id
+     and w.org_id = a.org_id
+     and w.archived_at is null
+     and w.visibility = 'private'
+    where a.user_id = authz.uid()
+      and a.kind = 'skill'
+      and public.can_access_org_private_content(a.org_id, a.user_id);
+end;
 $$;
 
 -- skill_is_ownerless for one skill, readable from a policy.
@@ -21666,57 +21762,60 @@ $$;
 -- Exactly the ids for which authz.playbook_role is not null.
 create or replace function authz.playbook_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  with orgs as (
-    select m.org_id, m.role
-    from public.org_members m
-    join public.organizations o on o.id = m.org_id
-    where m.user_id = authz.uid()
-      and o.deleted_at is null
-  )
-  -- Created: personal, or in an organization the caller still belongs to.
-  select b.id
-  from public.playbooks b
-  where b.user_id = authz.uid()
-    and (b.org_id is null or b.org_id in (select orgs.org_id from orgs))
-  union
-  -- Public in the caller's organizations, unless the caller is denied (an
-  -- organization owner owns every public playbook, deny or not).
-  select b.id
-  from public.playbooks b
-  join orgs on orgs.org_id = b.org_id
-  where b.visibility = 'organization'
-    and (
-      orgs.role = 'owner'
-      or not exists (
-        select 1
-        from public.playbook_org_access_overrides o
-        where o.playbook_id = b.id
-          and o.org_id = b.org_id
-          and o.user_id = authz.uid()
-          and o.role = 'deny'
-      )
+begin
+  return query
+    with orgs as (
+      select m.org_id, m.role
+      from public.org_members m
+      join public.organizations o on o.id = m.org_id
+      where m.user_id = authz.uid()
+        and o.deleted_at is null
     )
-  union
-  -- Given by an override in an organization the caller belongs to.
-  select o.playbook_id
-  from public.playbook_org_access_overrides o
-  join public.playbooks b on b.id = o.playbook_id and b.org_id = o.org_id
-  join orgs on orgs.org_id = b.org_id
-  where o.user_id = authz.uid()
-    and o.role <> 'deny'
-  union
-  -- Shared with the caller's confirmed address (personal playbooks only).
-  select s.playbook_id
-  from public.playbook_shares s
-  join public.playbooks b on b.id = s.playbook_id
-  where b.org_id is null
-    and authz.email() <> ''
-    and s.shared_with_email = authz.email();
+    -- Created: personal, or in an organization the caller still belongs to.
+    select b.id
+    from public.playbooks b
+    where b.user_id = authz.uid()
+      and (b.org_id is null or b.org_id in (select orgs.org_id from orgs))
+    union
+    -- Public in the caller's organizations, unless the caller is denied (an
+    -- organization owner owns every public playbook, deny or not).
+    select b.id
+    from public.playbooks b
+    join orgs on orgs.org_id = b.org_id
+    where b.visibility = 'organization'
+      and (
+        orgs.role = 'owner'
+        or not exists (
+          select 1
+          from public.playbook_org_access_overrides o
+          where o.playbook_id = b.id
+            and o.org_id = b.org_id
+            and o.user_id = authz.uid()
+            and o.role = 'deny'
+        )
+      )
+    union
+    -- Given by an override in an organization the caller belongs to.
+    select o.playbook_id
+    from public.playbook_org_access_overrides o
+    join public.playbooks b on b.id = o.playbook_id and b.org_id = o.org_id
+    join orgs on orgs.org_id = b.org_id
+    where o.user_id = authz.uid()
+      and o.role <> 'deny'
+    union
+    -- Shared with the caller's confirmed address (personal playbooks only).
+    select s.playbook_id
+    from public.playbook_shares s
+    join public.playbooks b on b.id = s.playbook_id
+    where b.org_id is null
+      and authz.email() <> ''
+      and s.shared_with_email = authz.email();
+end;
 $$;
 
 grant execute on function authz.playbook_role(uuid), authz.playbook_ids()
@@ -22420,14 +22519,17 @@ revoke all on function public.queue_playbook_storage_cleanup() from public, anon
 -- Reviews the caller may change: editor or owner.
 create or replace function authz.editable_review_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select a.review_id
-  from public.review_list_access(authz.uid()::text, authz.email(), null, null) a
-  where a.role in ('owner', 'editor');
+begin
+  return query
+    select a.review_id
+    from public.review_list_access(authz.uid()::text, authz.email(), null, null) a
+    where a.role in ('owner', 'editor');
+end;
 $$;
 
 -- The caller's role on a review row given its columns rather than its id.
@@ -22468,92 +22570,101 @@ $$;
 -- authz.document_role, once per distinct document.
 create or replace function authz.hidden_review_row_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  with reviews as materialized (
-    select r.id
-    from public.tabular_reviews r
-    where r.id in (select authz.review_ids())
-  ),
-  member_orgs as materialized (
-    select authz.org_ids() as org_id
-  ),
-  member_projects as materialized (
-    select authz.project_ids() as project_id
-  ),
-  sources as materialized (
-    select rr.id as row_id,
-      coalesce(s.document_id, rr.document_id) as document_id
-    from reviews rv
-    join public.tabular_review_rows rr on rr.review_id = rv.id
-    left join public.tabular_review_row_sources s on s.row_id = rr.id
-  ),
-  classified as materialized (
-    select src.row_id,
-      src.document_id,
-      case
-        when d.org_id is not null and o.deleted_at is not null then 'hidden'
-        when d.project_id is not null then
-          case when d.project_id in (select mp.project_id from member_projects mp)
-            then 'readable' else 'hidden' end
-        when d.skill_id is null
-          and d.user_id = authz.uid()
-          and (
-            d.org_id is null
-            or o.kind <> 'team'
-            or d.org_id in (select m.org_id from member_orgs m)
-          ) then 'readable'
-        else 'unsettled'
-      end as verdict
-    from sources src
-    join public.documents d on d.id = src.document_id
-    left join public.organizations o on o.id = d.org_id
-  ),
-  -- Materialized so the per-document verdict runs only on these, never
-  -- pushed down onto a scan of every document.
-  verdicts as materialized (
-    select v.document_id, authz.document_role(v.document_id) as role
-    from (
-      select distinct c.document_id from classified c where c.verdict = 'unsettled'
-    ) v
-  )
-  select c.row_id from classified c where c.verdict = 'hidden'
-  union
-  select c.row_id
-  from classified c
-  join verdicts v on v.document_id = c.document_id
-  where c.verdict = 'unsettled' and v.role is null;
+begin
+  return query
+    with reviews as materialized (
+      select r.id
+      from public.tabular_reviews r
+      where r.id in (select authz.review_ids())
+    ),
+    member_orgs as materialized (
+      select authz.org_ids() as org_id
+    ),
+    member_projects as materialized (
+      select authz.project_ids() as project_id
+    ),
+    sources as materialized (
+      select rr.id as row_id,
+        coalesce(s.document_id, rr.document_id) as document_id
+      from reviews rv
+      join public.tabular_review_rows rr on rr.review_id = rv.id
+      left join public.tabular_review_row_sources s on s.row_id = rr.id
+    ),
+    classified as materialized (
+      select src.row_id,
+        src.document_id,
+        case
+          when d.org_id is not null and o.deleted_at is not null then 'hidden'
+          when d.project_id is not null then
+            case when d.project_id in (select mp.project_id from member_projects mp)
+              then 'readable' else 'hidden' end
+          when d.skill_id is null
+            and d.user_id = authz.uid()
+            and (
+              d.org_id is null
+              or o.kind <> 'team'
+              or d.org_id in (select m.org_id from member_orgs m)
+            ) then 'readable'
+          else 'unsettled'
+        end as verdict
+      from sources src
+      join public.documents d on d.id = src.document_id
+      left join public.organizations o on o.id = d.org_id
+    ),
+    -- Materialized so the per-document verdict runs only on these, never
+    -- pushed down onto a scan of every document.
+    verdicts as materialized (
+      select v.document_id, authz.document_role(v.document_id) as role
+      from (
+        select distinct c.document_id from classified c where c.verdict = 'unsettled'
+      ) v
+    )
+    select c.row_id from classified c where c.verdict = 'hidden'
+    union
+    select c.row_id
+    from classified c
+    join verdicts v on v.document_id = c.document_id
+    where c.verdict = 'unsettled' and v.role is null;
+end;
 $$;
 
 -- Rows the caller can see (in a review they can open, every source readable).
 create or replace function authz.review_row_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select rr.id
-  from public.tabular_review_rows rr
-  where rr.review_id in (select authz.review_ids())
-    and not (rr.id in (select authz.hidden_review_row_ids()));
+begin
+  return query
+    select rr.id
+    from public.tabular_review_rows rr
+    where rr.review_id in (select authz.review_ids())
+      and not (rr.id in (select authz.hidden_review_row_ids()));
+end;
 $$;
 
 -- Rows the caller can see in a review they may change.
 create or replace function authz.editable_review_row_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select rr.id
-  from public.tabular_review_rows rr
-  where rr.review_id in (select authz.editable_review_ids())
-    and not (rr.id in (select authz.hidden_review_row_ids()));
+begin
+  return query
+    select rr.id
+    from public.tabular_review_rows rr
+    where rr.review_id in (select authz.editable_review_ids())
+      and not (rr.id in (select authz.hidden_review_row_ids()));
+end;
 $$;
 
 -- A team organization (not personal, not deleted) the caller belongs to.
@@ -22591,28 +22702,34 @@ $$;
 -- Assistant chats in reviews the caller can open (read is collaborative).
 create or replace function authz.review_chat_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select c.id
-  from public.tabular_review_chats c
-  where c.review_id in (select authz.review_ids());
+begin
+  return query
+    select c.id
+    from public.tabular_review_chats c
+    where c.review_id in (select authz.review_ids());
+end;
 $$;
 
 -- The caller's own chats in reviews they may change: where they post turns.
 create or replace function authz.own_editable_review_chat_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select c.id
-  from public.tabular_review_chats c
-  where c.user_id = authz.uid()
-    and c.review_id in (select authz.editable_review_ids());
+begin
+  return query
+    select c.id
+    from public.tabular_review_chats c
+    where c.user_id = authz.uid()
+      and c.review_id in (select authz.editable_review_ids());
+end;
 $$;
 
 -- Whether a message belongs to a chat (memory_input_message_id must point
@@ -23762,15 +23879,18 @@ $$;
 -- for policies: connector_id in (select authz.mcp_connector_ids()).
 create or replace function authz.mcp_connector_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select c.id
-  from public.user_mcp_connectors c
-  where c.user_id = authz.uid()
-    and (c.org_id is null or c.org_id in (select authz.org_ids()));
+begin
+  return query
+    select c.id
+    from public.user_mcp_connectors c
+    where c.user_id = authz.uid()
+      and (c.org_id is null or c.org_id in (select authz.org_ids()));
+end;
 $$;
 
 grant execute on function

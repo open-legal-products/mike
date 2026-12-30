@@ -77,17 +77,20 @@ $$;
 -- The organizations whose usage the caller administers.
 create or replace function authz.admin_org_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select m.org_id
-  from public.org_members m
-  join public.organizations o on o.id = m.org_id
-  where m.user_id = authz.uid()
-    and m.role in ('owner', 'admin')
-    and o.deleted_at is null;
+begin
+  return query
+    select m.org_id
+    from public.org_members m
+    join public.organizations o on o.id = m.org_id
+    where m.user_id = authz.uid()
+      and m.role in ('owner', 'admin')
+      and o.deleted_at is null;
+end;
 $$;
 
 -- Of p_user_ids, the people the caller shares something with: themself, a
@@ -98,87 +101,92 @@ $$;
 -- the caller's reachable projects, reviews and skills are computed once.
 create or replace function authz.related_user_ids(p_user_ids uuid[])
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
+-- One plan whatever the ids: planning this costs ten times what running it does.
+set plan_cache_mode = 'force_generic_plan'
 as $$
-  with me as (
-    select authz.uid() as uid, authz.email() as email
-  ),
-  targets as (
-    select p.user_id, lower(nullif(btrim(p.email), '')) as email
-    from public.user_profiles p
-    where p.user_id = any (p_user_ids)
-  ),
-  my_orgs as materialized (select o as org_id from authz.org_ids() o),
-  my_projects as materialized (select x as project_id from authz.project_ids() x),
-  my_reviews as materialized (select x as review_id from authz.review_ids() x),
-  my_skills as materialized (select x as skill_id from authz.skill_ids() x)
-  select t.user_id
-  from targets t cross join me
-  where me.uid is not null
-    and (
-      t.user_id = me.uid
-      or exists (
-        select 1 from public.org_members m
-        where m.user_id = t.user_id
-          and m.org_id in (select org_id from my_orgs)
-      )
-      or exists (
-        select 1 from public.org_invitations i
-        where i.status = 'pending'
-          and i.org_id in (select org_id from my_orgs)
-          and lower(i.email) = t.email
-      )
-      or exists (
-        select 1 from public.org_invitations i
-        where i.status = 'pending'
-          and me.email <> ''
-          and lower(i.email) = me.email
-          and i.invited_by = t.user_id
-      )
-      or exists (
-        select 1 from public.projects pr
-        where pr.user_id = t.user_id
-          and pr.id in (select project_id from my_projects)
-      )
-      or exists (
-        select 1 from public.project_access_grants g
-        where g.email = t.email
-          and g.project_id in (select project_id from my_projects)
-      )
-      or exists (
-        select 1 from public.tabular_reviews r
-        where r.user_id = t.user_id
-          and r.id in (select review_id from my_reviews)
-      )
-      or exists (
-        select 1 from public.tabular_review_access_grants g
-        where g.email = t.email
-          and g.tabular_review_id in (select review_id from my_reviews)
-      )
-      or exists (
-        select 1 from public.skills s
-        where s.user_id = t.user_id
-          and s.id in (select skill_id from my_skills)
-      )
-      or exists (
-        select 1 from public.skill_shares sh
-        where sh.skill_id in (select skill_id from my_skills)
-          and (sh.shared_by_user_id = t.user_id or lower(sh.shared_with_email) = t.email)
-      )
-      or exists (
-        select 1 from public.chat_access_grants g
-        join public.chats c on c.id = g.chat_id
-        where c.user_id = me.uid and g.email = t.email
-      )
-      or exists (
-        select 1 from public.chat_access_grants g
-        join public.chats c on c.id = g.chat_id
-        where me.email <> '' and g.email = me.email and c.user_id = t.user_id
-      )
-    );
+begin
+  return query
+    with me as (
+      select authz.uid() as uid, authz.email() as email
+    ),
+    targets as (
+      select p.user_id, lower(nullif(btrim(p.email), '')) as email
+      from public.user_profiles p
+      where p.user_id = any (p_user_ids)
+    ),
+    my_orgs as materialized (select o as org_id from authz.org_ids() o),
+    my_projects as materialized (select x as project_id from authz.project_ids() x),
+    my_reviews as materialized (select x as review_id from authz.review_ids() x),
+    my_skills as materialized (select x as skill_id from authz.skill_ids() x)
+    select t.user_id
+    from targets t cross join me
+    where me.uid is not null
+      and (
+        t.user_id = me.uid
+        or exists (
+          select 1 from public.org_members m
+          where m.user_id = t.user_id
+            and m.org_id in (select org_id from my_orgs)
+        )
+        or exists (
+          select 1 from public.org_invitations i
+          where i.status = 'pending'
+            and i.org_id in (select org_id from my_orgs)
+            and lower(i.email) = t.email
+        )
+        or exists (
+          select 1 from public.org_invitations i
+          where i.status = 'pending'
+            and me.email <> ''
+            and lower(i.email) = me.email
+            and i.invited_by = t.user_id
+        )
+        or exists (
+          select 1 from public.projects pr
+          where pr.user_id = t.user_id
+            and pr.id in (select project_id from my_projects)
+        )
+        or exists (
+          select 1 from public.project_access_grants g
+          where g.email = t.email
+            and g.project_id in (select project_id from my_projects)
+        )
+        or exists (
+          select 1 from public.tabular_reviews r
+          where r.user_id = t.user_id
+            and r.id in (select review_id from my_reviews)
+        )
+        or exists (
+          select 1 from public.tabular_review_access_grants g
+          where g.email = t.email
+            and g.tabular_review_id in (select review_id from my_reviews)
+        )
+        or exists (
+          select 1 from public.skills s
+          where s.user_id = t.user_id
+            and s.id in (select skill_id from my_skills)
+        )
+        or exists (
+          select 1 from public.skill_shares sh
+          where sh.skill_id in (select skill_id from my_skills)
+            and (sh.shared_by_user_id = t.user_id or lower(sh.shared_with_email) = t.email)
+        )
+        or exists (
+          select 1 from public.chat_access_grants g
+          join public.chats c on c.id = g.chat_id
+          where c.user_id = me.uid and g.email = t.email
+        )
+        or exists (
+          select 1 from public.chat_access_grants g
+          join public.chats c on c.id = g.chat_id
+          where me.email <> '' and g.email = me.email and c.user_id = t.user_id
+        )
+      );
+end;
 $$;
 
 revoke all on function authz.assert_mfa_if_enrolled() from public, anon;

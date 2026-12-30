@@ -94,15 +94,18 @@ $$;
 -- The caller's own Word chats in workspaces they can still reach.
 create or replace function authz.word_chat_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select c.id
-  from public.word_chats c
-  where c.user_id = authz.uid()
-    and authz.workspace_reachable(c.org_id);
+begin
+  return query
+    select c.id
+    from public.word_chats c
+    where c.user_id = authz.uid()
+      and authz.workspace_reachable(c.org_id);
+end;
 $$;
 
 -- Whether the caller may write to a memory conversation (a chat they may
@@ -184,113 +187,117 @@ returns table(
   created_at timestamptz, updated_at timestamptz, project_name text,
   is_owner boolean, access_role text
 )
-language sql
+language plpgsql
 stable
 set search_path = ''
 as $$
-with actor as materialized (
-  select
-    case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-         then p_user_id::uuid end as id,
-    case when coalesce(p_user_email, '') <> '' then lower(p_user_email) end as email
-),
-membership as materialized (
-  select m.org_id, m.role,
-         (o.kind = 'team' and o.deleted_at is null
-          and (m.role = 'owner' or (m.role = 'admin' and m.can_access_private_content))) as opens_private
-  from public.org_members m
-  join public.organizations o on o.id = m.org_id
-  where m.user_id = (select id from actor)
-),
-project_candidates as materialized (
-  select p.id from public.projects p where p.user_id = (select id from actor)
-  union
-  select p.id from public.projects p join membership m on m.org_id = p.org_id
-  union
-  select g.project_id from public.project_access_grants g where g.email = (select email from actor)
-  union
-  select x.item_id from public.org_private_content_access x
-    where x.user_id = (select id from actor) and x.kind = 'project'
-),
-reachable_projects as materialized (
-  select p.id, p.name,
-    coalesce(
+#variable_conflict use_column
+begin
+  return query
+  with actor as materialized (
+    select
+      case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+           then p_user_id::uuid end as id,
+      case when coalesce(p_user_email, '') <> '' then lower(p_user_email) end as email
+  ),
+  membership as materialized (
+    select m.org_id, m.role,
+           (o.kind = 'team' and o.deleted_at is null
+            and (m.role = 'owner' or (m.role = 'admin' and m.can_access_private_content))) as opens_private
+    from public.org_members m
+    join public.organizations o on o.id = m.org_id
+    where m.user_id = (select id from actor)
+  ),
+  project_candidates as materialized (
+    select p.id from public.projects p where p.user_id = (select id from actor)
+    union
+    select p.id from public.projects p join membership m on m.org_id = p.org_id
+    union
+    select g.project_id from public.project_access_grants g where g.email = (select email from actor)
+    union
+    select x.item_id from public.org_private_content_access x
+      where x.user_id = (select id from actor) and x.kind = 'project'
+  ),
+  reachable_projects as materialized (
+    select p.id, p.name,
+      coalesce(
+        case
+          when p.org_id is not null and (o.id is null or o.deleted_at is not null) then null
+          when p.archived_at is not null then null
+          when p.org_id is not null then
+            case
+              when m.org_id is null then null
+              when p.user_id = (select id from actor) then 'owner'
+              when m.role = 'owner' and (p.visibility = 'organization'
+                   or public.project_is_ownerless(p.id, p.user_id, p.org_id)) then 'owner'
+              when ov.role = 'deny' then null
+              when ov.role in ('owner', 'editor', 'viewer') then ov.role
+              when p.visibility = 'organization' then 'editor'
+            end
+          when p.user_id = (select id from actor) then 'owner'
+          else g.role
+        end,
+        case when x.item_id is not null and m.opens_private
+                  and p.archived_at is null and p.visibility = 'private' then 'viewer' end
+      ) as role
+    from project_candidates c
+    join public.projects p on p.id = c.id
+    left join public.organizations o on o.id = p.org_id
+    left join membership m on m.org_id = p.org_id
+    left join public.project_org_access_overrides ov
+      on ov.project_id = p.id and ov.org_id = p.org_id and ov.user_id = (select id from actor)
+    left join public.project_access_grants g on g.project_id = p.id and g.email = (select email from actor)
+    left join public.org_private_content_access x
+      on x.org_id = p.org_id and x.user_id = (select id from actor) and x.kind = 'project' and x.item_id = p.id
+  ),
+  granted_chats as materialized (
+    select g.chat_id, g.role from public.chat_access_grants g where g.email = (select email from actor)
+  ),
+  opened_chats as materialized (
+    select x.org_id, x.item_id from public.org_private_content_access x
+    where x.user_id = (select id from actor) and x.kind = 'chat'
+  )
+  select c.id, c.project_id, c.user_id::text as user_id, c.title, c.model, c.created_at, c.updated_at,
+         rp.name as project_name,
+         coalesce(c.user_id = (select id from actor), false) as is_owner,
+         verdict.role as access_role
+  from public.chats c
+  left join reachable_projects rp on rp.id = c.project_id
+  left join granted_chats g on g.chat_id = c.id
+  left join opened_chats x on x.item_id = c.id and x.org_id = c.org_id
+  left join membership m on m.org_id = c.org_id
+  left join public.organizations o on o.id = c.org_id
+  cross join lateral (
+    select coalesce(
       case
-        when p.org_id is not null and (o.id is null or o.deleted_at is not null) then null
-        when p.archived_at is not null then null
-        when p.org_id is not null then
-          case
-            when m.org_id is null then null
-            when p.user_id = (select id from actor) then 'owner'
-            when m.role = 'owner' and (p.visibility = 'organization'
-                 or public.project_is_ownerless(p.id, p.user_id, p.org_id)) then 'owner'
-            when ov.role = 'deny' then null
-            when ov.role in ('owner', 'editor', 'viewer') then ov.role
-            when p.visibility = 'organization' then 'editor'
-          end
-        when p.user_id = (select id from actor) then 'owner'
+        when c.org_id is not null and (o.id is null or o.deleted_at is not null) then null
+        when c.project_id is not null then rp.role
+        when o.kind = 'team' then
+          case when m.org_id is null then null
+               when c.user_id = (select id from actor) then 'owner'
+               else g.role end
+        when c.user_id = (select id from actor) then 'owner'
         else g.role
       end,
-      case when x.item_id is not null and m.opens_private
-                and p.archived_at is null and p.visibility = 'private' then 'viewer' end
+      case when x.item_id is not null and m.opens_private and c.project_id is null then 'viewer' end
     ) as role
-  from project_candidates c
-  join public.projects p on p.id = c.id
-  left join public.organizations o on o.id = p.org_id
-  left join membership m on m.org_id = p.org_id
-  left join public.project_org_access_overrides ov
-    on ov.project_id = p.id and ov.org_id = p.org_id and ov.user_id = (select id from actor)
-  left join public.project_access_grants g on g.project_id = p.id and g.email = (select email from actor)
-  left join public.org_private_content_access x
-    on x.org_id = p.org_id and x.user_id = (select id from actor) and x.kind = 'project' and x.item_id = p.id
-),
-granted_chats as materialized (
-  select g.chat_id, g.role from public.chat_access_grants g where g.email = (select email from actor)
-),
-opened_chats as materialized (
-  select x.org_id, x.item_id from public.org_private_content_access x
-  where x.user_id = (select id from actor) and x.kind = 'chat'
-)
-select c.id, c.project_id, c.user_id::text as user_id, c.title, c.model, c.created_at, c.updated_at,
-       rp.name as project_name,
-       coalesce(c.user_id = (select id from actor), false) as is_owner,
-       verdict.role as access_role
-from public.chats c
-left join reachable_projects rp on rp.id = c.project_id
-left join granted_chats g on g.chat_id = c.id
-left join opened_chats x on x.item_id = c.id and x.org_id = c.org_id
-left join membership m on m.org_id = c.org_id
-left join public.organizations o on o.id = c.org_id
-cross join lateral (
-  select coalesce(
-    case
-      when c.org_id is not null and (o.id is null or o.deleted_at is not null) then null
-      when c.project_id is not null then rp.role
-      when o.kind = 'team' then
-        case when m.org_id is null then null
-             when c.user_id = (select id from actor) then 'owner'
-             else g.role end
-      when c.user_id = (select id from actor) then 'owner'
-      else g.role
-    end,
-    case when x.item_id is not null and m.opens_private and c.project_id is null then 'viewer' end
-  ) as role
-) verdict
-where c.archived_at is null
-  and public.workspace_matches(p_workspace, c.org_id)
-  and (
-    p_before_updated_at is null
-    or c.updated_at < p_before_updated_at
-    or (c.updated_at = p_before_updated_at and c.id > p_before_id)
-  )
-  and (c.user_id = (select id from actor)
-    or c.project_id = any (array(select id from reachable_projects where role is not null))
-    or c.id = any (array(select chat_id from granted_chats))
-    or c.id = any (array(select item_id from opened_chats)))
-  and verdict.role is not null
-order by c.updated_at desc, c.id asc
-limit case when p_limit is null then null else greatest(1, least(p_limit, 100)) end
-offset greatest(coalesce(p_offset, 0), 0);
+  ) verdict
+  where c.archived_at is null
+    and public.workspace_matches(p_workspace, c.org_id)
+    and (
+      p_before_updated_at is null
+      or c.updated_at < p_before_updated_at
+      or (c.updated_at = p_before_updated_at and c.id > p_before_id)
+    )
+    and (c.user_id = (select id from actor)
+      or c.project_id = any (array(select id from reachable_projects where role is not null))
+      or c.id = any (array(select chat_id from granted_chats))
+      or c.id = any (array(select item_id from opened_chats)))
+    and verdict.role is not null
+  order by c.updated_at desc, c.id asc
+  limit case when p_limit is null then null else greatest(1, least(p_limit, 100)) end
+  offset greatest(coalesce(p_offset, 0), 0);
+end;
 $$;
 
 revoke all on function public.chats_overview_rows(text, text, integer, integer, timestamptz, uuid, text)
@@ -339,14 +346,17 @@ grant execute on function public.get_chats_overview(text, text, integer, integer
 -- Every chat the caller can open: the overview's rows for the caller.
 create or replace function authz.chat_ids()
 returns setof uuid
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select o.id
-  from public.chats_overview_rows(authz.uid()::text, authz.email()) o
-  where authz.uid() is not null;
+begin
+  return query
+    select o.id
+    from public.chats_overview_rows(authz.uid()::text, authz.email()) o
+    where authz.uid() is not null;
+end;
 $$;
 
 grant execute on function authz.chat_ids() to authenticated, service_role;
