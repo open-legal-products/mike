@@ -297,4 +297,71 @@ describe("backend architecture", () => {
     expect(pool.match(/^import (?!type).*"pg"/m)).toBeNull();
     expect(pool).toContain('await import("pg")');
   });
+
+  it("rule 12: the access mode is asked at a listed seam only (ratchet)", () => {
+    // Calls to requestsActAsUser() per file. A rule is implemented once, in a
+    // database function both modes call; a file listed here still has two
+    // paths, for the reason beside it, and a parity suite
+    // (__tests__/integration/modeParity*.supabase.test.ts) where both paths
+    // answer a request. A number may go DOWN; delete the entry at zero.
+    const SEAMS: Record<string, number> = {
+      // Which handle and which verifier a request gets.
+      "lib/supabase.ts": 1,
+      "lib/auth/admin.ts": 1,
+      "lib/auth/request.ts": 1,
+      "middleware/auth.ts": 2,
+      "modules/auth/auth.routes.ts": 2,
+      // Queue wake-ups and inline fallbacks only the secret key can do.
+      "modules/documents/documents.cleanupJobs.ts": 1,
+      "modules/documents/documents.indexing.ts": 1,
+      "application/accounts/deleteAccount.ts": 2,
+      // Tables closed to a signed-in user, read or written through functions
+      // that return the same rows; with the secret key the table is used.
+      "lib/personalOrgs.ts": 2,
+      "lib/providerCredentials/enabled.ts": 1,
+      "lib/providerCredentials/store.ts": 2,
+      "lib/storedCredentials.ts": 2,
+      "lib/routerModels.ts": 1,
+      "lib/contentAccess.ts": 1, // a tabular review's grants
+      // Profiles: the lookup functions always return photos, which the
+      // secret-key reads leave out where they are not shown.
+      "lib/userLookup.ts": 1,
+      "lib/auditExport.ts": 3,
+      "modules/usage/usage.service.ts": 1,
+      // The function does more or other than the secret-key path, so
+      // using it for both would change what the deployment's own handle does.
+      "lib/audit.ts": 1, // size and format limits
+      "lib/authHandoff.ts": 1, // a failed cleanup would fail the ticket
+      "application/exports/exportArtifacts.ts": 1, // files removed by a queued job
+      "application/exports/requestExport.ts": 1, // audit rights checked inside get_export_job
+      "application/organizations/purgeContent.ts": 1, // owner-only purge functions
+      "modules/user/user.mfa.ts": 1, // the factor is read from Auth
+      "modules/playbooks/playbooks.operations.ts": 2, // the job queue is read directly
+      "modules/playbooks/playbooks.sources.ts": 1, // the function builds and checks the row
+      // An answer's row: written directly, or bound to a run the database
+      // opens for the signed-in user.
+      "modules/chat/engine/routeStreaming.ts": 3,
+      "modules/project-chat/projectChat.service.ts": 2,
+      // Waiting on a database function that judges what TypeScript judges
+      // here (confirmed addresses, roster order); the parity suites pin the
+      // difference.
+      "modules/skills/skills.sharing.ts": 2,
+      "modules/playbooks/playbooks.sharing.ts": 3,
+      "modules/projects/projects.access.ts": 1,
+    };
+    const counts: Record<string, number> = {};
+    for (const file of PRODUCTION_FILES) {
+      if (file === "lib/requestAccessMode.ts") continue;
+      const n = (read(file).match(/\brequestsActAsUser\(\)/g) ?? []).length;
+      if (n > 0) counts[file] = n;
+    }
+    const added = Object.entries(counts)
+      .filter(([file, n]) => n > (SEAMS[file] ?? 0))
+      .map(([file, n]) => `${file}: ${n} > ${SEAMS[file] ?? 0}`);
+    expect(added, "call the database function in both modes instead (docs/backend-architecture.md, Database access mode)").toEqual([]);
+    const stale = Object.entries(SEAMS)
+      .filter(([file, n]) => (counts[file] ?? 0) < n)
+      .map(([file, n]) => `${file}: listed ${n}, now ${counts[file] ?? 0}`);
+    expect(stale, "lower the number so the ratchet keeps its teeth").toEqual([]);
+  });
 });

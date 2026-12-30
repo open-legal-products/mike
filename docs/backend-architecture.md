@@ -259,6 +259,8 @@ new code uses the shared one.
     database functions only; `RequestAuth` and `AdminAuth` (`lib/auth/`) verify
     callers and manage accounts. Only the drivers behind them may import the
     Supabase client that can do both. See "The data and auth seams" below.
+12. **A rule is written once, in the database.** Service code does not ask
+    which access mode the process runs in. See "Database access mode" below.
 
 ## Enforcement
 
@@ -332,6 +334,39 @@ load the session keys (`roleSecrets.contract.test.ts`). `lib/auth/types.ts`
 declares only what the backend uses, in the shapes `supabase-js` answers with.
 `authContract.supabase.test.ts` holds both drivers to the same behaviour: add a
 case there when you use something new.
+
+### Database access mode
+
+`DB_ACCESS_MODE` is a process setting, read once (`lib/dbAccessMode.ts`).
+With `service`, the default, a request's `db` is the deployment's own handle;
+with `user` it acts as the signed-in user and row-level security applies.
+`requestsActAsUser()` (`lib/requestAccessMode.ts`) answers which.
+
+Service code should not need the answer. A rule about who may do what is a
+database function that takes the acting user (`p_user_id`, `p_actor_id`),
+checks them with `authz.assert_actor`, and skips only the checks its caller
+has already made when `authz.is_trusted_caller()`. Both modes call it:
+
+```ts
+const { data, error } = await db.rpc("leave_chat", { p_chat_id, p_user_id, p_user_email });
+if (error) return rpcFailure(error);
+```
+
+`lib/dbRefusal.ts` names what a function's error means: `dbRefusalKind`
+maps the SQLSTATEs functions raise on purpose (22023 validation, 42501
+forbidden, P0002 not found, 22P02 malformed id, 23514 conflict), and
+`rpcFailure` turns one into a `ServiceResult` failure. Do not compare
+`error.code` or an error's text at a call site.
+
+A second TypeScript path beside the function is allowed only at a seam listed
+in rule 12 of `architecture.test.ts`, with its reason: which handle a request
+gets, a table closed to users that the secret key reads directly, or a
+function that does more than the secret-key path. The list is a ratchet. Where
+both paths answer a request, a suite in
+`__tests__/integration/modeParity*.supabase.test.ts` runs the same scenarios
+through each on a real stack (`helpers/modeParity.ts`) and compares answers
+and rows; a known difference is pinned there until the function closes it.
+Do not cache in the API anything that decides access.
 
 ### The built-in sign-in
 
