@@ -3,6 +3,8 @@
 import { useCallback, useRef, useState } from "react";
 import { ConfirmPopup } from "@/app/components/popups/ConfirmPopup";
 import { downloadDocumentFile } from "@/app/lib/downloadDocument";
+import { showDocumentFileOr } from "@/app/lib/documentFileActions";
+import { DESKTOP } from "@/app/lib/target";
 import type { DocxCloseGuard } from "@/app/components/shared/views/DocxRenderer.types";
 
 /** Share live editor downloads and protect closing/replacing dirty viewers. */
@@ -20,8 +22,16 @@ export function useDocumentViewers() {
         else guards.current.delete(id);
     }, []);
     const download = useCallback((id: string, documentId: string, versionId?: string | null, filename?: string) => {
-        const live = downloads.current.get(id);
-        return live ? live() : downloadDocumentFile(documentId, versionId, filename);
+        const run = () => {
+            const live = downloads.current.get(id);
+            return live ? live() : downloadDocumentFile(documentId, versionId, filename);
+        };
+        // Desktop: the document is a file in the folder already, so it is
+        // shown there. A version that is not that file is still downloaded,
+        // and so are edits the file does not hold yet.
+        return DESKTOP && !guards.current.get(id)?.hasUnsavedChanges()
+            ? showDocumentFileOr({ documentId, versionId }, run)
+            : run();
     }, []);
     // Call only after confirmed deletion succeeds. A cancelled/failed deletion
     // must retain its draft; a deleted document must not save again on unmount.

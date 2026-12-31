@@ -33,15 +33,12 @@ import {
     type PendingOrgOverride,
 } from "@/app/components/sharing";
 import { DESKTOP } from "@/app/lib/target";
+import { ProjectFolderForm } from "./ProjectFolderForm";
 import { settleBulkRequests } from "@/app/lib/bulkRequests";
 
 const PERSONAL_WORKSPACE = "__personal__";
 
 type Step = "details" | "access" | "documents";
-// The desktop app has nobody to give access to, so its details lead straight
-// to the documents.
-const STEP_AFTER_DETAILS: Step = DESKTOP ? "documents" : "access";
-const STEP_BEFORE_DOCUMENTS: Step = DESKTOP ? "details" : "access";
 
 interface Props {
     open: boolean;
@@ -52,10 +49,34 @@ interface Props {
      */
     onClose: (createdWithoutHandover?: boolean) => void;
     onCreated: (project: Project) => void;
+    /**
+     * Desktop: a folder already chosen, such as one dropped on the Projects
+     * page. The form opens with Existing folder filled in.
+     */
+    initialFolder?: string | null;
+}
+
+/**
+ * The New project form. The desktop app's is one step, about the project's
+ * folder (ProjectFolderForm); the web app's collects details, access and
+ * documents.
+ */
+export function NewProjectModal({ initialFolder, ...props }: Props) {
+    // DESKTOP is fixed when the app is built, so one of the two is all a
+    // build ever renders.
+    return DESKTOP ? (
+        <ProjectFolderForm {...props} initialFolder={initialFolder} />
+    ) : (
+        <WebNewProjectModal {...props} />
+    );
 }
 
 /** Collects project details, pending access choices, and documents before creating the project. */
-export function NewProjectModal({ open, onClose, onCreated }: Props) {
+function WebNewProjectModal({
+    open,
+    onClose,
+    onCreated,
+}: Omit<Props, "initialFolder">) {
     const [step, setStep] = useState<Step>("details");
     const [name, setName] = useState("");
     const [cmNumber, setCmNumber] = useState("");
@@ -177,7 +198,7 @@ export function NewProjectModal({ open, onClose, onCreated }: Props) {
         e.preventDefault();
         if (!name.trim()) return;
         if (step === "details") {
-            setStep(STEP_AFTER_DETAILS);
+            setStep("access");
             return;
         }
         if (step === "access") {
@@ -512,7 +533,7 @@ export function NewProjectModal({ open, onClose, onCreated }: Props) {
                 step === "documents"
                     ? {
                           label: "Back",
-                          onClick: () => setStep(STEP_BEFORE_DOCUMENTS),
+                          onClick: () => setStep("access"),
                           // Back stays open once the project exists: a retry
                           // persists a changed memory choice before anything
                           // else, so the details step still describes
@@ -539,7 +560,7 @@ export function NewProjectModal({ open, onClose, onCreated }: Props) {
                     ? {
                           label: "Next",
                           type: "button",
-                          onClick: () => setStep(STEP_AFTER_DETAILS),
+                          onClick: () => setStep("access"),
                           disabled: !name.trim() || loading,
                       }
                     : step === "access"

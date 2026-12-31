@@ -57,6 +57,8 @@ import { useDebouncedValue } from "@/app/hooks/useDebouncedValue";
 import { notifyError } from "@/app/lib/userFacingError";
 import { useAssignLatest } from "@/app/hooks/useLatestRef";
 import { documentCountsByFolder } from "./documentCountsByFolder";
+import { useLocalFileChanges } from "@/app/hooks/useLocalFileChanges";
+import { DESKTOP } from "@/app/lib/target";
 
 type LibraryViewCollection = {
     documents: Document[];
@@ -72,7 +74,7 @@ type LibraryWorkspaceContextValue = {
     loadingMoreDocumentsByKind: Record<LibraryKind, Record<string, boolean>>;
     loadLibrary: (
         kind: LibraryKind,
-        options?: { showLoading?: boolean },
+        options?: { showLoading?: boolean; quiet?: boolean },
     ) => Promise<void>;
     loadFolderChildren: (kind: LibraryKind, folderId: string) => Promise<void>;
     loadMoreDocuments: (
@@ -202,21 +204,32 @@ export function LibraryWorkspaceProvider({
     // contents of folders the user has expanded, or documents loaded beyond
     // the first page.
     const loadLibrary = useCallback(
-        async (kind: LibraryKind, options: { showLoading?: boolean } = {}) => {
+        // `quiet` is the reload nobody asked for (desktop: a file changed on
+        // disk): it asks for at least a full page per level, so a file
+        // added in Finder has room to appear, and a failure leaves what is
+        // on screen and says nothing; the next change asks again.
+        async (
+            kind: LibraryKind,
+            options: { showLoading?: boolean; quiet?: boolean } = {},
+        ) => {
             if (options.showLoading) {
                 setLoadingByKind((prev) => ({ ...prev, [kind]: true }));
             }
             try {
                 const loadedFolderIds = [...loadedFolderIdsByKind[kind]];
                 const limits = documentLimitByKind[kind];
+                const levelLimit = (limit: number | undefined) =>
+                    options.quiet
+                        ? Math.max(limit ?? 0, DOCUMENT_PAGE_SIZE)
+                        : (limit ?? DOCUMENT_PAGE_SIZE);
         const response = await getLibraryLevels(scoped(kind), [
           {
             parentId: null,
-                        limit: limits[ROOT_LEVEL_KEY] ?? DOCUMENT_PAGE_SIZE,
+                        limit: levelLimit(limits[ROOT_LEVEL_KEY]),
           },
           ...loadedFolderIds.map((folderId) => ({
             parentId: folderId,
-                                limit: limits[folderId] ?? DOCUMENT_PAGE_SIZE,
+                                limit: levelLimit(limits[folderId]),
           })),
                 ]);
         const root = response.levels.find((level) => level.parentId === null);
@@ -268,6 +281,7 @@ export function LibraryWorkspaceProvider({
           },
         }));
             } catch (error) {
+                if (options.quiet) return;
                 // Everything below resets this kind to an empty shelf. That
                 // is indistinguishable from "you have no files", so the user
                 // has to be told which one it is.
@@ -952,6 +966,34 @@ export function LibraryCollectionPage({
   // "Retry" re-enters the latest loader; a callback cannot reference itself.
   useAssignLatest(loadMoreServerDocumentsRef, () => void handleLoadMoreServerDocuments());
 
+    // Desktop: the Library's documents are the files in the Library folder
+    // (templates are Mike's own and are not). A file added, edited, renamed,
+    // moved or removed there shows here: the table stays on screen while it
+    // asks again, and a reload that fails says nothing.
+    const filesOnDisk = DESKTOP && kind === "files";
+    useLocalFileChanges(filesOnDisk && collectionLoaded ? "library" : null, () => {
+        void loadLibrary(kind, { quiet: true });
+        // A search, filter or sort on screen is its own list.
+        if (!serverQueryActive || serverQueryLoading || serverQueryLoadingMore) return;
+        const requestVersion = serverQueryRequestRef.current;
+        void searchLibraryDocuments(scoped(kind), {
+            limit: Math.max(DOCUMENT_PAGE_SIZE, serverDocuments?.length ?? 0),
+            search: debouncedSearch.trim() || undefined,
+            fileType: tableQuery.fileType ?? undefined,
+            sortKey: tableQuery.sort?.key,
+            sortDirection: tableQuery.sort?.direction,
+        })
+            .then((result) => {
+                if (requestVersion !== serverQueryRequestRef.current) return;
+                setServerDocuments(result.documents);
+                setServerQueryHasMore(result.documentsHasMore);
+            })
+            .catch(() => {
+                // Nobody asked for this reload: the list on screen stays,
+                // and the next change on disk asks again.
+            });
+    });
+
     const operations = useMemo(
         () => ({
             uploadDocument: (file: File, folderId?: string | null) =>
@@ -999,10 +1041,15 @@ export function LibraryCollectionPage({
                 moveLibraryDocument(scoped(kind), documentId, folderId),
             renameDocument: (documentId: string, filename: string) =>
                 renameLibraryDocument(scoped(kind), documentId, filename),
-      bulkDeleteDocuments: (documentIds: string[]) =>
-        bulkDeleteLibraryDocuments(scoped(kind), documentIds),
+      // Desktop: each document is a file that Delete moves to the Trash,
+      // which the bulk request does not do; the table deletes them one by
+      // one instead (deleteDocument in mikeApi.ts).
+      bulkDeleteDocuments: filesOnDisk
+        ? undefined
+        : (documentIds: string[]) =>
+            bulkDeleteLibraryDocuments(scoped(kind), documentIds),
         }),
-        [kind, loadLibrary, scoped],
+        [filesOnDisk, kind, loadLibrary, scoped],
     );
 
     return (
@@ -1106,6 +1153,7 @@ export function LibraryCollectionPage({
                     search={search}
                     operations={operations}
                     emptyStateTitle={title}
+                    filesOnDisk={kind === "files"}
                     emptyStateSecondaryAction={
                         kind === "templates"
                             ? presetsEmptyStateAction

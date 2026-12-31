@@ -6,9 +6,11 @@ import { onDocRevisionsResolved } from "@/app/lib/docxLiveEdit";
 import type { EditAnnotation } from "../../shared/types";
 import {
     applyOptimisticResolution,
+    reportEditConflict,
     resolveEdit,
     type EditResolutionHandlers,
 } from "../editResolution";
+import { onEditsSavedAsCopy } from "../editConflict";
 
 /**
  * Card rendered above the per-edit EditCards when a message produced
@@ -23,6 +25,7 @@ import {
  */
 function BulkEditActions({
     pending,
+    onViewClick,
     onResolveStart,
     onResolved,
     onError,
@@ -31,6 +34,7 @@ function BulkEditActions({
         annotation: EditAnnotation;
         filename: string;
     }[];
+    onViewClick?: (annotation: EditAnnotation, filename: string) => void;
     onResolveStart?: (args: {
         editId: string;
         documentId: string;
@@ -66,7 +70,7 @@ function BulkEditActions({
             // Sequential so the per-document version counter advances in a
             // predictable order and the viewer doesn't race between bumps.
             let done = 0;
-            for (const { annotation } of pending) {
+            for (const [index, { annotation, filename }] of pending.entries()) {
                 onResolveStart?.({
                     editId: annotation.edit_id,
                     documentId: annotation.document_id,
@@ -100,7 +104,6 @@ function BulkEditActions({
                         downloadUrl: data.download_url,
                     });
                 } catch (e) {
-                    console.error("[BulkEditActions] resolve failed", e);
                     try {
                         revert?.();
                     } catch (revertErr) {
@@ -109,6 +112,34 @@ function BulkEditActions({
                             revertErr,
                         );
                     }
+                    // Desktop: the document's file changed outside Mike, or
+                    // is open in another program. Every later accept for it
+                    // would be refused the same way, so stop here and ask
+                    // once; the changes still to go stay pending.
+                    if (
+                        reportEditConflict(
+                            e,
+                            verb,
+                            annotation,
+                            { onResolved, onError },
+                            {
+                                filename,
+                                onReview: onViewClick
+                                    ? () => onViewClick(annotation, filename)
+                                    : undefined,
+                                pending: pending
+                                    .slice(index)
+                                    .map((entry) => entry.annotation)
+                                    .filter(
+                                        (other) =>
+                                            other.document_id ===
+                                            annotation.document_id,
+                                    ),
+                            },
+                        )
+                    )
+                        break;
+                    console.error("[BulkEditActions] resolve failed", e);
                     onError?.({
                         editId: annotation.edit_id,
                         documentId: annotation.document_id,
@@ -198,6 +229,26 @@ function useEditorDecisions(
             }),
         [],
     );
+    // Desktop: the document's proposal was kept as a copy, which takes in
+    // every change it held. The cards here that the copy was not asked from
+    // are decided too.
+    useEffect(
+        () =>
+            onEditsSavedAsCopy(({ documentId, told }) => {
+                for (const { annotation } of latest.current.pending) {
+                    if (annotation.document_id !== documentId) continue;
+                    if (told.has(annotation.edit_id)) continue;
+                    latest.current.handlers.onResolved?.({
+                        editId: annotation.edit_id,
+                        documentId,
+                        status: "accepted",
+                        versionId: null,
+                        downloadUrl: null,
+                    });
+                }
+            }),
+        [],
+    );
 }
 
 /**
@@ -211,6 +262,7 @@ export function EditCardsSection({
     filenameByDocId,
     cards,
     resolvedCount,
+    onViewClick,
     onResolveStart,
     onResolved,
     onError,
@@ -222,6 +274,12 @@ export function EditCardsSection({
     filenameByDocId: Map<string, string>;
     cards: ReactNode[];
     resolvedCount: number;
+    /**
+     * Opens a change's document beside the chat, the way its card's View
+     * does. Desktop: "Review the changes", when an accept-all is refused
+     * because the document's file changed outside Mike.
+     */
+    onViewClick?: (annotation: EditAnnotation, filename: string) => void;
     onResolveStart?: (args: {
         editId: string;
         documentId: string;
@@ -263,6 +321,7 @@ export function EditCardsSection({
                 pending.length > 0 ? (
                     <BulkEditActions
                         pending={pending}
+                        onViewClick={onViewClick}
                         onResolveStart={onResolveStart}
                         onResolved={onResolved}
                         onError={onError}

@@ -31,6 +31,7 @@ export type DesktopTabPatch = {
 export type DesktopFilesBridge = {
     show: (documentId: string) => Promise<boolean>;
     trash: (documentId: string) => Promise<boolean>;
+    trashFolder: (scope: "library" | "project", folderId: string) => Promise<boolean>;
     trashProjectFolder: (projectId: string) => Promise<boolean>;
     open: (target: "mike" | "library" | "exports" | { project: string }) => Promise<boolean>;
     chooseFolder: () => Promise<string | null>;

@@ -26,6 +26,8 @@ import {
 } from "@/app/lib/documentUploadValidation";
 import { useRemountPersistentState } from "@/app/hooks/useRemountPersistentState";
 import { notifyError, userFacingApiError } from "@/app/lib/userFacingError";
+import { ADD_WORD, ADDED_WORD_LOWER, ADDING_WORD } from "@/app/lib/documentWording";
+import { notifyDocumentsAdded } from "@/app/lib/documentFileActions";
 import {
     settleBulkRequests,
     type BulkRequestOutcome,
@@ -368,6 +370,7 @@ function AddDocumentsModalForWorkspace({
                 );
             }
             uploaded.forEach(addUploadedDocument);
+            notifyDocumentsAdded(uploaded);
         } catch (err) {
             console.error("Upload failed:", err);
             setUploadWarning(
@@ -375,7 +378,7 @@ function AddDocumentsModalForWorkspace({
                     ? failedUploadMessage(err.outcomes)
                     : userFacingApiError(
                           err,
-                          "Documents could not be uploaded. Please try again.",
+                          `Documents could not be ${ADDED_WORD_LOWER}. Please try again.`,
                       ),
             );
         } finally {
@@ -434,7 +437,7 @@ function AddDocumentsModalForWorkspace({
             keepMounted={keepMounted}
             breadcrumbs={breadcrumb}
             secondaryAction={{
-                label: uploading ? "Uploading…" : "Upload",
+                label: uploading ? `${ADDING_WORD}…` : ADD_WORD,
                 icon: uploading ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (

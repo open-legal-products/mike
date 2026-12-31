@@ -1157,6 +1157,13 @@ function AssistantMessageImpl({
                                         filenameByDocId={filenameByDocId}
                                         cards={cards}
                                         resolvedCount={resolvedCount}
+                                        onViewClick={(annotation, filename) =>
+                                            onEditViewClick?.(
+                                                annotation,
+                                                filename,
+                                                editTargets,
+                                            )
+                                        }
                                         onResolveStart={onEditResolveStart}
                                         onResolved={handleEditResolved}
                                         onError={onEditError}
@@ -1206,6 +1213,8 @@ function AssistantMessageImpl({
                                         e.download_url
                                     }
                                     versionNumber={e.version_number ?? null}
+                                    documentId={e.document_id}
+                                    versionId={e.version_id ?? null}
                                     onOpen={
                                         onOpenDocument
                                             ? () =>
@@ -1266,6 +1275,8 @@ function AssistantMessageImpl({
                                         filename={e.filename}
                                         download_url={e.download_url}
                                         versionNumber={versionNumber}
+                                        documentId={documentId}
+                                        versionId={versionId}
                                         onOpen={
                                             canOpen
                                                 ? () =>

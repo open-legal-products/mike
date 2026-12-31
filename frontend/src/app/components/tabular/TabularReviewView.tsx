@@ -1,4 +1,6 @@
 "use client";
+import { ADD_WORD_LOWER, ADDED_WORD_LOWER } from "@/app/lib/documentWording";
+import { notifyDocumentsAdded } from "@/app/lib/documentFileActions";
 import { PageSheet } from "@/app/components/shared/PageSheet";
 import { useIsDesktop } from "@/app/hooks/useIsDesktop";
 import { BACKEND_REPORTING_OWNER } from "@mike/client";
@@ -631,12 +633,12 @@ export function TRView({ reviewId, projectId }: Props) {
             // Each successful upload already attached itself server-side, so
             // refresh even after a mid-loop failure — otherwise the attached
             // files stay invisible until a manual reload.
+            notifyDocumentsAdded(uploaded);
             if (uploaded.length > 0) await handleAddDocuments(uploaded);
         } catch (err) {
             notifyError(err, {
-                action: "add the uploaded files to this review",
-                fallback:
-                    "The files uploaded, but the review could not be refreshed. Reload to see them.",
+                action: `add the ${ADDED_WORD_LOWER} files to this review`,
+                fallback: `The files were ${ADDED_WORD_LOWER}, but the review could not be refreshed. Reload to see them.`,
                 // Re-read, never re-PATCH: each upload already attached
                 // itself, and handleAddDocuments from this closure would
                 // resend the document set and column config as they were
@@ -653,12 +655,12 @@ export function TRView({ reviewId, projectId }: Props) {
             notifyError(
                 new UserVisibleError(
                     failedNames.length === 1
-                        ? `“${failedNames[0]}” could not be uploaded.`
-                        : `${failedNames.length} files could not be uploaded: ${failedNames.join(", ")}.`,
+                        ? `“${failedNames[0]}” could not be ${ADDED_WORD_LOWER}.`
+                        : `${failedNames.length} files could not be ${ADDED_WORD_LOWER}: ${failedNames.join(", ")}.`,
                     { kind: "unknown", retryable: true, cause: dropUploadError },
                 ),
                 {
-                    action: `upload ${failedNames.length === 1 ? "that file" : "those files"}`,
+                    action: `${ADD_WORD_LOWER} ${failedNames.length === 1 ? "that file" : "those files"}`,
                     // Retry only the files that never landed, so the ones
                     // already attached are not uploaded twice.
                     onRetry: () => {

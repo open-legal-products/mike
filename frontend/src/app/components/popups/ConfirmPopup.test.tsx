@@ -46,6 +46,28 @@ describe("ConfirmPopup", () => {
     );
   });
 
+  it("reads the given labels while working and once done", () => {
+    // "Move to Trash" has no "…ing" form the popup could make for itself.
+    const popup = (status: "idle" | "loading" | "complete") => (
+      <ConfirmPopup
+        open
+        title="Move Lease.pdf to the Trash?"
+        confirmLabel="Move to Trash"
+        confirmLoadingLabel="Moving to Trash..."
+        confirmCompleteLabel="Moved to Trash"
+        confirmStatus={status}
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    const { rerender } = render(popup("idle"));
+    expect(screen.getByRole("button", { name: "Move to Trash" })).toBeVisible();
+    rerender(popup("loading"));
+    expect(screen.getByText("Moving to Trash...")).toBeVisible();
+    rerender(popup("complete"));
+    expect(screen.getByText("Moved to Trash")).toBeVisible();
+  });
+
   it("announces itself as a dialog named by its title", () => {
     render(
       <ConfirmPopup

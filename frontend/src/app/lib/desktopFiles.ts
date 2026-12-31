@@ -49,6 +49,17 @@ export async function trashDocumentFile(documentId: string): Promise<boolean> {
 }
 
 /**
+ * Move a folder of the Library, or a folder inside a project, to the Trash
+ * with the files in it, before the folder is deleted in Mike. True when the
+ * folder is no longer on disk; false when it is there and could not be moved.
+ */
+export async function trashFolder(scope: "library" | "project", folderId: string): Promise<boolean> {
+    const files = desktopBridge()?.files;
+    if (!DESKTOP || !files) return true;
+    return files.trashFolder(scope, folderId);
+}
+
+/**
  * Move the folder Mike made for a project to the Trash. A folder the person
  * already had is left alone, and that counts as done.
  */

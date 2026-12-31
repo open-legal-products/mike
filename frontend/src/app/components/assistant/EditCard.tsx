@@ -62,11 +62,18 @@ export function EditCard({
     const handle = async (verb: "accept" | "reject") => {
         if (busy || resolved) return;
         setBusyAction(verb);
-        const nextStatus = await resolveEdit(annotation, verb, {
-            onResolveStart,
-            onResolved,
-            onError,
-        });
+        const nextStatus = await resolveEdit(
+            annotation,
+            verb,
+            { onResolveStart, onResolved, onError },
+            // Desktop: "Review the changes", when the accept is refused
+            // because the document's file changed outside Mike.
+            {
+                onReview: onViewClick
+                    ? () => onViewClick(annotation)
+                    : undefined,
+            },
+        );
         if (nextStatus) setLocalStatus(nextStatus);
         setBusyAction(null);
     };

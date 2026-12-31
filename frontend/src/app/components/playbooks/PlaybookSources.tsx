@@ -1,5 +1,6 @@
 "use client";
 
+import { ADD_WORD } from "@/app/lib/documentWording";
 import {
   useCallback,
   useEffect,
@@ -248,7 +249,7 @@ export function PlaybookSources({
                 <DropdownContent align="end" className="w-56">
                   <DropdownItem onSelect={() => fileInput.current?.click()}>
                     <Upload aria-hidden="true" className="h-4 w-4" />
-                    Upload a file
+                    {ADD_WORD} a file
                   </DropdownItem>
                   <DropdownItem onSelect={() => setPickerOpen(true)}>
                     <Cloud aria-hidden="true" className="h-4 w-4" />
@@ -383,7 +384,7 @@ export function PlaybookSources({
                       onClick={() => fileInput.current?.click()}
                     >
                       <Upload aria-hidden="true" className="h-3.5 w-3.5" />
-                      Upload a file
+                      {ADD_WORD} a file
                     </PillButtonUI>
                     <PillButtonUI tone="white" onClick={() => setPickerOpen(true)}>
                       <Cloud aria-hidden="true" className="h-3.5 w-3.5" />

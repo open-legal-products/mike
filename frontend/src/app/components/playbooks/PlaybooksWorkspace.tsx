@@ -1,5 +1,6 @@
 "use client";
 
+import { ADD_WORD_LOWER } from "@/app/lib/documentWording";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useQueryParamTab } from "@/app/hooks/useQueryParamTab";
@@ -1610,7 +1611,7 @@ function PlaybooksWorkspace() {
                 onAddDocuments={() => setImportPickerOpen(true)}
                 onRemove={() => setImportSource(null)}
                 labelledBy="playbook-import-document-label"
-                emptyPrompt="Drag and drop a Word or PDF playbook here, or click to choose a saved file or upload one."
+                emptyPrompt={`Drag and drop a Word or PDF playbook here, or click to choose a saved file or ${ADD_WORD_LOWER} one.`}
                 addMorePrompt="Drop another file here, or click to choose a different one."
               />
             </div>

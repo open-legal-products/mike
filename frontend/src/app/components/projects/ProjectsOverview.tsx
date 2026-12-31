@@ -78,6 +78,16 @@ import {
     type PersonOption,
 } from "@/app/components/sharing";
 import { DESKTOP } from "@/app/lib/target";
+import { ADD_WORD } from "@/app/lib/documentWording";
+import { droppedFolderPath } from "@/app/lib/desktopFiles";
+import {
+    projectDeleteMessage,
+    projectFolderKind,
+    projectsDeleteMessage,
+    type ProjectFolderKind,
+} from "@/app/lib/projectFolders";
+import { useLatestRef } from "@/app/hooks/useLatestRef";
+import { UploadOverlay } from "@/app/components/assistant/UploadOverlay";
 import { EmptyState } from "@/app/components/ui/empty-state";
 import { PillButtonUI } from "@mike/ui";
 import { useQueryParamTab } from "@/app/hooks/useQueryParamTab";
@@ -143,10 +153,28 @@ const ACCESS_FILTER_OPTIONS: TableFilterOption<"public" | "private">[] = [
     { value: "private", label: "Private" },
 ];
 
+/**
+ * Desktop: a delete waiting for its confirmation, which says what happens to
+ * the folder. One project, whose folder is known, or several at once.
+ */
+type DesktopDeleteRequest =
+    | { project: Project; folder: ProjectFolderKind; fromSelection: boolean }
+    | { ids: string[] };
+
+/** True for something dragged in from Finder or File Explorer. */
+function carriesFiles(event: DragEvent): boolean {
+    return Array.from(event.dataTransfer?.types ?? []).includes("Files");
+}
+
 export function ProjectsOverview() {
     const router = useRouter();
     const searchParams = useSearchParams();
     const [modalOpen, setModalOpen] = useState(false);
+    // Desktop: the folder dropped on this page, for the form to open with.
+    const [droppedFolder, setDroppedFolder] = useState<string | null>(null);
+    const [folderDragging, setFolderDragging] = useState(false);
+    const [desktopDelete, setDesktopDelete] =
+        useState<DesktopDeleteRequest | null>(null);
     const [detailsProject, setDetailsProject] = useState<Project | null>(null);
     const workspace = useWorkspaceParam();
     const isPersonalWorkspace = workspace === PERSONAL_WORKSPACE;
@@ -244,6 +272,51 @@ export function ProjectsOverview() {
         };
     }, [authLoading, filterOptionsAttempt, isAuthenticated, workspace]);
 
+
+    // Desktop: a folder dropped anywhere on this page opens the New project
+    // form with that folder chosen. Anything else dropped is ignored, and
+    // never opens in place of the app, which is what a window does with a
+    // dropped file by default.
+    const modalOpenRef = useLatestRef(modalOpen);
+    useEffect(() => {
+        if (!DESKTOP) return;
+        // Entering a child fires before leaving its parent, so count.
+        let depth = 0;
+        const onDragEnter = (event: DragEvent) => {
+            if (!carriesFiles(event)) return;
+            depth += 1;
+            if (!modalOpenRef.current) setFolderDragging(true);
+        };
+        const onDragOver = (event: DragEvent) => {
+            if (carriesFiles(event)) event.preventDefault();
+        };
+        const onDragLeave = (event: DragEvent) => {
+            if (!carriesFiles(event)) return;
+            depth = Math.max(0, depth - 1);
+            if (depth === 0) setFolderDragging(false);
+        };
+        const onDrop = (event: DragEvent) => {
+            if (!carriesFiles(event)) return;
+            event.preventDefault();
+            depth = 0;
+            setFolderDragging(false);
+            if (modalOpenRef.current) return;
+            const folder = droppedFolderPath(event.dataTransfer);
+            if (!folder) return;
+            setDroppedFolder(folder);
+            setModalOpen(true);
+        };
+        window.addEventListener("dragenter", onDragEnter);
+        window.addEventListener("dragover", onDragOver);
+        window.addEventListener("dragleave", onDragLeave);
+        window.addEventListener("drop", onDrop);
+        return () => {
+            window.removeEventListener("dragenter", onDragEnter);
+            window.removeEventListener("dragover", onDragOver);
+            window.removeEventListener("dragleave", onDragLeave);
+            window.removeEventListener("drop", onDrop);
+        };
+    }, [modalOpenRef]);
 
     const practices = filterOptions.practices;
     const ownerPeople = useMemo<PersonOption[]>(
@@ -484,13 +557,61 @@ export function ProjectsOverview() {
         );
     }
 
+    /**
+     * Desktop: the one confirmation a delete of the selection asks for. What
+     * is deleted is what was selected when it opened.
+     */
+    async function requestDesktopDeleteSelected() {
+        const ids = [...selectedIds];
+        const only =
+            ids.length === 1
+                ? projects.find((project) => project.id === ids[0])
+                : undefined;
+        setDesktopDelete(
+            only
+                ? {
+                      project: only,
+                      folder: await projectFolderKind(only.id),
+                      fromSelection: true,
+                  }
+                : { ids },
+        );
+    }
+
     function requestDeleteSelected() {
         setActionsOpen(false);
+        if (DESKTOP) {
+            void requestDesktopDeleteSelected();
+            return;
+        }
         if (selectionCameFromSelectAll) {
             setConfirmDeleteAllOpen(true);
             return;
         }
         void handleDeleteSelected();
+    }
+
+    /**
+     * A row's own Delete. The desktop app first says what happens to the
+     * project's folder; the web app deletes, as it always has.
+     */
+    async function requestDeleteProjectRow(project: Project) {
+        if (!DESKTOP) return handleDeleteProjectRow(project);
+        setDesktopDelete({
+            project,
+            folder: await projectFolderKind(project.id),
+            fromSelection: false,
+        });
+    }
+
+    function confirmDesktopDelete() {
+        const request = desktopDelete;
+        setDesktopDelete(null);
+        if (!request) return;
+        if ("ids" in request) void handleDeleteSelected(request.ids);
+        else if (request.fromSelection)
+            void handleDeleteSelected([request.project.id]);
+        else void handleDeleteProjectRow(request.project);
     }
 
     async function handleDeleteProjectRow(project: Project) {
@@ -513,14 +634,14 @@ export function ProjectsOverview() {
             notifyError(error, {
                 action: `delete “${project.name}”`,
                 dedupeKey: `project-delete:${project.id}`,
-                onRetry: () => void handleDeleteProjectRow(project),
+                // Where the delete was confirmed, Retry asks again.
+                onRetry: () => void requestDeleteProjectRow(project),
                 supportNote: `Project: ${project.name} (${project.id})`,
             });
         }
     }
 
-    async function handleDeleteSelected() {
-        const ids = [...selectedIds];
+    async function handleDeleteSelected(ids: string[] = [...selectedIds]) {
         setActionsOpen(false);
         setConfirmDeleteAllOpen(false);
         setSelectionCameFromSelectAll(false);
@@ -598,7 +719,7 @@ export function ProjectsOverview() {
                     appliesToSelection || !project
                         ? requestDeleteSelected
                         : canManage
-                          ? () => handleDeleteProjectRow(project!)
+                          ? () => requestDeleteProjectRow(project!)
                           : undefined
                 }
                 deleteLabel={
@@ -810,7 +931,7 @@ export function ProjectsOverview() {
                             <EmptyState
                                 icon={<OpenProjectSvgIcon />}
                                 title="Projects"
-                                description="Upload documents into projects and to commence chats and tabular reviews with them."
+                                description={`${ADD_WORD} documents into projects and to commence chats and tabular reviews with them.`}
                                 action={
                                     <PillButtonUI
                                         tone="black"
@@ -977,7 +1098,7 @@ export function ProjectsOverview() {
                                             onDelete={
                                                 canManage
                                                     ? () =>
-                                                          handleDeleteProjectRow(
+                                                          requestDeleteProjectRow(
                                                               project,
                                                           )
                                                     : undefined
@@ -1001,8 +1122,10 @@ export function ProjectsOverview() {
 
             <NewProjectModal
                 open={modalOpen}
+                initialFolder={droppedFolder}
                 onClose={(createdWithoutHandover) => {
                     setModalOpen(false);
+                    setDroppedFolder(null);
                     // A project created behind a failed grant or upload never
                     // arrived through onCreated: refetch so it is on the list
                     // the user lands back on, not only after a reload.
@@ -1040,6 +1163,35 @@ export function ProjectsOverview() {
                 onCancel={() => setConfirmDeleteAllOpen(false)}
                 onConfirm={() => void handleDeleteSelected()}
             />
+            {DESKTOP ? (
+                <>
+                    <ConfirmPopup
+                        open={!!desktopDelete}
+                        title={
+                            <span className="[overflow-wrap:anywhere]">
+                                {desktopDelete && "project" in desktopDelete
+                                    ? `Delete ${desktopDelete.project.name}?`
+                                    : desktopDelete?.ids.length === 1
+                                      ? "Delete 1 project?"
+                                      : `Delete ${desktopDelete?.ids.length ?? 0} projects?`}
+                            </span>
+                        }
+                        message={
+                            desktopDelete && "project" in desktopDelete
+                                ? projectDeleteMessage(desktopDelete.folder)
+                                : projectsDeleteMessage()
+                        }
+                        confirmLabel="Delete"
+                        confirmVariant="danger"
+                        onCancel={() => setDesktopDelete(null)}
+                        onConfirm={confirmDesktopDelete}
+                    />
+                    <UploadOverlay
+                        open={folderDragging}
+                        label="Drop a folder here to make a project from it"
+                    />
+                </>
+            ) : null}
         </OpenPage>
     );
 }

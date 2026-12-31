@@ -1,3 +1,4 @@
+import { ADDED_WORD_LOWER, DOCUMENT_ADD_OPERATION } from "@/app/lib/documentWording";
 import type { AuditEvent, OrgPrivateContentKind } from "@/app/lib/mikeApi";
 import { PERSONAL_WORKSPACE_LABEL } from "@/app/contexts/WorkspaceContext";
 
@@ -77,7 +78,7 @@ export const ACTION_LABELS: Record<string, string> = {
   "org.data.deleted": "Organization data deleted",
   "chat.message": "Chat message sent",
   "project.created": "Project created",
-  "document.uploaded": "Document uploaded",
+  "document.uploaded": `Document ${ADDED_WORD_LOWER}`,
   "document.generated": "Document generated",
   "document.edited": "Document edited",
   "skill.applied": "Skill applied",
@@ -123,7 +124,7 @@ export function auditAction(event: AuditEvent): string {
   if (event.status === "completed") return label;
   const operations: Record<string, string> = {
     "chat.message": "Chat message",
-    "document.uploaded": "Document upload",
+    "document.uploaded": DOCUMENT_ADD_OPERATION,
     "document.generated": "Document generation",
     "document.edited": "Document edit",
     "skill.applied": "Skill application",
@@ -314,7 +315,7 @@ export function auditSummary(event: AuditEvent, personal: boolean): string {
     event.action === "org.invite.resent"
   )
     return `${actor} ${event.action.endsWith("resent") ? "resent an invitation to" : "invited"} ${name}.`;
-  if (event.action === "document.uploaded") return `${actor} uploaded ${name}.`;
+  if (event.action === "document.uploaded") return `${actor} ${ADDED_WORD_LOWER} ${name}.`;
   if (event.action === "document.edited") return `${actor} edited ${name}.`;
   if (event.action === "document.generated")
     return `${actor} generated ${name}.`;

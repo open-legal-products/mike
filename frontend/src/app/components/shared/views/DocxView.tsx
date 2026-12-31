@@ -12,10 +12,17 @@ import type { DocxCloseGuard, DocxMode, DocxSaveState, DocxSurface } from "./Doc
 import type { CitationQuote } from "../types";
 import { WarningPopup } from "@/app/components/popups/WarningPopup";
 import { viewRoundingClass, type ViewRounding } from "./viewRounding";
+import { documentFileActionLabel, showDocumentFileOr } from "@/app/lib/documentFileActions";
+import { DESKTOP } from "@/app/lib/target";
 
 const DocxRenderer = lazy(() => import("./EigenpalDocxRenderer"));
-const RENDER_ERROR = "This document could not be displayed. Please download it to view it.";
-const OPEN_ERROR = "This document can't be displayed here. Download it to open it in Word.";
+// Desktop: the document is a file in the folder already; it is opened from there.
+const RENDER_ERROR = DESKTOP
+    ? "This document could not be displayed. Open it in Word to view it."
+    : "This document could not be displayed. Please download it to view it.";
+const OPEN_ERROR = DESKTOP
+    ? "This document can't be displayed here. Open it in Word instead."
+    : "This document can't be displayed here. Download it to open it in Word.";
 const DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 function downloadDocx(bytes: ArrayBuffer, filename?: string) {
@@ -323,8 +330,14 @@ function DocxViewContent(props: Props & { onAdoptVersion: (versionId: string) =>
                 title="Couldn't open this document"
                 message={OPEN_ERROR}
                 primaryAction={{
-                    label: "Download",
-                    onClick: () => { if (refusedBytes) downloadDocx(refusedBytes, props.filename); },
+                    // A template has no file in a folder (it is shown from a URL).
+                    label: displayUrl ? "Download" : documentFileActionLabel(),
+                    onClick: () => {
+                        if (!refusedBytes) return;
+                        const download = () => downloadDocx(refusedBytes, props.filename);
+                        if (!DESKTOP || displayUrl) download();
+                        else void showDocumentFileOr({ documentId, versionId }, download);
+                    },
                 }}
                 onClose={() => setDismissedKey(renderKey)}
             />

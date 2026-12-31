@@ -134,6 +134,16 @@ import {
     partitionSupportedDocumentFiles,
 } from "@/app/lib/documentUploadValidation";
 import { appendMissingById } from "@/app/lib/idCollections";
+import { DESKTOP } from "@/app/lib/target";
+import {
+    ADD_WORD_LOWER,
+    ADDED_WORD_LOWER,
+    moveDocumentsToTrashQuestion,
+    moveFolderToTrashQuestion,
+    moveToTrashLabels,
+} from "@/app/lib/documentWording";
+import { notifyDocumentsAdded } from "@/app/lib/documentFileActions";
+import { useLocalFileChanges } from "@/app/hooks/useLocalFileChanges";
 import { createFrameBatcher } from "@/app/lib/frameBatcher";
 
 interface Props {
@@ -397,6 +407,10 @@ export default function ProjectAssistantChatPage({ params }: Props) {
         };
     }, [projectId]);
     useProjectDocumentRefresh(refreshProject, activeTabId);
+    // Desktop: a file added, renamed, moved or removed in the project's
+    // folder shows in the explorer. `refreshProject` is the quiet reload:
+    // it keeps the tree on screen and says nothing if it fails.
+    useLocalFileChanges({ project: projectId }, () => void refreshProject());
 
     useEffect(() => {
         let cancelled = false;
@@ -716,7 +730,7 @@ export default function ProjectAssistantChatPage({ params }: Props) {
         if (!canEditContent) {
             // Only accuse somebody of lacking a role once we know they do.
             if (projectRole) {
-                setEditorGateAction("upload documents to this project");
+                setEditorGateAction(`${ADD_WORD_LOWER} documents to this project`);
             }
             return;
         }
@@ -852,6 +866,7 @@ export default function ProjectAssistantChatPage({ params }: Props) {
                     : [],
             );
             addUploadedDocuments(uploaded);
+            notifyDocumentsAdded(uploaded);
             if (openInViewer) uploaded.forEach(handleDocClick);
             // Per-file outcomes, not an all-or-nothing batch: the files that
             // landed stay in the tree and the ones that did not are named.
@@ -874,7 +889,7 @@ export default function ProjectAssistantChatPage({ params }: Props) {
                         ? failedUploadMessage(err.outcomes)
                         : userFacingApiError(
                               err,
-                              "Files could not be uploaded. Please try again.",
+                              `Files could not be ${ADDED_WORD_LOWER}. Please try again.`,
                           ),
                 ),
             );
@@ -1346,6 +1361,9 @@ export default function ProjectAssistantChatPage({ params }: Props) {
         onActionError: reportChatActionError,
     };
 
+    // Desktop: Delete moves the file or folder to the Trash.
+    const trashLabels = moveToTrashLabels();
+
     return (
         // From md up the sidebar's own margin keeps it 8px away.
         <div
@@ -1509,7 +1527,7 @@ export default function ProjectAssistantChatPage({ params }: Props) {
                             {explorerDragOver && (
                                 <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
                                     <p className="text-xs text-blue-500 font-medium">
-                                        Drop to upload
+                                        Drop to {ADD_WORD_LOWER}
                                     </p>
                                 </div>
                             )}
@@ -1704,9 +1722,18 @@ export default function ProjectAssistantChatPage({ params }: Props) {
             {documentViewers.confirmation}
             <ConfirmPopup
                 open={!!deleteTarget}
-                title="Delete file?"
-                message={`Delete “${deleteTarget?.filename ?? "this file"}” and its versions, including any unsaved edits? This cannot be undone.`}
-                confirmLabel="Delete file"
+                title={
+                    DESKTOP && deleteTarget
+                        ? moveDocumentsToTrashQuestion([deleteTarget.filename])
+                        : "Delete file?"
+                }
+                message={
+                    DESKTOP
+                        ? undefined
+                        : `Delete “${deleteTarget?.filename ?? "this file"}” and its versions, including any unsaved edits? This cannot be undone.`
+                }
+                confirmLabel={DESKTOP ? trashLabels.confirm : "Delete file"}
+                confirmLoadingLabel={DESKTOP ? trashLabels.loading : undefined}
                 confirmVariant="danger"
                 confirmStatus={deletingDocument ? "loading" : "idle"}
                 confirmDisabled={!canEditContent}
@@ -1778,7 +1805,7 @@ export default function ProjectAssistantChatPage({ params }: Props) {
             <WarningPopup
                 open={!!uploadWarning}
                 onClose={() => setUploadWarning(null)}
-                title="Some files were not uploaded"
+                title={`Some files were not ${ADDED_WORD_LOWER}`}
                 message={uploadWarning ?? ""}
             />
             <WarningPopup
@@ -1846,9 +1873,13 @@ export default function ProjectAssistantChatPage({ params }: Props) {
             />
             <ConfirmPopup
                 open={!!pendingDeleteFolder}
-                title="Delete folder?"
+                title={
+                    DESKTOP && pendingDeleteFolder
+                        ? moveFolderToTrashQuestion(pendingDeleteFolder.folder.name)
+                        : "Delete folder?"
+                }
                 message={
-                    pendingDeleteFolder ? (
+                    pendingDeleteFolder && !DESKTOP ? (
                         <div className="space-y-2">
                             <p>
                                 This will permanently delete{" "}
@@ -1883,7 +1914,9 @@ export default function ProjectAssistantChatPage({ params }: Props) {
                         </div>
                     ) : undefined
                 }
-                confirmLabel="Delete"
+                confirmLabel={DESKTOP ? trashLabels.confirm : "Delete"}
+                confirmLoadingLabel={DESKTOP ? trashLabels.loading : undefined}
+                confirmCompleteLabel={DESKTOP ? trashLabels.complete : undefined}
                 confirmVariant="danger"
                 confirmStatus={
                     pendingDeleteFolderStatus === "deleting"

@@ -60,6 +60,21 @@ import {
 } from "@/app/components/sharing";
 import { DESKTOP } from "@/app/lib/target";
 import {
+    ADD_WORD,
+    ADD_WORD_LOWER,
+    ADDED_WORD_LOWER,
+    ADDING_WORD,
+    moveDocumentsToTrashQuestion,
+    moveFolderToTrashQuestion,
+    moveItemsToTrashQuestion,
+    moveToTrashLabels,
+} from "@/app/lib/documentWording";
+import {
+    notifyDocumentsAdded,
+    showDocumentFileIfCurrent,
+    showDocumentFileOr,
+} from "@/app/lib/documentFileActions";
+import {
     creatorScopedAllowed,
     type Capability,
 } from "@/app/lib/permissions";
@@ -291,6 +306,12 @@ interface DocTableProps {
     catalog?: DocTableCatalog;
     /** Adds a Creator column; the project directory shows who added each row. */
     showCreator?: boolean;
+    /**
+     * Desktop: false when these documents are not files in one of the
+     * person's folders (templates are Mike's own). Their Download stays a
+     * download and their Delete does not go by way of the Trash.
+     */
+    filesOnDisk?: boolean;
 }
 
 export interface DocTableCatalog {
@@ -406,8 +427,8 @@ function ProjectTableLoading({ showCreator }: { showCreator: boolean }) {
 
 function UploadingTrailingLabel() {
     return (
-        <span role="status" aria-label="Uploading">
-            <span aria-hidden="true">Uploading</span>
+        <span role="status" aria-label={ADDING_WORD}>
+            <span aria-hidden="true">{ADDING_WORD}</span>
             <span aria-hidden="true" className="uploading-ellipsis">
                 <span className="uploading-ellipsis-one">.</span>
                 <span className="uploading-ellipsis-two">..</span>
@@ -458,9 +479,13 @@ export function DocTable({
     defaultSort = null,
     catalog,
     showCreator: creatorRequested = false,
+    filesOnDisk = true,
 }: DocTableProps) {
     // The desktop app's documents are all one person's.
     const showCreator = !DESKTOP && creatorRequested;
+    // Desktop: each document is a file in the Library folder or a project's,
+    // so Download shows it there and Delete moves it to the Trash.
+    const localFiles = DESKTOP && !catalog && filesOnDisk;
     const [addDocsOpen, setAddDocsOpen] = useState(false);
     const { user } = useAuth();
     const ownProfile = useOptionalUserProfile()?.profile;
@@ -702,7 +727,7 @@ export function DocTable({
             // could not help. And no "ask …" line, for the same reason.
             setOwnerOnlyAction({
                 title: "Uploader only",
-                message: `Only the person who uploaded this document can ${action}.`,
+                message: `Only the person who ${ADDED_WORD_LOWER} this document can ${action}.`,
             });
             return false;
         }
@@ -715,13 +740,13 @@ export function DocTable({
 
     async function submitNewVersion(doc: Document, file: File, filename: string) {
         // Same tier as the server's POST /versions guard (content.edit).
-        if (!requireCapability("content.edit", "upload a new version", "editor"))
+        if (!requireCapability("content.edit", `${ADD_WORD_LOWER} a new version`, "editor"))
             return;
         try {
             await uploadDocumentVersion(doc.id, file, filename);
         } catch (e) {
             notifyError(e, {
-                action: "upload the new version",
+                action: `${ADD_WORD_LOWER} the new version`,
                 supportNote: `Document ${doc.filename}`,
                 onRetry: () => {
                     void submitNewVersion(doc, file, filename);
@@ -1513,7 +1538,8 @@ export function DocTable({
             return;
         }
         const versionCount = versionsByDocId.get(doc.id)?.versions.length ?? currentVersionNumber(doc) ?? 1;
-        if (versionCount <= 1) {
+        // Desktop: Delete moves the file to the Trash, and always asks first.
+        if (!localFiles && versionCount <= 1) {
             // No confirmation dialog owns this failure, so surface it here
             // instead of letting the rethrow become an unhandled rejection and
             // the row reappear with no explanation.
@@ -1620,7 +1646,7 @@ export function DocTable({
     function refuseDocumentDelete(action: string) {
         setOwnerOnlyAction({
             title: "Uploader only",
-            message: `Only the person who uploaded this document can ${action}.`,
+            message: `Only the person who ${ADDED_WORD_LOWER} this document can ${action}.`,
         });
     }
 
@@ -1672,10 +1698,10 @@ export function DocTable({
         ) {
             notifyError(
                 new UserVisibleError(
-                    `You can upload up to ${MAX_DOCUMENTS_PER_DIRECTORY_UPLOAD} supported documents at a time. Nothing was uploaded.`,
+                    `You can ${ADD_WORD_LOWER} up to ${MAX_DOCUMENTS_PER_DIRECTORY_UPLOAD} supported documents at a time. Nothing was ${ADDED_WORD_LOWER}.`,
                     { kind: "validation" },
                 ),
-                { action: "upload these files" },
+                { action: `${ADD_WORD_LOWER} these files` },
             );
             return;
         }
@@ -1890,6 +1916,7 @@ export function DocTable({
                 );
             }
             handleDocsSelected(uploaded);
+            if (localFiles) notifyDocumentsAdded(uploaded);
             const failedCount = supportedEntries.length - uploaded.length;
             if (failedCount > 0) {
                 const outcomes = [
@@ -1900,7 +1927,7 @@ export function DocTable({
                 notifyPartialFailure(
                     failedUploadMessage(outcomes),
                     {
-                        action: "upload every file",
+                        action: `${ADD_WORD_LOWER} every file`,
                         // Storage failures were reported per part by the API
                         // client; a file the server never finished is what is
                         // left to report under the upload flow.
@@ -1938,9 +1965,8 @@ export function DocTable({
                       })
                     : err,
                 {
-                    action: "upload these files",
-                    fallback:
-                        "This folder could not be uploaded. Please try again.",
+                    action: `${ADD_WORD_LOWER} these files`,
+                    fallback: `This folder could not be ${ADDED_WORD_LOWER}. Please try again.`,
                     onRetry:
                         retryEntries.length > 0
                             ? () => {
@@ -1982,7 +2008,7 @@ export function DocTable({
         } catch (error) {
             notifyError(
                 new UserVisibleError(
-                    "This folder could not be read. Try selecting it with Upload folder instead.",
+                    `This folder could not be read. Try selecting it with ${ADD_WORD} folder instead.`,
                     { kind: "unknown", cause: error },
                 ),
                 { action: "read the dropped folder" },
@@ -2045,7 +2071,7 @@ export function DocTable({
         if (files.length === 0) return;
         // Same tier as the server's POST /versions guard (content.edit) —
         // without it an org viewer's drop fails into console.error only.
-        if (!requireCapability("content.edit", "upload a new version", "editor"))
+        if (!requireCapability("content.edit", `${ADD_WORD_LOWER} a new version`, "editor"))
             return;
         const { supported, unsupported } = partitionSupportedDocumentFiles(files);
         setDocumentUploadWarning(formatUnsupportedDocumentWarning(unsupported));
@@ -2065,8 +2091,8 @@ export function DocTable({
             } catch (err) {
                 const remaining = supported.slice(landed);
                 notifyError(err, {
-                    action: "upload the new version",
-                    fallback: "This version could not be uploaded. Try again.",
+                    action: `${ADD_WORD_LOWER} the new version`,
+                    fallback: `This version could not be ${ADDED_WORD_LOWER}. Try again.`,
                     supportNote: `Document ${doc.filename}`,
                     onRetry: () => {
                         void handleDropDocumentVersions(doc, remaining);
@@ -2953,6 +2979,7 @@ export function DocTable({
                                                             }}
                                                             renameLabel="Rename document"
                                                             onDownload={() => downloadDoc(doc.id)}
+                                                            downloadShowsFile={localFiles}
                                                             onShowAllVersions={
                                                                 hasVersions && !isVersionsOpen
                                                                     ? () => void toggleVersions(doc.id)
@@ -3271,14 +3298,20 @@ export function DocTable({
         [docs, documents, documentById],
     );
     const downloadDoc = useCallback(async (docId: string) => {
-        const { url, filename } = catalog
-            ? catalog.resolveDocumentUrl(docId)
-            : await getDocumentUrl(docId);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = filename;
-        a.click();
-    }, [catalog]);
+        const download = async () => {
+            const { url, filename } = catalog
+                ? catalog.resolveDocumentUrl(docId)
+                : await getDocumentUrl(docId);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = filename;
+            a.click();
+        };
+        // Desktop: the document is a file in the folder already, so it is
+        // shown there. A catalog's rows are Mike's own and have no file.
+        if (!localFiles) return download();
+        await showDocumentFileOr({ documentId: docId }, download);
+    }, [catalog, localFiles]);
 
     const selectedFolderRootIds = useMemo(
         () => folderSelectionRootIds(folders, selectedFolderIds),
@@ -3324,6 +3357,17 @@ export function DocTable({
 
     const handleDownloadSelectedDocs = useCallback(async () => {
         try {
+            // Desktop: the selection is files in the folder already. Finder
+            // opens on the first of them; with no file to show, the archive
+            // below is the fallback.
+            const firstSelectedDocId =
+                selectedStandaloneDocIds[0] ?? selectedFolderDocumentIds[0];
+            if (
+                localFiles &&
+                firstSelectedDocId &&
+                (await showDocumentFileIfCurrent(firstSelectedDocId))
+            )
+                return;
             if (
                 selectedStandaloneDocIds.length === 1 &&
                 selectedFolderRootIds.length === 0
@@ -3363,7 +3407,13 @@ export function DocTable({
                 },
             });
         }
-    }, [downloadDoc, selectedFolderRootIds, selectedStandaloneDocIds]);
+    }, [
+        downloadDoc,
+        localFiles,
+        selectedFolderDocumentIds,
+        selectedFolderRootIds,
+        selectedStandaloneDocIds,
+    ]);
 
     // Takes the ids explicitly so a "Retry" can re-run exactly the rows that
     // failed. Reading the selection again would resend the whole original
@@ -4150,6 +4200,7 @@ export function DocTable({
                     onClose={onClose}
                     onDeselect={clearCollectionSelection}
                     onDownload={handleDownloadSelectedDocs}
+                    downloadShowsFile={localFiles}
                     onRemoveFromFolder={
                         selectedStandaloneDocIds.some(
                             (id) => docById.get(id)?.folder_id,
@@ -4178,6 +4229,7 @@ export function DocTable({
                 }}
                 renameLabel="Rename document"
                 onDownload={() => downloadDoc(menuDoc.id)}
+                downloadShowsFile={localFiles}
                 onShowAllVersions={
                     menuDocHasVersions && !menuDocVersionsOpen
                         ? () => void toggleVersions(menuDoc.id)
@@ -4332,6 +4384,23 @@ export function DocTable({
     ]
         .filter(Boolean)
         .join(" and ");
+    // Desktop: Delete moves files and folders to the Trash, and every
+    // confirmation says so and names what goes.
+    const trashLabels = moveToTrashLabels();
+    const onlySelectedFolder =
+        selectedStandaloneDocIds.length === 0 && selectedFolderRootIds.length === 1
+            ? folderById.get(selectedFolderRootIds[0])
+            : undefined;
+    const trashSelectionQuestion =
+        selectedFolderIds.size === 0
+            ? moveDocumentsToTrashQuestion(
+                  selectedStandaloneDocIds.map(
+                      (id) => docById.get(id)?.filename ?? "this document",
+                  ),
+              )
+            : onlySelectedFolder
+              ? moveFolderToTrashQuestion(onlySelectedFolder.name)
+              : moveItemsToTrashQuestion(selectedDeleteSummary);
 
     return (
         <div
@@ -4374,7 +4443,7 @@ export function DocTable({
             />
             <UploadOverlay
                 open={isDraggingCollectionFiles}
-                label="Drop files or folders here to upload"
+                label={`Drop files or folders here to ${ADD_WORD_LOWER}`}
                 warning={documentUploadWarning}
                 onWarningClose={() => setDocumentUploadWarning(null)}
             />
@@ -4389,7 +4458,7 @@ export function DocTable({
                 title="Folder already exists"
                 message={
                     folderUploadConflict
-                        ? `A folder named “${folderUploadConflict.folderName}” already exists. This folder will be uploaded as “${folderUploadConflict.suggestedName}”.`
+                        ? `A folder named “${folderUploadConflict.folderName}” already exists. This folder will be ${ADDED_WORD_LOWER} as “${folderUploadConflict.suggestedName}”.`
                         : undefined
                 }
                 confirmLabel="Continue"
@@ -4399,8 +4468,12 @@ export function DocTable({
             />
             <ConfirmPopup
                 open={confirmDeleteAllOpen && !!selectionActions}
-                title="Delete selected items?"
-                message={
+                title={localFiles ? trashSelectionQuestion : "Delete selected items?"}
+                message={localFiles ? (
+                    selectedFolderIds.size > 0 && !onlySelectedFolder ? (
+                        "The documents in the folders go with them."
+                    ) : undefined
+                ) : (
                     <div className="space-y-2">
                         <p>
                             This will permanently delete{" "}
@@ -4420,8 +4493,8 @@ export function DocTable({
                             cannot be undone.
                         </p>
                     </div>
-                }
-                confirmLabel="Delete"
+                )}
+                confirmLabel={localFiles ? trashLabels.confirm : "Delete"}
                 confirmVariant="danger"
                 cancelLabel="Cancel"
                 onCancel={() => setConfirmDeleteAllOpen(false)}
@@ -4443,9 +4516,21 @@ export function DocTable({
             />
             <ConfirmPopup
                 open={!!pendingDeleteDoc}
-                title="Delete document?"
-                message={pendingDeleteDocMessage}
-                confirmLabel="Delete"
+                title={
+                    localFiles && pendingDeleteDoc
+                        ? moveDocumentsToTrashQuestion([pendingDeleteDoc.filename])
+                        : "Delete document?"
+                }
+                message={
+                    localFiles
+                        ? pendingDeleteDocVersionCount > 1
+                            ? "Its earlier versions are deleted."
+                            : undefined
+                        : pendingDeleteDocMessage
+                }
+                confirmLabel={localFiles ? trashLabels.confirm : "Delete"}
+                confirmLoadingLabel={localFiles ? trashLabels.loading : undefined}
+                confirmCompleteLabel={localFiles ? trashLabels.complete : undefined}
                 confirmVariant="danger"
                 confirmStatus={
                     pendingDeleteStatus === "deleting"
@@ -4464,9 +4549,15 @@ export function DocTable({
             />
             <ConfirmPopup
                 open={!!pendingDeleteFolder}
-                title="Delete folder?"
-                message={pendingDeleteFolderMessage}
-                confirmLabel="Delete"
+                title={
+                    localFiles && pendingDeleteFolder
+                        ? moveFolderToTrashQuestion(pendingDeleteFolder.folder.name)
+                        : "Delete folder?"
+                }
+                message={localFiles ? undefined : pendingDeleteFolderMessage}
+                confirmLabel={localFiles ? trashLabels.confirm : "Delete"}
+                confirmLoadingLabel={localFiles ? trashLabels.loading : undefined}
+                confirmCompleteLabel={localFiles ? trashLabels.complete : undefined}
                 confirmVariant="danger"
                 confirmStatus={
                     pendingDeleteFolderStatus === "deleting"
@@ -4611,7 +4702,7 @@ export function DocTable({
                                             <EmptyState
                                                 icon={<LibrarySkeuoIcon />}
                                                 title={emptyStateTitle}
-                                                description="Upload documents or drop files and folders here"
+                                                description={`${ADD_WORD} documents or drop files and folders here`}
                                                 action={
                                                     <div className="flex flex-wrap items-center gap-2">
                                                         <PillButtonUI
@@ -4645,7 +4736,7 @@ export function DocTable({
                                                                 openAddDocuments();
                                                             }}
                                                         >
-                                                            Upload
+                                                            {ADD_WORD}
                                                         </PillButtonUI>
                                                         {emptyStateSecondaryAction && (
                                                             <PillButtonUI
@@ -4913,6 +5004,7 @@ export function DocTable({
                                                                             }}
                                                                             renameLabel="Rename document"
                                                                             onDownload={() => downloadDoc(doc.id)}
+                                                                            downloadShowsFile={localFiles}
                                                                             onShowAllVersions={
                                                                                 hasVersions && !isVersionsOpen
                                                                                     ? () => void toggleVersions(doc.id)
@@ -5036,6 +5128,7 @@ export function DocTable({
                 }}
                 onLoadVersions={(docId) => loadDocumentVersions(docId)}
                 onSelectVersion={(versionId, label) => setViewingDocVersion({ id: versionId, label })}
+                fileOnDisk={localFiles}
                 onDownloadDocument={downloadDoc}
                 onDownloadVersion={downloadDocVersion}
                 onRenameVersion={handleRenameVersion}

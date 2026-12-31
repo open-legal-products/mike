@@ -1,3 +1,5 @@
+import { ADDED_WORD_LOWER } from "./documentWording";
+
 export type DocumentUploadEntry = {
     file: File;
     relativePath: string;
@@ -22,7 +24,7 @@ export function folderUploadProgressLabel(
     const uploadedCount = statuses.filter((status) =>
         ["uploaded", "processing", "completed"].includes(status),
     ).length;
-    return `${uploadedCount} of ${statuses.length} uploaded`;
+    return `${uploadedCount} of ${statuses.length} ${ADDED_WORD_LOWER}`;
 }
 
 export type DocumentUploadFolderPathResolution<TFolder> =
