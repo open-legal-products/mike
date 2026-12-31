@@ -26,20 +26,20 @@ export function getLocalFolders(): LocalFolders | null {
   return { folder, library: libraryRoot(), projects: projectsRoot(), exports: exportsRoot() };
 }
 
-/** Where a document's file is on this computer. */
+/** Where a document's file is on this computer, if it is a file in a folder. */
 export async function getDocumentPath(
   db: Db,
   args: { userId: string; documentId: string },
-): Promise<ServiceResult<{ path: string }>> {
+): Promise<ServiceResult<{ path: string | null }>> {
   const { data } = await db
     .from("documents")
     .select("id, local_path")
     .eq("id", args.documentId)
     .eq("user_id", args.userId)
     .maybeSingle();
-  const file = (data as { local_path?: string | null } | null)?.local_path;
-  if (!file) return failure("not_found", "Document not found");
-  return ok({ path: file });
+  if (!data) return failure("not_found", "Document not found");
+  // A document Mike keeps itself, a template for instance, has no file here.
+  return ok({ path: (data as { local_path?: string | null }).local_path ?? null });
 }
 
 export type ProjectFolder = {

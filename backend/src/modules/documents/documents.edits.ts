@@ -11,7 +11,9 @@ import { downloadFilenameForVersion, type Db } from "./documents.shared";
 import { updateDocumentVersion } from "./documents.lifecycle";
 import {
     FILE_CHANGED_ON_DISK,
+    FILE_IN_USE,
     localFileChangedSinceProposal,
+    localFileInUse,
     saveProposalAsCopy,
     settleLocalFileAfterResolution,
 } from "./documents.localFile";
@@ -155,6 +157,15 @@ async function resolveEditOnce(
             status: 409,
             code: FILE_CHANGED_ON_DISK,
             detail: "This document was changed outside Mike after the edit was proposed.",
+        };
+    }
+
+    if (mode === "accept" && (await localFileInUse(db, documentId))) {
+        return {
+            ok: false,
+            status: 409,
+            code: FILE_IN_USE,
+            detail: "This document cannot be changed while it is open in another program.",
         };
     }
 

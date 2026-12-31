@@ -868,22 +868,24 @@ async function filesRequest(pathname, init = {}) {
   return { ok: response.ok, status: response.status, body };
 }
 
-async function documentPath(documentId) {
-  if (typeof documentId !== "string" || !/^[0-9a-f-]{36}$/i.test(documentId)) return null;
+// A document of the person's own: `known` once the backend has answered for
+// it, `file` when it is a file in one of their folders.
+async function documentFile(documentId) {
+  if (typeof documentId !== "string" || !/^[0-9a-f-]{36}$/i.test(documentId)) return { known: false, file: null };
   const { ok, body } = await filesRequest(`/documents/${documentId}`);
-  return ok && typeof body?.path === "string" ? body.path : null;
+  return { known: ok, file: ok && typeof body?.path === "string" ? body.path : null };
 }
 
 async function projectFolder(projectId) {
   if (typeof projectId !== "string" || !/^[0-9a-f-]{36}$/i.test(projectId)) return null;
   const { ok, body } = await filesRequest(`/projects/${projectId}`);
-  return ok && typeof body?.folder === "string" ? body : null;
+  return ok && body ? body : null;
 }
 
 // Show in Finder / Show in Explorer.
 ipcMain.handle("mike:files-show", async (event, documentId) => {
   if (!fromTab(event)) return false;
-  const file = await documentPath(documentId);
+  const { file } = await documentFile(documentId);
   if (!file || !fs.existsSync(file)) return false;
   shell.showItemInFolder(file);
   return true;
@@ -892,9 +894,11 @@ ipcMain.handle("mike:files-show", async (event, documentId) => {
 // page has already asked, naming the document.
 ipcMain.handle("mike:files-trash", async (event, documentId) => {
   if (!fromTab(event)) return false;
-  const file = await documentPath(documentId);
-  if (!file) return false;
-  if (!fs.existsSync(file)) return true;
+  const { known, file } = await documentFile(documentId);
+  if (!known) return false;
+  // Nothing of the person's to move: a document Mike keeps itself, or a file
+  // that has already gone.
+  if (!file || !fs.existsSync(file)) return true;
   try {
     await shell.trashItem(file);
     return true;
@@ -909,7 +913,7 @@ ipcMain.handle("mike:files-trash-project", async (event, projectId) => {
   if (!fromTab(event)) return false;
   const project = await projectFolder(projectId);
   if (!project) return false;
-  if (project.kind !== "new" || !fs.existsSync(project.folder)) return true;
+  if (project.kind !== "new" || typeof project.folder !== "string" || !fs.existsSync(project.folder)) return true;
   try {
     await shell.trashItem(project.folder);
     return true;

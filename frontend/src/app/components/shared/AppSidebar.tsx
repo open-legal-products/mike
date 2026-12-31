@@ -33,11 +33,14 @@ import {
     DropdownContent,
     DropdownItem,
     DropdownTrigger,
-    WorkspaceMenuUI,
 } from "@mike/ui";
+import {
+    OrganizationAreaMenuItem,
+    WorkspaceSwitcher,
+} from "@/app/components/sharing";
+import { DESKTOP } from "@/app/lib/target";
 import { SidebarHeading } from "@/app/components/shared/SidebarHeading";
 import { SidebarLogo } from "@/app/components/shared/SidebarLogo";
-import { WorkspaceMenuIcon } from "@/app/components/shared/WorkspaceMenuIcon";
 import { SidebarProjectItem } from "@/app/components/shared/SidebarProjectItem";
 import {
     ChatSkeuoIcon,
@@ -48,7 +51,6 @@ import {
     TabularReviewCompleteIcon,
     SkillSkeuoIcon,
     PlaybookSkeuoIcon,
-    OrganizationSkeuoIcon,
     SettingsSkeuoIcon,
     SignOutSkeuoIcon,
 } from "@/app/components/shared/AppSidebarSkeuoIcons";
@@ -59,7 +61,6 @@ import { openedInNewTab } from "@/app/lib/desktopTab";
 import { useAssignLatest } from "@/app/hooks/useLatestRef";
 import type { Project } from "@/app/components/shared/types";
 import { cn } from "@/app/lib/utils";
-import { organizationAreaName } from "@/app/lib/organizationAreaName";
 import { useAssistantHistoryStatuses } from "@/app/hooks/useAssistantHistoryStatuses";
 import { useSidebarHistory } from "@/app/hooks/useSidebarHistory";
 import { useTabularHistoryStatuses } from "@/app/hooks/useTabularHistoryStatuses";
@@ -266,7 +267,9 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
     // The logo is where the workspace is switched; with no organization to
     // switch to, it is only the way home.
     const canSwitchWorkspace =
-        !!workspaceId && workspaceMenuOptions(organizations) !== null;
+        !DESKTOP &&
+        !!workspaceId &&
+        workspaceMenuOptions(organizations) !== null;
     const [recentProjects, setRecentProjects] = useState<Project[] | null>(
         null,
     );
@@ -466,6 +469,8 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
 
     const getDisplayName = () => {
         if (!profile) return "";
+        // The desktop app's account has no address of the person's own.
+        if (DESKTOP) return profile.displayName || "";
         return profile.displayName || user?.email?.split("@")[0] || "";
     };
 
@@ -475,6 +480,9 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
         ) ?? false;
 
     if (!user) return null;
+
+    // The desktop app's account has an internal address, which is not shown.
+    const accountEmail = DESKTOP ? undefined : user.email;
 
     // The logo and the workspace's name, at the top of the open sidebar,
     // with anything that follows the name (the switcher's chevron).
@@ -559,50 +567,19 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
                     {isOpen && (
                         <div className="min-w-0 flex-1">
                             {canSwitchWorkspace ? (
-                                <Dropdown>
-                                    <DropdownTrigger asChild>
-                                        {/* Reaches the sidebar's inner edge, its
-                                            own padding keeping the logo 6px in,
-                                            so the menu opens from that edge. */}
-                                        <button
-                                            type="button"
-                                            aria-label="Switch workspace"
-                                            title={sidebarHeading ?? undefined}
-                                            className="flex w-full min-w-0 items-center gap-1.5 px-1.5 text-left transition-opacity hover:opacity-80"
-                                        >
-                                            {renderSidebarMark(
-                                                <ChevronDown
-                                                    aria-hidden="true"
-                                                    className="h-3.5 w-3.5 text-gray-400"
-                                                />,
-                                            )}
-                                        </button>
-                                    </DropdownTrigger>
-                                    {/* As wide as the account menu: the sidebar's
-                                        inner width, which is this button plus
-                                        the 28px toggle and 4px gap beside it. */}
-                                    <DropdownContent
-                                        align="start"
-                                        className="w-[calc(var(--radix-dropdown-menu-trigger-width)+32px)] whitespace-nowrap"
-                                    >
-                                        <WorkspaceMenuUI
-                                            workspaceId={workspaceId}
-                                            organizations={organizations}
-                                            onSelect={switchWorkspace}
-                                            renderIcon={(option) => (
-                                                <WorkspaceMenuIcon
-                                                    organization={
-                                                        organizations?.find(
-                                                            (org) =>
-                                                                org.id ===
-                                                                option.id,
-                                                        ) ?? null
-                                                    }
-                                                />
-                                            )}
-                                        />
-                                    </DropdownContent>
-                                </Dropdown>
+                                <WorkspaceSwitcher
+                                    workspaceId={workspaceId}
+                                    organizations={organizations}
+                                    onSelect={switchWorkspace}
+                                    title={sidebarHeading ?? undefined}
+                                >
+                                    {renderSidebarMark(
+                                        <ChevronDown
+                                            aria-hidden="true"
+                                            className="h-3.5 w-3.5 text-gray-400"
+                                        />,
+                                    )}
+                                </WorkspaceSwitcher>
                             ) : (
                                 <Link
                                     href={WORKSPACE_HOME}
@@ -1013,9 +990,9 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
                                         ? LIQUID_GLASS_SELECTED_CLASS
                                         : LIQUID_GLASS_HOVER_CLASS,
                                 )}
-                                title={!isOpen ? user.email : undefined}
+                                title={!isOpen ? accountEmail : undefined}
                             >
-                                <UserAvatar photo={profile?.profilePhoto} name={profile?.displayName} email={user.email} className="h-5.5 w-5.5 text-[10px]" />
+                                <UserAvatar photo={profile?.profilePhoto} name={profile?.displayName} email={accountEmail} className="h-5.5 w-5.5 text-[10px]" />
                                 {isOpen && (
                                     <div
                                         className={`text-left flex-1 min-w-0 pl-2 flex items-center justify-between gap-2 ${
@@ -1054,29 +1031,25 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
                                   the organizations a person belongs to are
                                   listed under Settings. */}
                               {activeOrganization ? (
+                                  <OrganizationAreaMenuItem
+                                      organization={activeOrganization}
+                                      onOpen={(href) => router.push(href)}
+                                  />
+                              ) : null}
+                              {/* The desktop app signs its one account in
+                                  by itself, so there is nothing to sign
+                                  out of. */}
+                              {DESKTOP ? null : (
                                   <DropdownItem
-                                      onSelect={() =>
-                                          router.push(
-                                              `/organizations/${activeOrganization.id}/settings`,
-                                          )
-                                      }
+                                      onSelect={() => {
+                                          void handleSignOut();
+                                      }}
                                       className="h-8 gap-2 rounded-md px-2 py-2 text-sm font-medium text-gray-700 hover:text-gray-700 focus:text-gray-700 data-[selected=true]:text-gray-900 data-[selected=true]:hover:text-gray-900 data-[selected=true]:focus:text-gray-900"
                                   >
-                                      <OrganizationSkeuoIcon className="h-4 w-4 text-black" />
-                                      {organizationAreaName(
-                                          activeOrganization.role,
-                                      )}
+                                      <SignOutSkeuoIcon className="h-4 w-4 text-black" />
+                                      Sign out
                                   </DropdownItem>
-                              ) : null}
-                              <DropdownItem
-                                  onSelect={() => {
-                                      void handleSignOut();
-                                  }}
-                                  className="h-8 gap-2 rounded-md px-2 py-2 text-sm font-medium text-gray-700 hover:text-gray-700 focus:text-gray-700 data-[selected=true]:text-gray-900 data-[selected=true]:hover:text-gray-900 data-[selected=true]:focus:text-gray-900"
-                              >
-                                  <SignOutSkeuoIcon className="h-4 w-4 text-black" />
-                                  Sign out
-                              </DropdownItem>
+                              )}
                           </DropdownContent>
                         </Dropdown>
                     )}

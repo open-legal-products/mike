@@ -8,7 +8,8 @@ import {
     FieldLabel,
     FormTextInput,
 } from "@/app/components/ui/form-field";
-import { AccessVisibilityField } from "@/app/components/modals/AccessVisibilityField";
+import { AccessVisibilityField } from "@/app/components/sharing";
+import { DESKTOP } from "@/app/lib/target";
 import type {
     ContentVisibility,
     Project,
@@ -76,7 +77,8 @@ export function ProjectDetailsModal({
     ]);
 
     useEffect(() => {
-        if (!open) return;
+        // The desktop app has no organizations to name.
+        if (!open || DESKTOP) return;
         let cancelled = false;
         listOrgs()
             .then((rows) => {
@@ -162,7 +164,7 @@ export function ProjectDetailsModal({
             onClose={onClose}
             breadcrumbs={["Projects", project.name, "Details"]}
             secondaryAction={
-                onShareProject
+                !DESKTOP && onShareProject
                     ? {
                           label: "Share",
                           icon: <Users className="h-4 w-4" />,
@@ -242,18 +244,20 @@ export function ProjectDetailsModal({
                     />
                 </div>
 
-                <div>
-                    <FieldLabel htmlFor="project-details-org">
-                        Organisation
-                    </FieldLabel>
-                    <ModalSelect
-                        id="project-details-org"
-                        value={project.org_id ?? PERSONAL_WORKSPACE}
-                        onChange={() => undefined}
-                        disabled
-                        options={orgOptions}
-                    />
-                </div>
+                {DESKTOP ? null : (
+                    <div>
+                        <FieldLabel htmlFor="project-details-org">
+                            Organisation
+                        </FieldLabel>
+                        <ModalSelect
+                            id="project-details-org"
+                            value={project.org_id ?? PERSONAL_WORKSPACE}
+                            onChange={() => undefined}
+                            disabled
+                            options={orgOptions}
+                        />
+                    </div>
+                )}
 
                 {project.org_id ? (
                     <AccessVisibilityField

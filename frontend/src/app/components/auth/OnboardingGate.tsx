@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { FullScreenLoader } from "@/app/components/shared/FullScreenLoader";
 import { useAuth } from "@/app/contexts/AuthContext";
 import { useUserProfile } from "@/app/contexts/UserProfileContext";
+import { DESKTOP } from "@/app/lib/target";
 
 export function OnboardingGate({ children }: { children: ReactNode }) {
     const pathname = usePathname();
@@ -32,8 +33,9 @@ export function OnboardingGate({ children }: { children: ReactNode }) {
 
     // Confirmed by email but left /signup/password without choosing one:
     // nothing else is reachable until the account has a password.
+    // The desktop app has no passwords and no page to choose one on.
     const needsPassword =
-        user?.passwordPending === true && !isAuthTransitionRoute;
+        !DESKTOP && user?.passwordPending === true && !isAuthTransitionRoute;
 
     useEffect(() => {
         if (needsPassword) {

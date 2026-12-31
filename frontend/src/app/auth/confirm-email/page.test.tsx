@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import ConfirmEmailPage from "./page";
+import ConfirmEmailPage from "./page.web";
 
 const mocks = vi.hoisted(() => ({
     confirmEmailChange: vi.fn(),

@@ -10,7 +10,9 @@ import { useUserProfile } from "@/app/contexts/UserProfileContext";
 import { updateUserProfile } from "@/app/lib/mikeApi";
 import { FieldLabel } from "@/app/components/ui/form-field";
 import { describeError } from "@/app/lib/userFacingError";
-import { onboardingStepLabel, useInvitationsStep } from "@/app/onboarding/invitationsStep";
+import { useInvitationsStep } from "@/app/components/sharing";
+import { onboardingStepLabel } from "@/app/onboarding/stepLabel";
+import { DESKTOP } from "@/app/lib/target";
 
 export default function OnboardingProfilePage() {
     const router = useRouter();
@@ -63,7 +65,10 @@ function ProfileDetailsForm({
         try {
             await updateUserProfile({
                 displayName: displayName || null,
-                organisation: organisation.trim() || null,
+                // The desktop app does not ask for one.
+                ...(DESKTOP
+                    ? {}
+                    : { organisation: organisation.trim() || null }),
             });
             await reloadProfile();
             router.push("/onboarding/practice");
@@ -100,21 +105,23 @@ function ProfileDetailsForm({
                     />
                 </div>
 
-                <div>
-                    <FieldLabel htmlFor="organisation">
-                        Organisation
-                    </FieldLabel>
-                    <InputUI
-                        id="organisation"
-                        value={organisation}
-                        onChange={(event) =>
-                            setOrganisation(event.target.value)
-                        }
-                        maxLength={200}
-                        autoComplete="organization"
-                        className={`w-full ${authInputUIClassName}`}
-                    />
-                </div>
+                {DESKTOP ? null : (
+                    <div>
+                        <FieldLabel htmlFor="organisation">
+                            Organisation
+                        </FieldLabel>
+                        <InputUI
+                            id="organisation"
+                            value={organisation}
+                            onChange={(event) =>
+                                setOrganisation(event.target.value)
+                            }
+                            maxLength={200}
+                            autoComplete="organization"
+                            className={`w-full ${authInputUIClassName}`}
+                        />
+                    </div>
+                )}
 
                 {error && (
                     <div

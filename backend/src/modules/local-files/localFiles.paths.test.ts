@@ -15,8 +15,11 @@ describe("names", () => {
   });
 
   it("takes out what Windows refuses", () => {
-    expect(safeName('Smith v. Jones: "final"?.docx')).toBe("Smith v. Jones final.docx");
-    expect(safeName("a/b\\c.pdf")).toBe("a b c.pdf");
+    expect(safeName('Smith v. Jones: "final"?.docx')).toBe("Smith v. Jones - final.docx");
+    expect(safeName("a/b\\c.pdf")).toBe("a - b - c.pdf");
+    expect(safeName("Smith / Jones: lease")).toBe("Smith - Jones - lease");
+    expect(safeName("Lease:.pdf")).toBe("Lease.pdf");
+    expect(safeName("/Lease/")).toBe("Lease");
     expect(safeName("notes.  ")).toBe("notes");
     expect(safeName("CON.docx")).toBe("_CON.docx");
     expect(safeName("   ")).toBe("Untitled");

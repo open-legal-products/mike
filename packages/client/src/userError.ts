@@ -216,6 +216,7 @@ export const CODE_KINDS: Readonly<Record<string, UserErrorKind>> = {
     access_inherited: "conflict",
     setup_complete: "conflict",
     file_changed_on_disk: "conflict",
+    file_in_use: "conflict",
     folder_refused: "validation",
     signup_email_not_configured: "forbidden",
     email_links_unavailable: "forbidden",

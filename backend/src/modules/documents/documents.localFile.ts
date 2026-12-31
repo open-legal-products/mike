@@ -27,6 +27,7 @@ import { activateDocumentVersion, updateDocumentVersion } from "./documents.life
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 export const FILE_CHANGED_ON_DISK = "file_changed_on_disk";
+export const FILE_IN_USE = "file_in_use";
 
 type LocalDocument = {
   local_storage_key: string | null;
@@ -101,6 +102,26 @@ export async function localFileChangedSinceProposal(db: Db, documentId: string):
   // Gone counts as changed: there is no file to apply the change to.
   if (!bytes) return true;
   return contentSha256(bytes) !== document.local_edit_base_sha256;
+}
+
+/**
+ * Whether the document's file cannot be written just now. Word on Windows
+ * holds a document it has open, and a file can be marked read-only; either
+ * way the accepted change waits rather than being recorded and not written.
+ */
+export async function localFileInUse(db: Db, documentId: string): Promise<boolean> {
+  const document = await localDocument(db, documentId);
+  if (!document) return false;
+  const file = localFilePath(document.local_storage_key!) ?? document.local_path;
+  if (!file) return false;
+  try {
+    const handle = await fs.open(file, "r+");
+    await handle.close();
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "EBUSY" || code === "EPERM" || code === "EACCES";
+  }
 }
 
 /**

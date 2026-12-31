@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import AuthCallbackPage from "./page";
+import AuthCallbackPage from "./page.web";
 
 const { exchangeAuthCode, getAuthSession, refreshSession, router, params } =
     vi.hoisted(() => ({

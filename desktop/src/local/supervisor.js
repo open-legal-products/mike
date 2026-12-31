@@ -16,6 +16,7 @@ const { spawn, spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const http = require("http");
+const net = require("net");
 const {
   PORTS,
   FRONTEND_URL,
@@ -94,6 +95,31 @@ async function waitFor(name, probe, { timeoutMs = 60_000, intervalMs = 400 } = {
     await sleep(intervalMs);
   }
   throw new Error(`timed out waiting for ${name}${lastErr ? `: ${lastErr.message}` : ""}`);
+}
+
+// Whether something already answers on a local port. Each service is found
+// by its port alone, so a program already on it (a copy of Mike that did not
+// stop, say) would be taken for the service just started and answer in its
+// place. Starting is refused instead, with the port named.
+function portTaken(port) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ port, host: "127.0.0.1" });
+    const done = (taken) => {
+      socket.destroy();
+      resolve(taken);
+    };
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+    socket.setTimeout(1000, () => done(false));
+  });
+}
+
+async function requireFreePorts() {
+  for (const [name, port] of Object.entries(PORTS)) {
+    if (await portTaken(port)) {
+      throw new Error(`port ${port} (${name}) is in use by another program`);
+    }
+  }
 }
 
 function httpOk(url, allow = [200]) {
@@ -275,6 +301,7 @@ async function startLocalStack(app, status = () => {}, files = {}) {
   booting = true;
   aborted = false;
   try {
+    await requireFreePorts();
     // 1. Postgres
     hydratePgSymlinks(paths);
     initdbIfNeeded(paths, dirs, secrets, status);

@@ -6,6 +6,7 @@ export {
   stopLocalFiles,
   syncLocalFiles,
   noteAppChange,
+  localFilesRevisions,
   moveMikeFolder,
   relocateProjectFolder,
 } from "./localFiles.sync";

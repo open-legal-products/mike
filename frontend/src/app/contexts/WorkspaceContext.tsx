@@ -40,6 +40,7 @@ import {
     type SyncWorkspaceStorage,
 } from "@mike/client";
 import { useWorkspaceSelection } from "@mike/ui";
+import { DESKTOP } from "@/app/lib/target";
 
 // The rules (remembering, falling back, switching) are shared with the Word
 // add-in; re-exported so the app keeps importing them from here.
@@ -149,18 +150,27 @@ const browserStorage: SyncWorkspaceStorage = {
     setItem: (key, value) => window.localStorage.setItem(key, value),
 };
 
+// The desktop app has the personal workspace and no other: it reads no
+// organizations and remembers no choice.
+const noOrganizations = async (): Promise<Org[]> => [];
+const personalOnlyStorage: SyncWorkspaceStorage = {
+    getItem: () => null,
+    setItem: () => {},
+};
+const workspaceStorage = DESKTOP ? personalOnlyStorage : browserStorage;
+
 /**
  * The remembered workspace, or Personal. Exported for onboarding, which runs
  * outside the provider and wants to know which organization the person just
  * joined.
  */
 export function readStoredWorkspace(userId: string | undefined): string {
-    return readStoredWorkspaceNow(browserStorage, userId) ?? PERSONAL_WORKSPACE;
+    return readStoredWorkspaceNow(workspaceStorage, userId) ?? PERSONAL_WORKSPACE;
 }
 
 /** Also used during onboarding, before the app's WorkspaceProvider mounts. */
 export function storeWorkspace(userId: string | undefined, workspaceId: string) {
-    void storeWorkspaceIn(browserStorage, userId, workspaceId);
+    void storeWorkspaceIn(workspaceStorage, userId, workspaceId);
 }
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
@@ -175,8 +185,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         organizationsFailed,
     } = useWorkspaceSelection<Org>({
         userId,
-        listOrgs,
-        storage: browserStorage,
+        listOrgs: DESKTOP ? noOrganizations : listOrgs,
+        storage: workspaceStorage,
     });
 
     // Which providers the active organization can run. Held with the id it

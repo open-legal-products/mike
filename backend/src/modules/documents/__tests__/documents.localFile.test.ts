@@ -127,6 +127,23 @@ describe("a file changed outside Mike", () => {
   });
 });
 
+describe("a file that cannot be written just now", () => {
+  it("is not reported for an ordinary file", async () => {
+    const local = await load();
+    const { db } = scriptedDb([DOCUMENT(sha("original"))]);
+    expect(await local.localFileInUse(db, "doc-1")).toBe(false);
+  });
+
+  // Root may write a read-only file, so there is nothing to see as root.
+  it.skipIf(process.getuid?.() === 0)("is reported for a read-only file", async () => {
+    const local = await load();
+    await fs.chmod(file, 0o444);
+    const { db } = scriptedDb([DOCUMENT(sha("original"))]);
+    expect(await local.localFileInUse(db, "doc-1")).toBe(true);
+    await fs.chmod(file, 0o644);
+  });
+});
+
 describe("accepting", () => {
   it("writes the accepted change into the file and leaves undecided ones out", async () => {
     const local = await load();

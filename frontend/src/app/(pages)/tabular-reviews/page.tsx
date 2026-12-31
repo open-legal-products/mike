@@ -42,6 +42,7 @@ import {
 } from "@/app/lib/deleteTabularReviewsWithConcurrency";
 import { useQueryParamTab } from "@/app/hooks/useQueryParamTab";
 import { useIdSet } from "@/app/hooks/useIdSet";
+import { DESKTOP } from "@/app/lib/target";
 
 type ReviewScope = TabularReviewScope;
 
@@ -276,7 +277,8 @@ function TabularReviewsWorkspacePage({ workspace }: { workspace?: string }) {
         requiredRole: "owner" | "editor" = "owner",
     ) {
         setOwnerOnlyAction({ reviewId, action, requiredRole });
-        if (contactsByReviewId[reviewId]) return;
+        // The desktop app has nobody else to name.
+        if (DESKTOP || contactsByReviewId[reviewId]) return;
         void getTabularReviewPeople(reviewId)
             .then((people) => {
                 setContactsByReviewId((prev) => ({

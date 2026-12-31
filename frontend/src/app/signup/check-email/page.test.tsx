@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import SignupCheckEmailPage from "./page";
+import SignupCheckEmailPage from "./page.web";
 
 const { replace, useAuth } = vi.hoisted(() => ({
     replace: vi.fn(),

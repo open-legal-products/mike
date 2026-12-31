@@ -28,6 +28,7 @@ import {
 } from "@/app/components/settings/SettingsText";
 import { SettingsHeading } from "@/app/components/settings/SettingsHeading";
 import { SettingsRow } from "@/app/components/settings/SettingsRow";
+import { DESKTOP } from "@/app/lib/target";
 
 const isDev = process.env.NODE_ENV !== "production";
 const devLog = (...args: Parameters<typeof console.log>) => {
@@ -279,7 +280,8 @@ export default function SettingsPage() {
         </GlassCardUI>
       </section>
 
-      {/* Email */}
+      {/* Email. The desktop app's account has no address of the person's own. */}
+      {DESKTOP ? null : (
       <section className="space-y-3">
         <SettingsHeading id="email">Email</SettingsHeading>
         <GlassCardUI>
@@ -362,6 +364,7 @@ export default function SettingsPage() {
           </SettingsRow>
         </GlassCardUI>
       </section>
+      )}
 
       {/* Plan */}
       <section className="space-y-3">
@@ -383,7 +386,9 @@ export default function SettingsPage() {
             <div className="min-w-0 space-y-1">
               <SettingsLabel>Delete account</SettingsLabel>
               <SettingsDescription>
-                Permanently delete your account and personal workspace. Organization work follows the member removal policy.
+                {DESKTOP
+                  ? "Permanently delete your account and personal workspace."
+                  : "Permanently delete your account and personal workspace. Organization work follows the member removal policy."}
               </SettingsDescription>
             </div>
             <PillButtonUI
@@ -403,7 +408,11 @@ export default function SettingsPage() {
       <ConfirmPopup
         open={deleteConfirm}
         title="Delete account?"
-        message="This permanently deletes your account and personal workspace. In each organization, shared work without another owner transfers to a remaining organization owner. Unshared private work is retained for 30 days for organization owners to recover or delete. You must appoint another owner or delete any organization you solely own first."
+        message={
+          DESKTOP
+            ? "This permanently deletes your account and personal workspace."
+            : "This permanently deletes your account and personal workspace. In each organization, shared work without another owner transfers to a remaining organization owner. Unshared private work is retained for 30 days for organization owners to recover or delete. You must appoint another owner or delete any organization you solely own first."
+        }
         confirmLabel="Delete"
         confirmVariant="danger"
         confirmStatus={isDeleting ? "loading" : "idle"}

@@ -16,7 +16,8 @@ import {
 import { apiKeyStateFromStatus } from "@/app/lib/apiKeyState";
 import { getOrgApiKeys, listOrgs, type ApiKeyState } from "@/app/lib/mikeApi";
 import { PillButtonUI } from "@mike/ui";
-import { onboardingStepLabel, useInvitationsStep } from "@/app/onboarding/invitationsStep";
+import { useInvitationsStep } from "@/app/components/sharing";
+import { onboardingStepLabel } from "@/app/onboarding/stepLabel";
 
 export default function OnboardingModelsPage() {
     const router = useRouter();

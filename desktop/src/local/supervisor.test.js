@@ -69,6 +69,33 @@ test("a stop during boot ends the boot and leaves nothing running", {
   assert.deepEqual(fs.readdirSync(logs), ["postgres.log"], "no service starts after the stop");
 });
 
+// A service is found by its port. A program already on one (a copy of Mike
+// that did not stop) would answer for the service started beside it, and the
+// app would run against the wrong one without a sign of it.
+test("refuses to start when a local port is already in use, and starts nothing", async (t) => {
+  const { PORTS } = require("./config");
+  const net = require("node:net");
+  const squatter = net.createServer((socket) => socket.destroy());
+  await new Promise((resolve, reject) => {
+    squatter.once("error", reject);
+    squatter.listen(PORTS.frontend, "127.0.0.1", resolve);
+  });
+  t.after(() => new Promise((resolve) => squatter.close(resolve)));
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mike-supervisor-"));
+  const userData = path.join(tmp, "userData");
+  const originalResources = process.resourcesPath;
+  process.resourcesPath = path.join(tmp, "resources");
+  t.after(() => {
+    process.resourcesPath = originalResources;
+  });
+  const app = { isPackaged: true, getPath: () => userData };
+
+  await assert.rejects(startLocalStack(app), new RegExp(`port ${PORTS.frontend} \\(frontend\\) is in use`));
+  assert.equal(localStackActive(), false);
+  assert.deepEqual(fs.readdirSync(path.join(userData, "local", "logs")), [], "no service was started");
+});
+
 test("LibreOffice is looked for where each system installs it", () => {
   assert.deepEqual(sofficeCandidates("darwin", {}), ["/Applications/LibreOffice.app/Contents/MacOS/soffice"]);
   assert.deepEqual(

@@ -34,6 +34,8 @@ import { notifyProjectsChanged } from "@/app/lib/projectChanges";
 import type { RouterProfileLists } from "@mike/client";
 import { reportedUpstreamMessage, workspaceOrgId } from "@mike/client";
 import { announceChange, topicOfApiPath } from "./crossTab";
+import { trashDocumentFile, trashName, trashProjectFolder } from "./desktopFiles";
+import { UserVisibleError } from "@mike/client";
 import {
     reportApiFailure,
     reportGatewayLimit,
@@ -591,6 +593,8 @@ export async function createProject(
     org_id?: string,
     memory_enabled?: boolean,
     visibility?: ContentVisibility,
+    /** Desktop: a folder the person already has, to make the project from. */
+    folder?: string,
 ): Promise<Project> {
     const project = await apiRequest<Project>("projects.manage", "/projects", {
         method: "POST",
@@ -602,6 +606,7 @@ export async function createProject(
             org_id,
             memory_enabled,
             visibility,
+            folder,
         }),
     });
     notifyProjectsChanged();
@@ -1785,6 +1790,14 @@ export async function updateProject(
 }
 
 export async function deleteProject(projectId: string): Promise<void> {
+    // Desktop: a folder Mike made for the project goes to the Trash first.
+    // A folder the person already had is not touched.
+    if (!(await trashProjectFolder(projectId))) {
+        throw new UserVisibleError(
+            `The project's folder could not be moved to the ${trashName()}, so the project was not deleted.`,
+            { kind: "conflict" },
+        );
+    }
     await apiRequest("projects.manage", `/projects/${projectId}`, { method: "DELETE" });
     notifyProjectsChanged();
 }
@@ -3032,7 +3045,102 @@ export async function getDocument(documentId: string): Promise<Document> {
 }
 
 export async function deleteDocument(documentId: string): Promise<void> {
+    // Desktop: the document is a file of the person's, and Delete moves it
+    // to the Trash. It is never erased outright.
+    if (!(await trashDocumentFile(documentId))) {
+        throw new UserVisibleError(
+            `The file could not be moved to the ${trashName()}, so the document was not deleted.`,
+            { kind: "conflict" },
+        );
+    }
     await apiRequest("documents.directory", `/single-documents/${documentId}`, { method: "DELETE" });
+}
+
+// ---------------------------------------------------------------------------
+// Desktop: documents are files in the person's own folders
+// ---------------------------------------------------------------------------
+
+/** Where the Mike folder and its three parts are on this computer. */
+export interface LocalFolders {
+    folder: string;
+    library: string;
+    projects: string;
+    exports: string;
+}
+
+export async function getLocalFolders(): Promise<LocalFolders> {
+    return apiRequest<LocalFolders>("documents.directory", "/local-files");
+}
+
+/**
+ * A mark per folder that changes whenever Mike took in a change made on disk
+ * (see localFilesChanges.ts). It says that something changed, not what.
+ */
+export interface LocalFilesRevisions {
+    library: string;
+    projects: Record<string, string>;
+}
+
+export async function getLocalFilesRevisions(signal?: AbortSignal): Promise<LocalFilesRevisions> {
+    return apiRequest<LocalFilesRevisions>("documents.directory", "/local-files/revisions", { signal });
+}
+
+/** A project's folder, and how far reading its documents has got. */
+export interface ProjectFolderStatus {
+    folder: string | null;
+    /** `new`: Mike made the folder. `existing`: the person already had it. */
+    kind: "new" | "existing" | null;
+    /** The folder was moved, renamed or is on a drive that is not connected. */
+    missing: boolean;
+    documents: number;
+    read: number;
+    unreadable: number;
+}
+
+export async function getProjectFolderStatus(projectId: string): Promise<ProjectFolderStatus> {
+    return apiRequest<ProjectFolderStatus>(
+        "documents.directory",
+        `/local-files/projects/${encodeURIComponent(projectId)}`,
+    );
+}
+
+/** Why a folder cannot be a project. */
+export type FolderRefusal =
+    | { reason: "home" | "disk" | "system" | "mike_folder" | "not_found" }
+    | { reason: "inside_project" | "contains_project"; projectId: string; projectName: string };
+
+/** What a folder holds, counted before a project is made from it. */
+export type FolderSummary =
+    | { ok: true; folder: string; name: string; documents: number; folders: number; otherFiles: number }
+    | { ok: false; folder: string; refusal: FolderRefusal };
+
+export async function summarizeLocalFolder(path: string): Promise<FolderSummary> {
+    return apiRequest<FolderSummary>("projects.manage", "/local-files/folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path }),
+    });
+}
+
+/** Tell Mike where a project's folder is now, after it was moved. */
+export async function locateProjectFolder(projectId: string, path: string): Promise<{ folder: string }> {
+    return apiRequest("projects.manage", `/local-files/projects/${encodeURIComponent(projectId)}/locate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path }),
+    });
+}
+
+/**
+ * Keep the assistant's proposed edits as a new file beside the original,
+ * which is left as it is on disk.
+ */
+export async function saveDocumentEditsAsCopy(documentId: string): Promise<{ filename: string }> {
+    return apiRequest(
+        "documents.directory",
+        `/single-documents/${encodeURIComponent(documentId)}/edits/save-copy`,
+        { method: "POST" },
+    );
 }
 
 interface DocumentEditResolution {

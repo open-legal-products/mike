@@ -21,6 +21,7 @@ import { RowActions } from "@/app/components/shared/RowActions";
 import { HeaderActionsMenu } from "@/app/components/shared/HeaderActionsMenu";
 import { DocumentUploadMenu } from "@/app/components/shared/DocumentUploadMenu";
 import { tableTreeCellStyle } from "@/app/components/shared/TablePrimitive";
+import { DESKTOP } from "@/app/lib/target";
 
 export type ProjectWorkspaceSection =
     | "documents"
@@ -510,12 +511,16 @@ export function ProjectPageHeader({
                         onChange: onSearchChange,
                         placeholder: "Search…",
                     },
-                    {
-                        onClick: onOpenAccess,
-                        iconOnly: true,
-                        title: "Access",
-                        icon: <Users className="h-4 w-4" />,
-                    },
+                    ...(DESKTOP
+                        ? []
+                        : [
+                              {
+                                  onClick: onOpenAccess,
+                                  iconOnly: true,
+                                  title: "Access",
+                                  icon: <Users className="h-4 w-4" />,
+                              },
+                          ]),
                     {
                         type: "custom",
                         render: (

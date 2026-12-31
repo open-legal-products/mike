@@ -73,6 +73,12 @@ type State = {
 
 let state: State | null = null;
 
+// Counts of passes that changed something, by root. They outlive a stop and
+// start, and carry when this process began so a restart never repeats one.
+const STARTED = Date.now().toString(36);
+const revisions = new Map<string, number>();
+const LIBRARY_ROOT = "library";
+
 /** The one person this computer's Mike belongs to, once setup has made them. */
 async function localUserId(db: Db): Promise<string | null> {
   const { data } = await db
@@ -234,7 +240,7 @@ async function refreshRoots(current: State, userId: string): Promise<void> {
   const projects = await listProjects(current.db, userId);
   await settleProjectFolders(current.db, projects);
   const wanted = new Map<string, { dir: string; scope: FolderScope }>();
-  wanted.set("library", { dir: libraryRoot(), scope: { kind: "library", userId } });
+  wanted.set(LIBRARY_ROOT, { dir: libraryRoot(), scope: { kind: "library", userId } });
   for (const project of projects) {
     if (!project.local_folder) continue;
     wanted.set(project.id, {
@@ -280,7 +286,7 @@ async function rootsWithUnplaced(current: State, userId: string, now: number): P
     seen.add(row.id);
     if (!row.current_version_id) continue;
     if ((current.unplaced.get(row.id) ?? 0) > now) continue;
-    waiting.add(row.project_id ?? "library");
+    waiting.add(row.project_id ?? LIBRARY_ROOT);
   }
   for (const id of [...current.unplaced.keys()]) if (!seen.has(id)) current.unplaced.delete(id);
   return waiting;
@@ -322,6 +328,12 @@ async function pass(current: State, options: { everything: boolean }): Promise<v
     }
     root.lastPass = Date.now();
     root.again = result.again;
+    if (
+      result.rootMissing !== root.rootMissing ||
+      result.added + result.changed + result.moved + result.removed + result.placed > 0
+    ) {
+      revisions.set(root.id, (revisions.get(root.id) ?? 0) + 1);
+    }
     root.rootMissing = result.rootMissing;
     if (result.rootMissing) {
       root.watcher?.close();
@@ -411,6 +423,19 @@ export async function stopLocalFiles(): Promise<void> {
   if (current.settle) clearTimeout(current.settle);
   for (const root of current.roots.values()) root.watcher?.close();
   await current.running?.catch(() => {});
+}
+
+/**
+ * A number per folder that goes up each time a pass changed what the app
+ * holds for it. A page compares the number with the one it last saw to know
+ * that its list is out of date; it says nothing of what changed.
+ */
+export function localFilesRevisions(): { library: string; projects: Record<string, string> } {
+  const projects: Record<string, string> = {};
+  for (const [id, count] of revisions) {
+    if (id !== LIBRARY_ROOT) projects[id] = `${STARTED}.${count}`;
+  }
+  return { library: `${STARTED}.${revisions.get(LIBRARY_ROOT) ?? 0}`, projects };
 }
 
 /** Whether a project's folder could not be found on the last look. */

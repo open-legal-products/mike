@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import SetupPage from "./page";
+import SetupPage from "./page.web";
 import { AuthApiError } from "@/app/lib/authApi";
 
 const { setupFirstAccount, refreshSession, replace, push, signInOptions } = vi.hoisted(() => ({

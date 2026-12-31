@@ -17,6 +17,7 @@ import {
   getDocumentPath,
   getLocalFolders,
   getProjectFolder,
+  localFilesRevisions,
   moveMikeFolder,
   relocateProjectFolder,
   summarizeFolder,
@@ -39,6 +40,12 @@ localFilesRouter.get("/", asyncRoute(async (_req, res) => {
   if (!folders) return res.status(404).json({ code: "not_found", detail: "Not found" });
   return res.json(folders);
 }));
+
+// Asked every couple of seconds by an open page, so it reads nothing: the
+// counts are kept by the runner as it works.
+localFilesRouter.get("/revisions", (_req, res) => {
+  res.json(localFilesRevisions());
+});
 
 localFilesRouter.post("/sync", asyncRoute(async (_req, res) => {
   await syncLocalFiles({ everything: true });

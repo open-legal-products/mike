@@ -10,6 +10,7 @@ import { ORG_LOGO_ACCEPT, OrgLogoImageError, validateOrgLogoFile } from "@/app/l
 import { userFacingApiError } from "@/app/lib/userFacingError";
 import { SettingsRow } from "./SettingsRow";
 import { SettingsDescription, SettingsLabel } from "./SettingsText";
+import { DESKTOP } from "@/app/lib/target";
 
 /** Lets the current user choose, crop, replace, or remove a profile photo and displays recoverable save errors. */
 export function ProfilePhotoSettings() {
@@ -37,13 +38,18 @@ export function ProfilePhotoSettings() {
     }
   }
 
+  // The desktop account's address is not the person's own.
+  const accountEmail = DESKTOP ? undefined : user?.email;
+
   return (
     <SettingsRow>
       <div className="flex min-w-0 items-center gap-3">
-        <UserAvatar photo={profile?.profilePhoto} name={profile?.displayName} email={user?.email} className="h-11 w-11 text-base" />
+        <UserAvatar photo={profile?.profilePhoto} name={profile?.displayName} email={accountEmail} className="h-11 w-11 text-base" />
         <div className="min-w-0 space-y-1">
           <SettingsLabel>Profile photo</SettingsLabel>
-          <SettingsDescription>Shown beside your name when you share or work with others.</SettingsDescription>
+          {DESKTOP ? null : (
+            <SettingsDescription>Shown beside your name when you share or work with others.</SettingsDescription>
+          )}
           {error && !editing ? <p role="alert" className="text-xs text-red-600">{error}</p> : null}
         </div>
       </div>
@@ -72,7 +78,7 @@ export function ProfilePhotoSettings() {
       {editing ? <ImageCropModal
         file={file ?? undefined}
         imageUrl={profile?.profilePhoto}
-        name={profile?.displayName || user?.email || "You"}
+        name={profile?.displayName || accountEmail || "You"}
         variant="photo"
         saving={saving === "save"}
         removing={saving === "remove"}

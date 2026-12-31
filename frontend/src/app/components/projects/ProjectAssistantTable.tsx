@@ -36,12 +36,11 @@ import { ConfirmPopup } from "@/app/components/popups/ConfirmPopup";
 import {
     CreatorLabel,
     CreatorLabelSkeleton,
-} from "@/app/components/shared/CreatorLabel";
-import {
     PersonFilter,
     distinctPeople,
     localPeople,
-} from "@/app/components/shared/PersonFilter";
+} from "@/app/components/sharing";
+import { DESKTOP } from "@/app/lib/target";
 import { EmptyState } from "@/app/components/ui/empty-state";
 import { PillButtonUI } from "@mike/ui";
 import { ChatSkeuoIcon } from "@/app/components/shared/AppSidebarSkeuoIcons";
@@ -50,6 +49,10 @@ import { can, roleFrom } from "@/app/lib/permissions";
 import type { OwnerGate } from "./ProjectWorkspace";
 import { formatDate } from "./ProjectPageParts";
 import { useIdSet } from "@/app/hooks/useIdSet";
+
+// The first column after the name takes the row's spare width. The desktop
+// app has no Creator column, so Created is first there.
+const CREATED_COLUMN_CLASS = DESKTOP ? "ml-auto w-32" : "w-32";
 
 function creatorLabel(chat: Chat, currentUserId?: string | null) {
     if (currentUserId && chat.user_id === currentUserId) return "Me";
@@ -291,13 +294,15 @@ export function ProjectAssistantTable({
                         <span className="mr-1">Chats</span>
                         {!loading && nameFilterButton}
                     </TableStickyCell>
-                    <TableHeaderCell className="ml-auto w-32">
-                        <div className="flex items-center gap-1">
-                            <span>Creator</span>
-                            {!loading && creatorFilterButton}
-                        </div>
-                    </TableHeaderCell>
-                    <TableHeaderCell className="w-32">
+                    {DESKTOP ? null : (
+                        <TableHeaderCell className="ml-auto w-32">
+                            <div className="flex items-center gap-1">
+                                <span>Creator</span>
+                                {!loading && creatorFilterButton}
+                            </div>
+                        </TableHeaderCell>
+                    )}
+                    <TableHeaderCell className={CREATED_COLUMN_CLASS}>
                         <div className="flex items-center gap-1">
                             <span>Created</span>
                             {!loading && createdFilterButton}
@@ -389,14 +394,16 @@ export function ProjectAssistantTable({
                                 }
                                 onEditCancel={() => setRenamingChatId(null)}
                             />
-                            <TableCell className="ml-auto w-32">
-                                <CreatorLabel
-                                    label={creatorLabel(chat, currentUserId)}
-                                    photo={chat.creator_profile_photo}
-                                    name={chat.creator_display_name}
-                                />
-                            </TableCell>
-                            <TableCell className="w-32">
+                            {DESKTOP ? null : (
+                                <TableCell className="ml-auto w-32">
+                                    <CreatorLabel
+                                        label={creatorLabel(chat, currentUserId)}
+                                        photo={chat.creator_profile_photo}
+                                        name={chat.creator_display_name}
+                                    />
+                                </TableCell>
+                            )}
+                            <TableCell className={CREATED_COLUMN_CLASS}>
                                 {formatDate(chat.created_at)}
                             </TableCell>
                             <div
@@ -451,10 +458,12 @@ function ProjectAssistantLoadingRows() {
                             />
                         </div>
                     </TableStickyCell>
-                    <TableCell className="ml-auto w-32">
-                        <CreatorLabelSkeleton className="w-16" />
-                    </TableCell>
-                    <TableCell className="w-32">
+                    {DESKTOP ? null : (
+                        <TableCell className="ml-auto w-32">
+                            <CreatorLabelSkeleton className="w-16" />
+                        </TableCell>
+                    )}
+                    <TableCell className={CREATED_COLUMN_CLASS}>
                         <SkeletonLine className="w-16" />
                     </TableCell>
                     <TableCell className="w-8" />

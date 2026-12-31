@@ -6,7 +6,6 @@ import {
   SettingsLabel,
 } from "@/app/components/settings/SettingsText";
 import { GlassCardUI, PillButtonUI, ToggleSwitchUI } from "@mike/ui";
-import { ManagedByOrganization } from "@/app/components/settings/ManagedByOrganization";
 import { SettingsHeading } from "@/app/components/settings/SettingsHeading";
 import { SettingsRow } from "@/app/components/settings/SettingsRow";
 import {
@@ -16,7 +15,10 @@ import {
 import { useUserProfile } from "@/app/contexts/UserProfileContext";
 import { useOrgPreferencesSettings } from "@/app/hooks/useOrgPreferencesSettings";
 import { useWorkspaceSettingsScope } from "@/app/hooks/useWorkspaceSettingsScope";
-import { WorkspaceScopePending } from "@/app/components/settings/WorkspaceScopePending";
+import {
+  ManagedByOrganization,
+  WorkspaceScopePending,
+} from "@/app/components/sharing";
 import { notifyError } from "@/app/lib/userFacingError";
 
 /**

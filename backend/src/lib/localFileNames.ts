@@ -9,11 +9,21 @@ import path from "node:path";
 // Characters no Windows file name may hold (macOS refuses only "/" and ":",
 // but a name is kept the same on both so a folder can move between them).
 const FORBIDDEN = /[<>:"/\\|?*\u0000-\u001f]/g;
+// The ones that stand between two parts of a name: "Smith / Jones: lease"
+// is kept readable as "Smith - Jones - lease".
+const SEPARATOR = /\s*[/\\:|]+\s*(?=[^\s.])/g;
 const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
 /** A name for a file or folder that both macOS and Windows accept. */
 export function safeName(name: string, fallback = "Untitled"): string {
-  let cleaned = name.normalize("NFC").replace(FORBIDDEN, " ").replace(/\s+/g, " ").trim();
+  let cleaned = name
+    .normalize("NFC")
+    .trim()
+    .replace(/^[/\\:|\s]+/, "")
+    .replace(SEPARATOR, " - ")
+    .replace(FORBIDDEN, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   // Windows drops trailing dots and spaces without saying so.
   cleaned = cleaned.replace(/[. ]+$/, "");
   // A character taken out just before the extension leaves a space there.

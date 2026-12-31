@@ -303,14 +303,14 @@ try {
   const project = created.body;
   const projects = path.join(mike, "Projects");
   await shown("project folder made", async () => listing(projects), (names) => names.length === 1);
-  assert.deepEqual(listing(projects), ["Acme Globex merger"]);
-  fs.mkdirSync(path.join(projects, "Acme Globex merger", "Diligence"));
-  fs.writeFileSync(path.join(projects, "Acme Globex merger", "Diligence", "SPA.pdf"), pdf("Share purchase agreement."));
+  assert.deepEqual(listing(projects), ["Acme - Globex merger"]);
+  fs.mkdirSync(path.join(projects, "Acme - Globex merger", "Diligence"));
+  fs.writeFileSync(path.join(projects, "Acme - Globex merger", "Diligence", "SPA.pdf"), pdf("Share purchase agreement."));
   await shown("project document listed", () => projectDocuments(project.id), (names) => names.includes("SPA.pdf"));
   const folder = await api("GET", `/local-files/projects/${project.id}`);
   assert.equal(folder.body.kind, "new");
   assert.equal(folder.body.missing, false);
-  assert.equal(folder.body.folder, path.join(projects, "Acme Globex merger"));
+  assert.equal(folder.body.folder, path.join(projects, "Acme - Globex merger"));
 
   console.log("Its documents are read");
   await shown(
@@ -503,6 +503,19 @@ try {
     state.documents.find((document) => document.filename === "Kept (renamed while closed).pdf").id,
     kept.id,
   );
+
+  console.log("A page is told that a folder changed, not what changed");
+  const marks = (await api("GET", "/local-files/revisions")).body;
+  assert.equal(typeof marks.library, "string");
+  fs.writeFileSync(inLibrary("Another.pdf"), pdf("Another document."));
+  await shown(
+    "library marked as changed",
+    () => api("GET", "/local-files/revisions"),
+    (answer) => answer.body?.library && answer.body.library !== marks.library,
+  );
+  assert.deepEqual(Object.keys((await api("GET", "/local-files/revisions")).body).sort(), ["library", "projects"]);
+  fs.rmSync(inLibrary("Another.pdf"));
+  await shown("removal seen", library, (now) => !now.names.includes("Another.pdf"));
 
   console.log("Only the shell can move the Mike folder");
   const elsewhere = path.join(base, "elsewhere");

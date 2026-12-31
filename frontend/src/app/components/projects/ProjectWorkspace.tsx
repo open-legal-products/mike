@@ -41,7 +41,8 @@ import {
     PermissionDeniedPopup,
     type AccessContact,
 } from "@/app/components/popups/PermissionDeniedPopup";
-import { AccessModal } from "@/app/components/modals/AccessModal";
+import { AccessModal } from "@/app/components/sharing";
+import { DESKTOP } from "@/app/lib/target";
 import { notifyError } from "@/app/lib/userFacingError";
 import { useAssignLatest } from "@/app/hooks/useLatestRef";
 import { useAuth } from "@/app/contexts/AuthContext";
@@ -688,7 +689,7 @@ export function ProjectWorkspaceProvider({
                         onConfirm={() => void confirmProjectDelete()}
                     />
 
-                    {project && (
+                    {!DESKTOP && project && (
                         <AccessModal
                             open={accessModalOpen}
                             onClose={() => setAccessModalOpen(false)}
