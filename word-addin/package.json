@@ -81,6 +81,7 @@
     "proxy-addr": "2.0.8",
     "qs": "^6.15.4",
     "source-map-js": "1.2.2",
+    "tar": "8.2.3",
     "@modelcontextprotocol/sdk": "^1.32.0"
   }
 }
