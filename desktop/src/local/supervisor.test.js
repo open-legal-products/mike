@@ -102,6 +102,44 @@ test("refuses to start when a local port is already in use, and starts nothing",
   assert.deepEqual(fs.readdirSync(path.join(userData, "local", "logs")), [], "no service was started");
 });
 
+// The backend and the web server outlive an app that was killed, and hold the
+// ports the next start needs. The start ends the ones it wrote down, and
+// leaves alone a process that merely has a noted process id.
+test("services left by an app that was killed are ended before the next start", async (t) => {
+  const { PORTS } = require("./config");
+  const listener = spawn(process.execPath, ["-e",
+    `require("node:net").createServer(() => {}).listen(${PORTS.backend}, "127.0.0.1", () => console.log("up"))`,
+  ], { stdio: ["ignore", "pipe", "ignore"] });
+  const bystander = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
+  t.after(() => {
+    listener.kill("SIGKILL");
+    bystander.kill("SIGKILL");
+  });
+  await new Promise((resolve) => listener.stdout.once("data", resolve));
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mike-supervisor-"));
+  const userData = path.join(tmp, "userData");
+  fs.mkdirSync(path.join(userData, "local"), { recursive: true });
+  fs.writeFileSync(path.join(userData, "local", "services.json"), JSON.stringify([
+    { name: "backend", pid: listener.pid, port: PORTS.backend },
+    // Its port does not answer: whatever has this process id now is not ours.
+    { name: "frontend", pid: bystander.pid, port: PORTS.frontend },
+  ]));
+  const originalResources = process.resourcesPath;
+  process.resourcesPath = path.join(tmp, "resources");
+  t.after(() => {
+    process.resourcesPath = originalResources;
+  });
+
+  // Nothing is bundled in this fixture, so the start fails at the database;
+  // what matters is that it got there, with the port free again.
+  await assert.rejects(startLocalStack({ isPackaged: true, getPath: () => userData }), /initdb failed/);
+  assert.equal(hasExited(listener), true, "the service left behind was ended");
+  assert.equal(hasExited(bystander), false, "a process whose port does not answer is left alone");
+  assert.equal(fs.existsSync(path.join(userData, "local", "services.json")), false);
+  await stopLocalStack();
+});
+
 test("LibreOffice is looked for where each system installs it", () => {
   assert.deepEqual(sofficeCandidates("darwin", {}), ["/Applications/LibreOffice.app/Contents/MacOS/soffice"]);
   assert.deepEqual(

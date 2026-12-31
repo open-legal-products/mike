@@ -71,7 +71,49 @@ function spawnService(name, bin, args, { env, cwd, dirs }) {
   // The child holds its own copy of the log's handle.
   fs.closeSync(out);
   children.push({ name, proc });
+  noteService(dirs, name, proc.pid);
   return proc;
+}
+
+// The backend and the web server outlive an app that crashed or was forced
+// to quit, and would keep the ports the next start needs. Which processes
+// they were is written down as they start, and forgotten at a clean stop.
+let servicesNote = null;
+function noteService(dirs, name, pid) {
+  if (!Number.isInteger(pid) || !PORTS[name]) return;
+  servicesNote = path.join(dirs.root, "services.json");
+  let noted = [];
+  try { noted = JSON.parse(fs.readFileSync(servicesNote, "utf8")); } catch { /* none yet */ }
+  if (!Array.isArray(noted)) noted = [];
+  try {
+    fs.writeFileSync(servicesNote, JSON.stringify([...noted, { name, pid, port: PORTS[name] }]));
+  } catch { /* the start goes on without the note */ }
+}
+function forgetServices() {
+  if (servicesNote) fs.rmSync(servicesNote, { force: true });
+  servicesNote = null;
+}
+
+// A service noted by a start that never stopped cleanly is ended, when it is
+// still there: its process is alive and its own port still answers. Either
+// alone is not enough, since a process id is in time given to another
+// program.
+async function stopServicesLeftBehind(dirs) {
+  const file = path.join(dirs.root, "services.json");
+  let noted;
+  try { noted = JSON.parse(fs.readFileSync(file, "utf8")); } catch { return; }
+  for (const { pid, port } of Array.isArray(noted) ? noted : []) {
+    if (!Number.isInteger(pid) || !Object.values(PORTS).includes(port)) continue;
+    if (!processAlive(pid) || !(await portTaken(port))) continue;
+    try { process.kill(pid, "SIGTERM"); } catch { continue; }
+    const deadline = Date.now() + 5_000;
+    while (processAlive(pid) && Date.now() < deadline) await sleep(100);
+    if (processAlive(pid)) {
+      try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+      await sleep(200);
+    }
+  }
+  fs.rmSync(file, { force: true });
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -324,6 +366,7 @@ async function startLocalStack(app, status = () => {}, files = {}) {
   aborted = false;
   try {
     hydratePgSymlinks(paths);
+    await stopServicesLeftBehind(dirs);
     await stopPostgresLeftBehind(paths, dirs);
     await requireFreePorts();
     // 1. Postgres
@@ -477,6 +520,7 @@ async function stopLocalStack(paths) {
     }
   }
   children.length = 0;
+  forgetServices();
 }
 
 function localStackRunning() {
