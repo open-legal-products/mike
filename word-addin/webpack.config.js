@@ -239,20 +239,28 @@ module.exports = async (_env, options) => {
       ],
     },
     plugins: [
+      // minify: false on every page. In production the plugin would otherwise
+      // pass the page through html-minifier-terser, which has advisories with
+      // no fixed release. The plugin loads that package only when it
+      // minifies, so the build never runs it. webpack's own minimizer still
+      // minifies the emitted pages, without that package.
       new HtmlWebpackPlugin({
         filename: "taskpane.html",
         template: "./src/taskpane/index.html",
         chunks: ["taskpane"],
+        minify: false,
       }),
       new HtmlWebpackPlugin({
         filename: "commands.html",
         template: "./src/commands/commands.html",
         chunks: ["commands"],
+        minify: false,
       }),
       new HtmlWebpackPlugin({
         filename: "oauth-dialog.html",
         template: "./src/oauth-dialog/index.html",
         chunks: ["oauthDialog"],
+        minify: false,
       }),
       // Expose env vars to the bundle so TypeScript process.env calls compile
       new webpack.EnvironmentPlugin({
