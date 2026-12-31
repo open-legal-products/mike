@@ -15,10 +15,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const supervisor = require("../src/local/supervisor.js");
-const { FRONTEND_URL, dataPaths } = require("../src/local/config.js");
+const { FRONTEND_URL, PORTS, dataPaths } = require("../src/local/config.js");
+const here = path.dirname(fileURLToPath(import.meta.url));
 const { loadOrCreateSecrets } = require("../src/local/secrets.js");
 const { signInLocally } = require("../src/local/account.js");
 const { ensureMikeFolder } = require("../src/local/mike-folder.js");
@@ -177,6 +180,51 @@ async function addInMike(file, destination) {
     30_000,
   );
 }
+
+// ---- the assistant, without a model ------------------------------------------
+
+/** Runs e2e/propose-edit.cjs with the environment the backend has. */
+function assistant(...args) {
+  const secrets = loadOrCreateSecrets(dataPaths(app).secretsFile);
+  const result = spawnSync(process.execPath, [path.join(here, "propose-edit.cjs"), ...args], {
+    cwd: path.join(here, "..", "..", "backend"),
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      NODE_ENV: "development",
+      DB_DRIVER: "postgres",
+      MIKE_DATABASE_URL: `postgres://mike_app:${encodeURIComponent(secrets.dbAppPassword)}@127.0.0.1:${PORTS.postgres}/postgres`,
+      STORAGE_DRIVER: "fs",
+      STORAGE_FS_ROOT: dataPaths(app).storage,
+      MIKE_LOCAL_FILES: "1",
+      MIKE_FOLDER: mike,
+      MIKE_DESKTOP_BACKEND: "1",
+      DOWNLOAD_SIGNING_SECRET: secrets.downloadSigningSecret,
+      BACKEND_PUBLIC_URL: FRONTEND_URL,
+      API_PUBLIC_URL: `${FRONTEND_URL}/api`,
+      SENTRY_DISABLED: "true",
+    },
+  });
+  assert.equal(result.status, 0, `propose-edit ${args[0]} failed:\n${result.stderr}`);
+  const line = result.stdout.trim().split("\n").pop();
+  return line ? JSON.parse(line) : null;
+}
+
+/** The words of a Word document, tracked deletions left out. */
+function wordsOf(file) {
+  const JSZip = require(require.resolve("jszip", { paths: [path.join(here, "..", "..", "backend")] }));
+  return JSZip.loadAsync(fs.readFileSync(file))
+    .then((zip) => zip.file("word/document.xml").async("string"))
+    .then((xml) => ({
+      text: xml
+        .replace(/<w:del\b[\s\S]*?<\/w:del>/g, "")
+        .replace(/<\/w:p>/g, "\n")
+        .replace(/<[^>]+>/g, "")
+        .trim(),
+      tracked: /<w:(ins|del)\b/.test(xml),
+    }));
+}
+
 const inLibrary = (...parts) => path.join(mike, "Library", ...parts);
 const listing = (dir) => fs.readdirSync(dir).sort();
 
@@ -204,7 +252,8 @@ try {
   const versionsOf = async (id) => {
     const { status, body } = await api("GET", `/single-documents/${id}/versions`);
     assert.equal(status, 200, `versions answered ${status}`);
-    return Array.isArray(body) ? body : (body.versions ?? []);
+    // As the app lists them: a version that was removed is not one.
+    return (Array.isArray(body) ? body : (body.versions ?? [])).filter((version) => !version.deleted_at);
   };
   assert.equal((await versionsOf(lease.id)).length, 1);
   const where = await api("GET", `/local-files/documents/${lease.id}`);
@@ -259,6 +308,30 @@ try {
   const made = await api("POST", "/library/file/folders", { name: "Board papers" });
   assert.ok(made.status === 200 || made.status === 201, made.text);
   await shown("folder made", async () => listing(inLibrary()), (names) => names.includes("Board papers"));
+
+  console.log("A folder deleted in Mike goes with its files, once the window has moved it to the Trash");
+  const scratch = await api("POST", "/library/file/folders", { name: "Scratch" });
+  const scratchId = scratch.body.id ?? scratch.body.folder?.id;
+  await shown("folder made", async () => listing(inLibrary()), (names) => names.includes("Scratch"));
+  fs.writeFileSync(inLibrary("Scratch", "Draft.pdf"), pdf("A draft."));
+  await shown("draft listed", library, (now) => now.names.includes("Scratch/Draft.pdf"));
+  const scratchPlace = await shown(
+    "folder's place known",
+    () => api("GET", `/local-files/folders/library/${scratchId}`),
+    (answer) => answer.body?.path === inLibrary("Scratch"),
+  );
+  assert.equal(scratchPlace.status, 200);
+  assert.equal((await api("GET", `/local-files/folders/project/${scratchId}`)).status, 404);
+  // What the window does with that answer: the folder leaves for the Trash.
+  fs.mkdirSync(path.join(base, "Trash"), { recursive: true });
+  fs.renameSync(inLibrary("Scratch"), path.join(base, "Trash", "Scratch"));
+  const folderDeleted = await api("DELETE", `/library/file/folders/${scratchId}`);
+  assert.ok(folderDeleted.status === 200 || folderDeleted.status === 204, folderDeleted.text);
+  await new Promise((resolve) => setTimeout(resolve, 4_000));
+  state = await library();
+  assert.equal(state.folders.some((folder) => folder.name === "Scratch"), false);
+  assert.equal(state.names.includes("Scratch/Draft.pdf"), false);
+  assert.equal(fs.existsSync(inLibrary("Scratch")), false);
 
   console.log("A document added in Mike is put in the folder under its own name");
   const original = path.join(base, "Downloads", "Side letter.pdf");
@@ -477,6 +550,80 @@ try {
   await new Promise((resolve) => setTimeout(resolve, 12_000));
   assert.deepEqual(snapshot(movedMatter), untouched);
   assert.equal((await api("GET", `/projects/${initech.id}`)).status, 404);
+
+  console.log("The assistant's edit is a proposal: the file is not touched until it is accepted");
+  {
+  const draft = inLibrary("Engagement terms.docx");
+  assistant("make", draft, "The Supplier shall deliver the goods.", "Payment is due within 30 days.", "This agreement is governed by English law.");
+  state = await shown("Word document listed", library, (now) => now.names.includes("Engagement terms.docx"));
+  const terms = state.documents.find((document) => document.filename === "Engagement terms.docx");
+  assert.equal((await versionsOf(terms.id)).length, 1);
+  const untouched = fs.readFileSync(draft);
+  const untouchedAt = fs.statSync(draft).mtimeMs;
+
+  const proposal = assistant("propose", terms.id, JSON.stringify([
+    { find: "the goods", replace: "the services", context_before: "shall deliver ", context_after: ".", reason: "Scope" },
+    { find: "30 days", replace: "14 days", context_before: "due within ", context_after: ".", reason: "Cash flow" },
+  ]));
+  assert.equal(proposal.ok, true, JSON.stringify(proposal));
+  assert.equal(proposal.annotations.length, 2);
+  const [scope, cash] = proposal.annotations;
+  assert.deepEqual(fs.readFileSync(draft), untouched);
+  assert.equal(fs.statSync(draft).mtimeMs, untouchedAt);
+  assert.deepEqual(listing(inLibrary()).filter((name) => name.startsWith("Engagement")), ["Engagement terms.docx"]);
+
+  console.log("Accepting a change writes it into the same file, and nothing still proposed");
+  const accepted = await api("POST", `/single-documents/${terms.id}/edits/${scope.edit_id}/accept`);
+  assert.equal(accepted.status, 200, accepted.text);
+  let words = await wordsOf(draft);
+  assert.match(words.text, /shall deliver the services\./);
+  assert.match(words.text, /due within 30 days\./);
+  assert.equal(words.tracked, false, "the file holds no tracked changes");
+  assert.deepEqual(listing(inLibrary()).filter((name) => name.startsWith("Engagement")), ["Engagement terms.docx"]);
+
+  console.log("Rejecting the other leaves the file as it is, and no version behind");
+  const fileAfterAccept = fs.readFileSync(draft);
+  const rejected = await api("POST", `/single-documents/${terms.id}/edits/${cash.edit_id}/reject`);
+  assert.equal(rejected.status, 200, rejected.text);
+  assert.deepEqual(fs.readFileSync(draft), fileAfterAccept);
+  const after = await versionsOf(terms.id);
+  assert.equal(after.length, 1, `one version, the file: ${JSON.stringify(after.map((version) => version.source))}`);
+  await new Promise((resolve) => setTimeout(resolve, 3_000));
+  state = await library();
+  assert.equal(state.documents.filter((document) => document.filename.startsWith("Engagement")).length, 1);
+  assert.equal(state.documents.find((document) => document.filename === "Engagement terms.docx").id, terms.id);
+  assert.equal((await versionsOf(terms.id)).length, 1);
+
+  console.log("A file changed in another app since the proposal is not overwritten");
+  const second = assistant("propose", terms.id, JSON.stringify([
+    { find: "English law", replace: "Scots law", context_before: "governed by ", context_after: ".", reason: "Seat" },
+  ]));
+  assert.equal(second.ok, true, JSON.stringify(second));
+  assistant("make", draft, "The Supplier shall deliver the services.", "Payment is due within 30 days.", "This agreement is governed by English law.", "Added in Word.");
+  const editedInWord = fs.readFileSync(draft);
+  const refusedAccept = await api("POST", `/single-documents/${terms.id}/edits/${second.annotations[0].edit_id}/accept`);
+  assert.equal(refusedAccept.status, 409, refusedAccept.text);
+  assert.equal(refusedAccept.body.code, "file_changed_on_disk");
+  assert.deepEqual(fs.readFileSync(draft), editedInWord);
+
+  console.log("Save as a copy keeps the proposal beside the original");
+  const copied = await api("POST", `/single-documents/${terms.id}/edits/save-copy`);
+  assert.equal(copied.status, 200, copied.text);
+  assert.equal(copied.body.filename, "Engagement terms (Mike's edits).docx");
+  assert.deepEqual(fs.readFileSync(draft), editedInWord);
+  words = await wordsOf(inLibrary("Engagement terms (Mike's edits).docx"));
+  assert.match(words.text, /governed by Scots law\./);
+  state = await shown(
+    "copy listed",
+    library,
+    (now) => now.names.includes("Engagement terms (Mike's edits).docx"),
+  );
+  assert.equal((await versionsOf(terms.id)).length, 1);
+  words = await wordsOf(draft);
+  assert.match(words.text, /Added in Word\./);
+  for (const name of ["Engagement terms.docx", "Engagement terms (Mike's edits).docx"]) fs.rmSync(inLibrary(name));
+  await shown("both removed", library, (now) => !now.names.some((name) => name.startsWith("Engagement")));
+  }
 
   console.log("A file deleted in Finder takes its document with it");
   fs.rmSync(inLibrary("Leases", "Head lease.pdf"));

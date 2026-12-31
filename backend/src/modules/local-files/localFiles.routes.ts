@@ -15,6 +15,7 @@ import { requestDb } from "../../lib/userDb";
 import { sendServiceFailure } from "../../lib/serviceResult";
 import {
   getDocumentPath,
+  getFolderPath,
   getLocalFolders,
   getProjectFolder,
   localFilesRevisions,
@@ -56,6 +57,18 @@ localFilesRouter.get("/documents/:documentId", asyncRoute(async (req, res) => {
   const result = await getDocumentPath(requestDb(res), {
     userId: String(res.locals.userId ?? ""),
     documentId: String(req.params.documentId ?? ""),
+  });
+  if (!result.ok) return sendServiceFailure(res, result);
+  return res.json(result.data);
+}));
+
+localFilesRouter.get("/folders/:scope/:folderId", asyncRoute(async (req, res) => {
+  const scope = req.params.scope === "library" ? "library" : req.params.scope === "project" ? "project" : null;
+  if (!scope) return res.status(404).json({ code: "not_found", detail: "Not found" });
+  const result = await getFolderPath(requestDb(res), {
+    userId: String(res.locals.userId ?? ""),
+    scope,
+    folderId: String(req.params.folderId ?? ""),
   });
   if (!result.ok) return sendServiceFailure(res, result);
   return res.json(result.data);

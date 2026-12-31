@@ -42,6 +42,38 @@ export async function getDocumentPath(
   return ok({ path: (data as { local_path?: string | null }).local_path ?? null });
 }
 
+/** Where a folder of the Library, or of a project, is on this computer. */
+export async function getFolderPath(
+  db: Db,
+  args: { userId: string; scope: "library" | "project"; folderId: string },
+): Promise<ServiceResult<{ path: string | null }>> {
+  if (args.scope === "library") {
+    const { data } = await db
+      .from("library_folders")
+      .select("id, local_path")
+      .eq("id", args.folderId)
+      .eq("user_id", args.userId)
+      .maybeSingle();
+    if (!data) return failure("not_found", "Folder not found");
+    return ok({ path: (data as { local_path?: string | null }).local_path ?? null });
+  }
+  const { data } = await db
+    .from("project_subfolders")
+    .select("id, project_id, local_path")
+    .eq("id", args.folderId)
+    .maybeSingle();
+  const folder = data as { project_id: string; local_path?: string | null } | null;
+  if (!folder) return failure("not_found", "Folder not found");
+  const { data: project } = await db
+    .from("projects")
+    .select("id")
+    .eq("id", folder.project_id)
+    .eq("user_id", args.userId)
+    .maybeSingle();
+  if (!project) return failure("not_found", "Folder not found");
+  return ok({ path: folder.local_path ?? null });
+}
+
 export type ProjectFolder = {
   folder: string | null;
   kind: "new" | "existing" | null;

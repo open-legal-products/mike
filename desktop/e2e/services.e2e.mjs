@@ -107,11 +107,13 @@ try {
     Object.entries(window.mikeDesktop.files).map(([name, value]) => [name, typeof value]),
   ));
   assert.deepEqual(bridge, {
-    show: "function", trash: "function", trashProjectFolder: "function",
+    show: "function", trash: "function", trashFolder: "function", trashProjectFolder: "function",
     open: "function", chooseFolder: "function", pathFor: "function",
   });
   assert.equal(await page.evaluate(() => window.mikeDesktop.files.show("00000000-0000-4000-8000-000000000000")), false);
   assert.equal(await page.evaluate(() => window.mikeDesktop.files.trash("../../etc/passwd")), false);
+  assert.equal(await page.evaluate(() => window.mikeDesktop.files.trashFolder("project", "../../etc")), false);
+  assert.equal(await page.evaluate(() => window.mikeDesktop.files.trashFolder("anything", "00000000-0000-4000-8000-000000000000")), false);
 
   // 3. A page that heads for a sign-in page is signed in again and carries on.
   await page.evaluate(() => { window.location.href = "/login?next=%2Fprojects"; });

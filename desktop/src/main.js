@@ -907,6 +907,24 @@ ipcMain.handle("mike:files-trash", async (event, documentId) => {
     return false;
   }
 });
+// Deleting a folder in the Library or in a project: the folder on disk goes
+// to the Trash with what is in it, or it would be found again a moment later.
+ipcMain.handle("mike:files-trash-folder", async (event, scope, folderId) => {
+  if (!fromTab(event)) return false;
+  if (scope !== "library" && scope !== "project") return false;
+  if (typeof folderId !== "string" || !/^[0-9a-f-]{36}$/i.test(folderId)) return false;
+  const { ok, body } = await filesRequest(`/folders/${scope}/${folderId}`);
+  if (!ok) return false;
+  const dir = typeof body?.path === "string" ? body.path : null;
+  if (!dir || !fs.existsSync(dir)) return true;
+  try {
+    await shell.trashItem(dir);
+    return true;
+  } catch (err) {
+    console.error("[mike-desktop] could not move a folder to the Trash", err);
+    return false;
+  }
+});
 // Deleting a project whose folder Mike made takes the folder to the Trash.
 // A folder the person already had is never touched.
 ipcMain.handle("mike:files-trash-project", async (event, projectId) => {

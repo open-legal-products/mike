@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld("mikeDesktop", {
     show: (documentId) => ipcRenderer.invoke("mike:files-show", documentId),
     // Move a document's file to the Trash. Resolves false if it could not be.
     trash: (documentId) => ipcRenderer.invoke("mike:files-trash", documentId),
+    // Move a folder of the Library ("library") or of a project ("project") to the Trash.
+    trashFolder: (scope, folderId) => ipcRenderer.invoke("mike:files-trash-folder", scope, folderId),
     // Move the folder Mike made for a project to the Trash.
     trashProjectFolder: (projectId) => ipcRenderer.invoke("mike:files-trash-project", projectId),
     // Open "mike", "library", "exports" or { project: id } in Finder or Explorer.
