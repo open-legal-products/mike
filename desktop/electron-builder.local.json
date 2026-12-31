@@ -23,5 +23,20 @@
     ],
     "identity": "-",
     "icon": "assets/icon.icns"
+  },
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      }
+    ],
+    "icon": "assets/icon-1024.png"
+  },
+  "nsis": {
+    "oneClick": true,
+    "perMachine": false
   }
 }
