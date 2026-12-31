@@ -23,9 +23,10 @@ const fs = require("node:fs");
 const os = require("node:os");
 const net = require("node:net");
 const path = require("node:path");
-const { spawn, spawnSync } = require("node:child_process");
+const { spawnSync } = require("node:child_process");
 const { Client } = require("pg");
 const schema = require("./schema");
+const { startPostgres, stopPostgresAndWait } = require("./postgres");
 const { TRANSACTION_BLOCK_ERROR } = require("./sql");
 
 // The first schema a desktop install can have been made from: the app's
@@ -82,11 +83,19 @@ async function startCluster() {
     ["-D", pgdata, "-U", "postgres", "-E", "UTF8", "--auth=trust"], { encoding: "utf8" });
   if (res.status !== 0) throw new Error(`initdb failed: ${res.stderr}`);
   const port = await freePort();
-  const proc = spawn(pgProgram("postgres"),
-    ["-D", pgdata, "-p", String(port), "-c", "listen_addresses=127.0.0.1", "-k", "", "-c", "fsync=off"],
-    { stdio: ["ignore", "ignore", "pipe"] });
-  let stderr = "";
-  proc.stderr.on("data", (d) => { stderr += d; });
+  // Started as the app starts it (./postgres.js): through pg_ctl, which is
+  // what lets it run on a Windows build machine.
+  const proc = startPostgres({
+    pgCtl: pgProgram("pg_ctl"),
+    pgdata,
+    port,
+    logFile: path.join(dir, "postgres.log"),
+    env: process.env,
+    settings: { fsync: "off" },
+  });
+  const serverLog = () => {
+    try { return fs.readFileSync(path.join(dir, "postgres.log"), "utf8").slice(-2000); } catch { return ""; }
+  };
   const withPg = async (fn) => {
     const client = new Client({ host: "127.0.0.1", port, user: "postgres", database: "postgres" });
     await client.connect();
@@ -94,16 +103,15 @@ async function startCluster() {
   };
   const deadline = Date.now() + 30_000;
   for (;;) {
-    if (proc.exitCode !== null) throw new Error(`postgres exited: ${stderr}`);
+    if (proc.exitCode !== null) throw new Error(`postgres exited: ${serverLog()}`);
     try { await withPg((c) => c.query("select 1")); break; } catch { /* booting */ }
-    if (Date.now() > deadline) throw new Error(`postgres never came up: ${stderr}`);
+    if (Date.now() > deadline) throw new Error(`postgres never came up: ${serverLog()}`);
     await sleep(200);
   }
   const stop = async () => {
     // Windows has no signal for a clean stop; pg_ctl asks for one everywhere.
-    spawnSync(pgProgram("pg_ctl"), ["stop", "-D", pgdata, "-m", "fast", "-W"]);
-    await new Promise((r) => { proc.on("exit", r); setTimeout(r, 10_000); });
-    if (proc.exitCode === null && proc.signalCode === null) proc.kill();
+    stopPostgresAndWait({ pgCtl: pgProgram("pg_ctl"), pgdata, env: process.env, seconds: 10 });
+    if (proc.exitCode === null) proc.kill();
     fs.rmSync(dir, { recursive: true, force: true });
   };
   return { withPg, stop, port };

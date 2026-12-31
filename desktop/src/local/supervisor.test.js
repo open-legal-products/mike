@@ -44,8 +44,14 @@ test("a stop during boot ends the boot and leaves nothing running", {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mike-supervisor-"));
   const pgBin = path.join(tmp, "resources", "local-stack", "bin", "pg", "bin");
   fs.mkdirSync(pgBin, { recursive: true });
-  // A "postgres" that never becomes reachable, so the boot stays in waitFor.
-  fs.writeFileSync(path.join(pgBin, "postgres"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+  // A "pg_ctl" whose server never becomes reachable, so the boot stays in
+  // waitFor: `start` waits as the real one does, and `stop` ends that wait.
+  fs.writeFileSync(path.join(pgBin, "pg_ctl"), [
+    "#!/bin/sh",
+    'if [ "$1" = start ]; then : >> "$5"; echo $$ > "$3/starting.pid"; exec sleep 30; fi',
+    'if [ "$1" = stop ]; then kill "$(cat "$3/starting.pid")"; fi',
+    "",
+  ].join("\n"), { mode: 0o755 });
   const userData = path.join(tmp, "userData");
   fs.mkdirSync(path.join(userData, "local", "pgdata"), { recursive: true });
   fs.writeFileSync(path.join(userData, "local", "pgdata", "PG_VERSION"), "16\n");

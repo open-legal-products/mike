@@ -28,6 +28,7 @@ const {
 const { loadOrCreateSecrets } = require("./secrets");
 const { localEnvironment } = require("./environment");
 const { installBundledSkills } = require("./skills");
+const { startPostgres, stopPostgresAndWait, postmasterPid, processAlive } = require("./postgres");
 
 const children = []; // [{name, proc}] in boot order
 // The cluster the running Postgres serves, for stopping it cleanly.
@@ -254,6 +255,27 @@ function stopPostgres(proc) {
   }
 }
 
+// Only one copy of the app runs, so a Postgres still serving this
+// installation's data when the app starts is one a crash or a forced quit
+// left behind: it is asked to stop, and the start goes on. A pid file alone,
+// with nothing behind it, would only block the start, and is removed. The
+// port is checked as well as the process, so that an unrelated program which
+// has since been given the same process id is left alone.
+async function stopPostgresLeftBehind(paths, dirs) {
+  const pid = postmasterPid(dirs.pgdata);
+  if (pid === null) return;
+  if (!processAlive(pid)) {
+    fs.rmSync(path.join(dirs.pgdata, "postmaster.pid"), { force: true });
+    return;
+  }
+  if (!(await portTaken(PORTS.postgres))) return;
+  stopPostgresAndWait({
+    pgCtl: pgProgram(paths, "pg_ctl"),
+    pgdata: dirs.pgdata,
+    env: localEnvironment(),
+  });
+}
+
 // --- The boot sequence ------------------------------------------------------
 
 /**
@@ -301,26 +323,22 @@ async function startLocalStack(app, status = () => {}, files = {}) {
   booting = true;
   aborted = false;
   try {
+    hydratePgSymlinks(paths);
+    await stopPostgresLeftBehind(paths, dirs);
     await requireFreePorts();
     // 1. Postgres
-    hydratePgSymlinks(paths);
     initdbIfNeeded(paths, dirs, secrets, status);
-    // A previous hard kill (crash, force-quit) can leave a stale pid file
-    // that blocks startup; postgres validates it itself, but only if the
-    // stale process id is not in use. Remove it only when no postgres owns it.
-    const pidFile = path.join(dirs.pgdata, "postmaster.pid");
-    if (fs.existsSync(pidFile)) {
-      const pid = Number(fs.readFileSync(pidFile, "utf8").split("\n")[0]);
-      try {
-        process.kill(pid, 0); // alive — a previous instance still runs
-      } catch {
-        fs.rmSync(pidFile, { force: true });
-      }
-    }
-    spawnService("postgres", pgProgram(paths, "postgres"),
-      ["-D", dirs.pgdata, "-p", String(PORTS.postgres),
-       "-c", "listen_addresses=127.0.0.1", "-k", ""],
-      { dirs });
+    throwIfAborted();
+    children.push({
+      name: "postgres",
+      proc: startPostgres({
+        pgCtl: pgProgram(paths, "pg_ctl"),
+        pgdata: dirs.pgdata,
+        port: PORTS.postgres,
+        logFile: path.join(dirs.logs, "postgres.log"),
+        env: localEnvironment(),
+      }),
+    });
     postgresStop = { program: pgProgram(paths, "pg_ctl"), pgdata: dirs.pgdata };
     await waitFor("postgres", () => pgReachable(secrets));
     throwIfAborted();
