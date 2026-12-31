@@ -4,7 +4,7 @@
 // Why generated: notarization requires every nested Mach-O in the bundle to
 // carry its own hardened-runtime signature, and electron-builder only signs
 // extra binaries it is explicitly told about (mac.binaries). The local stack
-// carries dozens of them (postgres + its dylibs, gotrue, postgrest, any
+// carries dozens of them (postgres + its dylibs, any
 // native .node modules the backend's production deps ship), and the exact
 // set changes whenever a pinned version changes — so the list is scanned
 // from local-stack/ at build time, never hand-maintained.

@@ -1,10 +1,8 @@
-// Per-install secrets for the local stack, minted once on first run.
+// Per-install secrets for the local services, minted once on first run.
 //
-// The compose stack ships the well-known Supabase demo JWT secret — fine for
-// a developer's laptop, unacceptable baked into a downloadable app: anyone
-// could mint a service_role token for every install in the world. Here every
-// install generates its own secret set, so a token from one machine is
-// gibberish on another, and no secret ever exists in the shipped bundle.
+// Nothing secret ships in the app: every install makes its own database
+// passwords, signing secrets and local account, so one computer's values say
+// nothing about another's.
 //
 // Stored as a plain JSON file inside userData/local (same trust boundary as
 // pgdata itself, which sits beside it — an attacker who can read one can
@@ -14,56 +12,30 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
-function b64url(buf) {
-  return Buffer.from(buf)
-    .toString("base64")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "");
-}
-
-// Minimal HS256 JWT — enough for GoTrue and PostgREST role tokens; pulling in
-// a JWT dependency for two static tokens would be overkill.
-function signJwt(payload, secret) {
-  const header = b64url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
-  const body = b64url(JSON.stringify(payload));
-  const sig = crypto
-    .createHmac("sha256", secret)
-    .update(`${header}.${body}`)
-    .digest();
-  return `${header}.${body}.${b64url(sig)}`;
-}
-
-// The local guest account: a real GoTrue user, but one the shell owns the
-// credentials for, so "use Mike without signing up" is one click on the
-// login page. Random per install — a guest session on one Mac says nothing
-// about any other. Lives beside the other secrets (same trust boundary:
-// whoever can read this file can read pgdata anyway).
-function mintGuestCredentials() {
-  return {
-    guestEmail: "guest@mike.local",
-    guestPassword: crypto.randomBytes(18).toString("base64url"),
-  };
-}
+const VERSION = 2;
+const secret = (bytes = 32) => crypto.randomBytes(bytes).toString("hex");
 
 function mintSecrets() {
-  const jwtSecret = crypto.randomBytes(48).toString("hex");
-  const now = Math.floor(Date.now() / 1000);
-  // 10 years: these are role keys (like Supabase's anon/service keys), not
-  // session tokens — sessions come from GoTrue with a normal short expiry.
-  const exp = now + 10 * 365 * 24 * 3600;
-  const claims = (role) => ({ iss: "mike-local", role, iat: now, exp });
   return {
-    version: 1,
-    jwtSecret,
-    anonKey: signJwt(claims("anon"), jwtSecret),
-    serviceRoleKey: signJwt(claims("service_role"), jwtSecret),
-    dbPassword: crypto.randomBytes(24).toString("hex"),
-    downloadSigningSecret: crypto.randomBytes(32).toString("hex"),
-    userApiKeysEncryptionSecret: crypto.randomBytes(32).toString("hex"),
-    ...mintGuestCredentials(),
+    version: VERSION,
+    // The owner of the schema, and the three logins the backend connects
+    // with (backend/scripts/plain-postgres-prelude.sql).
+    dbOwnerPassword: secret(24),
+    dbAppPassword: secret(24),
+    dbAuthPassword: secret(24),
+    dbAccountsPassword: secret(24),
+    authSessionSecret: secret(48),
+    downloadSigningSecret: secret(),
+    userApiKeysEncryptionSecret: secret(),
+    // The one person this install belongs to. The backend keeps its work
+    // under an account, so the app makes one and signs in to it itself;
+    // nobody is asked for either value.
+    accountEmail: "you@mike.local",
+    accountPassword: crypto.randomBytes(24).toString("base64url"),
   };
 }
+
+const REQUIRED = Object.keys(mintSecrets()).filter((key) => key !== "version");
 
 // Write-then-rename so a crash or power loss mid-write can never leave a
 // truncated secrets file behind.
@@ -82,7 +54,7 @@ function loadOrCreateSecrets(secretsFile) {
   }
   if (raw !== null) {
     // Never silently replace an existing file: pgdata was initialised with
-    // its dbPassword and stored API keys are encrypted with its secret, so
+    // its passwords and stored API keys are encrypted with its secret, so
     // fresh secrets would lock the user out of their own workspace. Fail
     // loudly instead and leave the old values recoverable.
     let parsed;
@@ -91,15 +63,8 @@ function loadOrCreateSecrets(secretsFile) {
     } catch {
       throw new Error(`Local secrets file ${secretsFile} is not valid JSON`);
     }
-    if (parsed?.version !== 1 || !parsed.jwtSecret) {
+    if (parsed?.version !== VERSION || REQUIRED.some((key) => typeof parsed[key] !== "string" || !parsed[key])) {
       throw new Error(`Local secrets file ${secretsFile} is invalid`);
-    }
-    // Installs minted before guest mode existed lack the guest fields —
-    // top the file up. No version bump: nothing changed shape, a field was
-    // added, and old readers ignore unknown fields.
-    if (!parsed.guestEmail || !parsed.guestPassword) {
-      Object.assign(parsed, mintGuestCredentials());
-      writeAtomic(secretsFile, parsed);
     }
     return parsed;
   }

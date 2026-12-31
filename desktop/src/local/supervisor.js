@@ -1,17 +1,16 @@
-// The local stack supervisor — docker-compose reimplemented as a process
-// tree, so `Mike.app` can run the entire product on one Mac with nothing
-// installed.
+// The local services, as a process tree: Postgres, the backend and the web
+// server, so the app runs the whole product on one computer with nothing
+// else installed.
 //
-// It boots, in dependency order (mirroring compose's depends_on/healthcheck
-// chain): Postgres → GoTrue (runs its own auth migrations) → product schema
-// bootstrap + migration ledger → PostgREST → gateway proxy → backend →
-// frontend. All ports are loopback-only. Every child's stdout/stderr goes to
-// a log file under userData/local/logs.
+// It starts them in order: Postgres, then the roles, the sign-in tables and
+// the product schema (./schema.js), then the backend, which connects to
+// Postgres itself and handles sign-in itself, then the web server. All ports
+// are loopback-only. Every child's stdout/stderr goes to a log file under
+// userData/local/logs.
 //
-// The web app and backend run byte-identical to the compose stack — this
-// module replaces docker-compose.yml, nothing else. Where a step here looks
-// odd, the compose file is the reference (db-init's wait-for-auth.users,
-// roles.sql, gateway.conf, the backend env block).
+// The backend runs as a new self-hosted install does (docker-compose.yml is
+// the reference for its settings), with MIKE_DESKTOP_BACKEND=1, which leaves
+// out sharing and organizations.
 
 const { spawn, spawnSync } = require("child_process");
 const fs = require("fs");
@@ -20,18 +19,18 @@ const http = require("http");
 const {
   PORTS,
   FRONTEND_URL,
-  GATEWAY_URL,
   BACKEND_URL,
   stackPaths,
+  pgProgram,
   dataPaths,
 } = require("./config");
 const { loadOrCreateSecrets } = require("./secrets");
-const { startGateway } = require("./gateway");
 const { localEnvironment } = require("./environment");
 const { installBundledSkills } = require("./skills");
 
 const children = []; // [{name, proc}] in boot order
-let gatewayServer = null;
+// The cluster the running Postgres serves, for stopping it cleanly.
+let postgresStop = null;
 let running = false;
 // A boot in flight, and whether a stop has asked it to give up. Quitting
 // during the first-run boot (about a minute) must still stop every child,
@@ -49,12 +48,11 @@ function log(dirs, name) {
 }
 
 // A child that handled SIGTERM and returned exits with a code; a child the
-// signal simply killed (PostgREST, or anything macOS terminates) exits with
+// signal simply killed (anything the system terminates) exits with
 // `exitCode === null` and `signalCode` set. Both are "gone". Testing only
-// exitCode made stopLocalStack wait its full 10 s deadline on every quit
-// (PostgREST always dies by signal) and let waitFor keep polling a
-// signal-killed child for the whole 60 s boot timeout instead of failing
-// fast.
+// exitCode makes stopLocalStack wait its full deadline for a child that is
+// already dead, and lets waitFor keep polling a signal-killed child for the
+// whole boot timeout instead of failing fast.
 function hasExited(proc) {
   return proc.exitCode !== null || proc.signalCode !== null;
 }
@@ -66,7 +64,10 @@ function spawnService(name, bin, args, { env, cwd, dirs }) {
     env: localEnvironment(env),
     cwd,
     stdio: ["ignore", out, out],
+    windowsHide: true,
   });
+  // The child holds its own copy of the log's handle.
+  fs.closeSync(out);
   children.push({ name, proc });
   return proc;
 }
@@ -113,9 +114,9 @@ function httpOk(url, allow = [200]) {
 // The bundled zonky Postgres ships only initdb/pg_ctl/postgres — no psql, no
 // pg_isready — so all SQL goes through the pure-JS `pg` client instead.
 // Schema bootstrap and the migration ledger live in ./schema.js, bound here
-// to the running local Postgres through `withPg`; upgrade.test.js binds the
-// same functions to a throwaway cluster so CI upgrades an old schema through
-// exactly this code path.
+// to the running local Postgres through `withPg`, as the owner of the
+// schema; upgrade.test.js binds the same functions to a throwaway cluster so
+// CI upgrades an old schema through exactly this code path.
 
 const { Client } = require("pg");
 const schema = require("./schema");
@@ -125,7 +126,7 @@ async function withPg(secrets, fn) {
     host: "127.0.0.1",
     port: PORTS.postgres,
     user: "postgres",
-    password: secrets.dbPassword,
+    password: secrets.dbOwnerPassword,
     database: "postgres",
   });
   await client.connect();
@@ -136,8 +137,6 @@ async function withPg(secrets, fn) {
   }
 }
 
-const pgValue = (secrets, sql) => schema.pgValue((fn) => withPg(secrets, fn), sql);
-
 async function pgReachable(secrets) {
   try {
     await withPg(secrets, (client) => client.query("select 1"));
@@ -147,11 +146,12 @@ async function pgReachable(secrets) {
   }
 }
 
-// The pg dist relies on version-name dylib symlinks (libzstd.1.dylib →
+// The pg dist relies on version-name library symlinks (libzstd.1.dylib →
 // libzstd.1.5.7.dylib). npm tarballs can't carry symlinks (the fetch script
 // hydrates them from pg-symlinks.json) and packaging can drop them again —
 // so hydrate idempotently at boot from the same manifest the npm package
-// ships. Skips silently when the links already exist.
+// ships. Skips silently when the links already exist; the Windows build has
+// none.
 function hydratePgSymlinks(paths) {
   const pgRoot = path.dirname(paths.pgBin);
   const manifest = path.join(pgRoot, "pg-symlinks.json");
@@ -171,27 +171,61 @@ function hydratePgSymlinks(paths) {
 
 function initdbIfNeeded(paths, dirs, secrets, status) {
   if (fs.existsSync(path.join(dirs.pgdata, "PG_VERSION"))) return;
-  status("Creating local database (first run)…");
+  status("Setting up Mike…");
+  // A first run that was cut short leaves a directory initdb will not use.
+  fs.rmSync(dirs.pgdata, { recursive: true, force: true });
   const pwfile = path.join(dirs.root, ".pgpw");
-  fs.writeFileSync(pwfile, secrets.dbPassword + "\n", { mode: 0o600 });
+  fs.writeFileSync(pwfile, secrets.dbOwnerPassword + "\n", { mode: 0o600 });
   try {
     const res = spawnSync(
-      path.join(paths.pgBin, "initdb"),
+      pgProgram(paths, "initdb"),
       ["-D", dirs.pgdata, "-U", "postgres", "-E", "UTF8",
        "--auth=scram-sha-256", `--pwfile=${pwfile}`],
-      { encoding: "utf8", env: localEnvironment() },
+      { encoding: "utf8", env: localEnvironment(), windowsHide: true },
     );
     if (res.status !== 0) {
-      throw new Error(`initdb failed: ${(res.stderr || "").slice(0, 2000)}`);
+      throw new Error(`initdb failed: ${(res.stderr || String(res.error || "")).slice(0, 2000)}`);
     }
   } finally {
     fs.rmSync(pwfile, { force: true });
   }
 }
 
+// LibreOffice converts Word documents for display, where it is installed.
+function sofficeCandidates(platform = process.platform, env = process.env) {
+  if (platform === "darwin") return ["/Applications/LibreOffice.app/Contents/MacOS/soffice"];
+  if (platform === "win32") {
+    return [env.ProgramFiles ?? env.PROGRAMFILES, env["ProgramFiles(x86)"] ?? env["PROGRAMFILES(X86)"]]
+      .filter(Boolean)
+      .map((folder) => path.win32.join(folder, "LibreOffice", "program", "soffice.exe"));
+  }
+  return ["/usr/bin/soffice", "/usr/local/bin/soffice"];
+}
+
 function findSoffice() {
-  const candidate = "/Applications/LibreOffice.app/Contents/MacOS/soffice";
-  return fs.existsSync(candidate) ? candidate : null;
+  return sofficeCandidates().find((candidate) => fs.existsSync(candidate)) ?? null;
+}
+
+// Postgres ends cleanly on a "fast" stop: transactions are rolled back and
+// the files are closed. pg_ctl asks for one the same way on every system;
+// Windows has no signal that does.
+function stopPostgres(proc) {
+  if (!postgresStop) return false;
+  const { program, pgdata } = postgresStop;
+  postgresStop = null;
+  try {
+    const stopping = spawn(program, ["stop", "-D", pgdata, "-m", "fast", "-W"], {
+      env: localEnvironment(),
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    stopping.on("error", () => {
+      if (!hasExited(proc)) proc.kill("SIGINT");
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // --- The boot sequence ------------------------------------------------------
@@ -242,7 +276,6 @@ async function startLocalStack(app, status = () => {}) {
     // 1. Postgres
     hydratePgSymlinks(paths);
     initdbIfNeeded(paths, dirs, secrets, status);
-    status("Starting database…");
     // A previous hard kill (crash, force-quit) can leave a stale pid file
     // that blocks startup; postgres validates it itself, but only if the
     // stale process id is not in use. Remove it only when no postgres owns it.
@@ -255,92 +288,33 @@ async function startLocalStack(app, status = () => {}) {
         fs.rmSync(pidFile, { force: true });
       }
     }
-    spawnService("postgres", path.join(paths.pgBin, "postgres"),
+    spawnService("postgres", pgProgram(paths, "postgres"),
       ["-D", dirs.pgdata, "-p", String(PORTS.postgres),
        "-c", "listen_addresses=127.0.0.1", "-k", ""],
       { dirs });
+    postgresStop = { program: pgProgram(paths, "pg_ctl"), pgdata: dirs.pgdata };
     await waitFor("postgres", () => pgReachable(secrets));
-    await schema.bootstrapRoles((fn) => withPg(secrets, fn), secrets.dbPassword);
     throwIfAborted();
 
-    // 2. GoTrue — applies its own migrations (creates auth.users) at boot.
-    status("Starting auth…");
-    // No args: the root command migrates then serves, exactly what the
-    // supabase/gotrue container entrypoint does.
-    spawnService("gotrue", paths.gotrue, [], {
-      dirs,
-      cwd: path.dirname(paths.gotrue),
-      env: {
-        GOTRUE_API_HOST: "127.0.0.1",
-        PORT: String(PORTS.gotrue),
-        GOTRUE_API_PORT: String(PORTS.gotrue),
-        API_EXTERNAL_URL: GATEWAY_URL,
-        GOTRUE_DB_DRIVER: "postgres",
-        GOTRUE_DB_NAMESPACE: "auth",
-        GOTRUE_DB_DATABASE_URL: `postgres://supabase_auth_admin:${encodeURIComponent(secrets.dbPassword)}@127.0.0.1:${PORTS.postgres}/postgres`,
-        GOTRUE_DB_MIGRATIONS_PATH: paths.gotrueMigrations,
-        GOTRUE_SITE_URL: FRONTEND_URL,
-        GOTRUE_URI_ALLOW_LIST: "*",
-        GOTRUE_JWT_SECRET: secrets.jwtSecret,
-        GOTRUE_JWT_EXP: "3600",
-        GOTRUE_JWT_AUD: "authenticated",
-        GOTRUE_JWT_DEFAULT_GROUP_NAME: "authenticated",
-        GOTRUE_JWT_ADMIN_ROLES: "service_role",
-        GOTRUE_DISABLE_SIGNUP: "false",
-        GOTRUE_EXTERNAL_EMAIL_ENABLED: "true",
-        GOTRUE_EXTERNAL_PHONE_ENABLED: "false",
-        // Autoconfirm keeps signup fully offline. There is no SMTP server:
-        // password recovery by email is documented as unavailable in local
-        // mode (the connect screen says so) — GoTrue only touches SMTP when
-        // asked to actually send.
-        GOTRUE_MAILER_AUTOCONFIRM: "true",
-        GOTRUE_SMTP_ADMIN_EMAIL: "admin@mike.local",
-        GOTRUE_SMTP_SENDER_NAME: "Mike",
-        GOTRUE_MAILER_URLPATHS_CONFIRMATION: "/auth/v1/verify",
-        GOTRUE_MAILER_URLPATHS_RECOVERY: "/auth/v1/verify",
-        GOTRUE_MAILER_URLPATHS_INVITE: "/auth/v1/verify",
-        GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE: "/auth/v1/verify",
-      },
-    });
-    await waitFor("gotrue (auth.users)", async () =>
-      (await pgValue(secrets, "select to_regclass('auth.users') is not null;")) === "true"
-      && (await httpOk(`http://127.0.0.1:${PORTS.gotrue}/health`)),
-      { timeoutMs: 120_000 });
-
-    // 3. Product schema
-    await schema.applySchema((fn) => withPg(secrets, fn), paths.backendDir, status);
-    status("Preparing local skills…");
-    await withPg(secrets, (client) => installBundledSkills({
+    // 2. Roles, sign-in tables and the product schema.
+    const asOwner = (fn) => withPg(secrets, fn);
+    await schema.prepareDatabase(asOwner, paths.backendDir, {
+      app: secrets.dbAppPassword,
+      auth: secrets.dbAuthPassword,
+      accounts: secrets.dbAccountsPassword,
+    }, status);
+    await asOwner((client) => installBundledSkills({
       client,
       backendDir: paths.backendDir,
       storageRoot: dirs.storage,
     }));
     throwIfAborted();
 
-    // 4. PostgREST
-    status("Starting data API…");
-    spawnService("postgrest", paths.postgrest, [], {
-      dirs,
-      env: {
-        PGRST_DB_URI: `postgres://authenticator:${encodeURIComponent(secrets.dbPassword)}@127.0.0.1:${PORTS.postgres}/postgres`,
-        PGRST_DB_SCHEMAS: "public",
-        PGRST_DB_ANON_ROLE: "anon",
-        PGRST_JWT_SECRET: secrets.jwtSecret,
-        PGRST_SERVER_HOST: "127.0.0.1",
-        PGRST_SERVER_PORT: String(PORTS.postgrest),
-      },
-    });
-    await waitFor("postgrest", () =>
-      httpOk(`http://127.0.0.1:${PORTS.postgrest}/`, [200, 401]));
-
-    // 5. Gateway proxy (in-process)
-    gatewayServer = await startGateway({ anonKey: secrets.anonKey, serviceRoleKey: secrets.serviceRoleKey });
-    throwIfAborted();
-
-    // 6. Backend — Electron's own binary in Node mode, so no separate
+    // 3. Backend — Electron's own binary in Node mode, so no separate
     // runtime ships with the app.
-    status("Starting Mike services…");
     assertBackendNodeSupported(paths.backendDir);
+    const database = (role, password) =>
+      `postgres://${role}:${encodeURIComponent(password)}@127.0.0.1:${PORTS.postgres}/postgres`;
     const soffice = findSoffice();
     spawnService("backend", process.execPath,
       [path.join(paths.backendDir, "dist", "index.js")], {
@@ -354,9 +328,17 @@ async function startLocalStack(app, status = () => {}) {
         HOST: "127.0.0.1",
         FRONTEND_URL,
         API_PUBLIC_URL: `${FRONTEND_URL}/api`,
-        SUPABASE_URL: GATEWAY_URL,
-        SUPABASE_PUBLISHABLE_KEY: secrets.anonKey,
-        SUPABASE_SECRET_KEY: secrets.serviceRoleKey,
+        // Straight to Postgres, and people kept in it by the backend.
+        DB_DRIVER: "postgres",
+        AUTH_DRIVER: "builtin",
+        MIKE_DATABASE_URL: database("mike_app", secrets.dbAppPassword),
+        MIKE_AUTH_DATABASE_URL: database("mike_auth", secrets.dbAuthPassword),
+        MIKE_ACCOUNTS_DATABASE_URL: database("mike_accounts", secrets.dbAccountsPassword),
+        AUTH_SESSION_SECRET: secrets.authSessionSecret,
+        // The app makes this install's one account itself (./account.js).
+        MIKE_FIRST_RUN_SETUP: "true",
+        // The web server is what connects to the backend here.
+        TRUST_PROXY_HOPS: "1",
         STORAGE_DRIVER: "fs",
         STORAGE_FS_ROOT: dirs.storage,
         MIKE_DESKTOP_BACKEND: "1",
@@ -386,7 +368,7 @@ async function startLocalStack(app, status = () => {}) {
     });
     await waitFor("backend", () => httpOk(`${BACKEND_URL}/health`));
 
-    // 7. Frontend (Next standalone server)
+    // 4. Web server (Next standalone)
     const serverJs = path.join(paths.frontendStandalone, "server.js");
     spawnService("frontend", process.execPath, [serverJs], {
       dirs,
@@ -399,11 +381,10 @@ async function startLocalStack(app, status = () => {}) {
         API_BASE_URL: BACKEND_URL,
       },
     });
-    await waitFor("frontend", () => httpOk(`${FRONTEND_URL}/login`, [200, 307, 308]));
+    await waitFor("frontend", () => httpOk(`${FRONTEND_URL}/api/health`));
 
     throwIfAborted();
     running = true;
-    status("Ready");
     return { frontendUrl: FRONTEND_URL };
   } catch (err) {
     await stopLocalStack(paths);
@@ -416,23 +397,28 @@ async function startLocalStack(app, status = () => {}) {
 async function stopLocalStack(paths) {
   running = false;
   if (booting) aborted = true;
-  if (gatewayServer) {
-    try { gatewayServer.close(); } catch { /* already closed */ }
-    gatewayServer = null;
-  }
-  // Reverse boot order; postgres last so nothing loses its database mid-write.
-  for (const { name, proc } of [...children].reverse()) {
+  // The backend and the web server first, so nothing loses its database
+  // mid-write; they hold no state of their own.
+  const postgres = children.find((child) => child.name === "postgres");
+  const others = children.filter((child) => child !== postgres);
+  for (const { proc } of [...others].reverse()) {
     if (hasExited(proc)) continue;
-    try {
-      // SIGINT is postgres "fast shutdown" (rollback + clean stop) and a
-      // normal terminate for the Node/Go services.
-      proc.kill(name === "postgres" ? "SIGINT" : "SIGTERM");
-    } catch { /* already gone */ }
+    try { proc.kill("SIGTERM"); } catch { /* already gone */ }
   }
-  const deadline = Date.now() + 10_000;
-  while (children.some((c) => !hasExited(c.proc)) && Date.now() < deadline) {
-    await sleep(50);
+  const gone = async (list, ms) => {
+    const deadline = Date.now() + ms;
+    while (list.some((child) => !hasExited(child.proc)) && Date.now() < deadline) await sleep(50);
+  };
+  await gone(others, 5_000);
+  if (postgres && !hasExited(postgres.proc)) {
+    // SIGINT is Postgres's own fast shutdown, for a cluster pg_ctl cannot
+    // be asked about (a start that failed before there was one).
+    if (!stopPostgres(postgres.proc)) {
+      try { postgres.proc.kill("SIGINT"); } catch { /* already gone */ }
+    }
+    await gone([postgres], 10_000);
   }
+  postgresStop = null;
   for (const { proc } of children) {
     if (!hasExited(proc)) {
       try { proc.kill("SIGKILL"); } catch { /* already gone */ }
@@ -447,9 +433,9 @@ function localStackRunning() {
 
 // True while anything needs stopping: a ready stack, a boot in flight, or
 // children still alive. Quit handling uses this, not localStackRunning, so a
-// quit during boot does not orphan postgres/gotrue on the fixed ports.
+// quit during boot does not orphan Postgres on its fixed port.
 function localStackActive() {
-  return running || booting || children.length > 0 || gatewayServer !== null;
+  return running || booting || children.length > 0;
 }
 
 module.exports = {
@@ -459,4 +445,5 @@ module.exports = {
   localStackRunning,
   localStackActive,
   hasExited,
+  sofficeCandidates,
 };

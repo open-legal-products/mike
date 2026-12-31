@@ -10,16 +10,16 @@ const {
   startLocalStack,
   stopLocalStack,
   localStackActive,
+  sofficeCandidates,
 } = require("./supervisor");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // The stop loop and the boot-time crash detector both ask "is this child
 // gone?". A process killed by a signal never gets an exit CODE — Node reports
-// exitCode === null and signalCode === "SIGTERM" — which is exactly how
-// PostgREST leaves on every quit. Reading exitCode alone therefore answered
-// "still running" for a dead process, and Cmd+Q sat through the whole 10 s
-// deadline.
+// exitCode === null and signalCode === "SIGTERM". Reading exitCode alone
+// therefore answers "still running" for a dead process, and a quit would sit
+// through the whole deadline.
 test("hasExited is true for a child killed by a signal, not only for a clean exit code", async () => {
   const killed = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
   const clean = spawn(process.execPath, ["-e", "process.exit(3)"]);
@@ -35,7 +35,7 @@ test("hasExited is true for a child killed by a signal, not only for a clean exi
 });
 
 // Cmd+Q during the first-run boot used to find localStackRunning() false and
-// skip the stop, orphaning postgres/gotrue on the fixed ports. The quit path
+// skip the stop, orphaning Postgres on its fixed port. The quit path
 // must see a booting stack as active, and a stop must end the boot without
 // it spawning anything more.
 test("a stop during boot ends the boot and leaves nothing running", {
@@ -57,16 +57,28 @@ test("a stop during boot ends the boot and leaves nothing running", {
   });
   const app = { isPackaged: true, getPath: () => userData };
 
-  const statuses = [];
-  const booting = startLocalStack(app, (msg) => statuses.push(msg));
+  const logs = path.join(userData, "local", "logs");
+  const booting = startLocalStack(app);
   const deadline = Date.now() + 5_000;
-  while (!statuses.includes("Starting database…") && Date.now() < deadline) await sleep(20);
+  while (!fs.existsSync(path.join(logs, "postgres.log")) && Date.now() < deadline) await sleep(20);
   assert.equal(localStackActive(), true, "a booting stack must count as active");
 
   await stopLocalStack();
   await assert.rejects(booting, /stopped during boot/);
   assert.equal(localStackActive(), false);
-  assert.ok(!statuses.includes("Starting auth…"), "no service starts after the stop");
+  assert.deepEqual(fs.readdirSync(logs), ["postgres.log"], "no service starts after the stop");
+});
+
+test("LibreOffice is looked for where each system installs it", () => {
+  assert.deepEqual(sofficeCandidates("darwin", {}), ["/Applications/LibreOffice.app/Contents/MacOS/soffice"]);
+  assert.deepEqual(
+    sofficeCandidates("win32", { ProgramFiles: "C:\\Program Files", "ProgramFiles(x86)": "C:\\Program Files (x86)" }),
+    [
+      "C:\\Program Files\\LibreOffice\\program\\soffice.exe",
+      "C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe",
+    ],
+  );
+  assert.deepEqual(sofficeCandidates("win32", {}), []);
 });
 
 // The backend runs on Electron's bundled Node. A Node below the backend's

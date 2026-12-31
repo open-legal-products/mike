@@ -214,8 +214,13 @@ function configureTab(contents) {
   // The row already separates the page from the window's edge, so the page
   // gives up the space it keeps clear at the top in a browser. Inserted CSS
   // does not outlive its document.
-  contents.on("did-navigate", () => {
+  contents.on("did-navigate", (_event, url) => {
     void contents.insertCSS(`:root { --desktop-shell-lift: ${layout.PAGE_LIFT}px !important; }`).catch(() => {});
+    void leaveSignInPage(contents, url);
+  });
+  // The web app moves between its pages without loading a document.
+  contents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
+    if (isMainFrame) void leaveSignInPage(contents, url);
   });
   contents.on("before-input-event", (_event, input) => watchForMenuKey(input));
   contents.on("focus", () => buildMenu());
@@ -595,6 +600,51 @@ function localStackAvailable() {
   }
 }
 
+// Signs the window in to this install's own account (local/account.js). The
+// session is a cookie in the window's session, which every tab shares.
+let signingIn = null;
+function signInLocally() {
+  const { FRONTEND_URL, dataPaths } = require("./local/config");
+  const { loadOrCreateSecrets } = require("./local/secrets");
+  const account = require("./local/account");
+  signingIn ??= (async () => {
+    const secrets = loadOrCreateSecrets(dataPaths(app).secretsFile);
+    const request = (url, init) => session.defaultSession.fetch(url, init);
+    return account.signInLocally(request, {
+      origin: FRONTEND_URL,
+      email: secrets.accountEmail,
+      password: secrets.accountPassword,
+    });
+  })().finally(() => {
+    signingIn = null;
+  });
+  return signingIn;
+}
+
+// The desktop app has no sign-in pages. A page that heads for one has lost
+// its session (the backend ended it, or the cookie went), so the app signs
+// in again and carries on to where the page was going. A tab that keeps
+// being sent back is left where it is: something else is wrong, and a loop
+// would hide it.
+const signInReturns = new WeakMap();
+async function leaveSignInPage(contents, url) {
+  if (!runsLocally()) return;
+  const account = require("./local/account");
+  const origin = serverUrl();
+  if (!account.asksToSignIn(url, origin)) return;
+  const recent = (signInReturns.get(contents) ?? []).filter((at) => Date.now() - at < 60_000);
+  if (recent.length >= 3) return;
+  signInReturns.set(contents, [...recent, Date.now()]);
+  try {
+    await signInLocally();
+  } catch (err) {
+    console.error("[mike-desktop] signing in to the local account failed", err);
+    return;
+  }
+  if (contents.isDestroyed()) return;
+  void contents.loadURL(account.afterSignIn(url, origin, HOME_PATH)).catch(() => {});
+}
+
 // Starts Mike's services on this computer if they are not running, then
 // brings back the tabs. The window shows progress in the meantime, and what
 // went wrong if they cannot start.
@@ -641,6 +691,21 @@ async function openWorkspace() {
         }
         return;
       }
+    }
+    try {
+      await signInLocally();
+    } catch (err) {
+      console.error("[mike-desktop] signing in to the local account failed", err);
+      if (current()) {
+        const { dataPaths } = require("./local/config");
+        showStage({
+          kind: "error",
+          heading: "Mike could not start",
+          detail: `Logs are kept in ${dataPaths(app).logs}`,
+          retry: true,
+        });
+      }
+      return;
     }
   } else if (!(await serverReachable(serverUrl()))) {
     if (current()) {
@@ -772,16 +837,6 @@ ipcMain.on("mike:tab-open", (event, target, options) => {
 ipcMain.on("mike:history-swipe", (event, offset) => {
   if (!isMac || !fromTab(event)) return;
   if (offset === -1 || offset === 1) tabs.goHistory(offset, event.sender);
-});
-ipcMain.handle("mike:guest-credentials", (event) => {
-  // The login page asks for the local guest account and shows "Continue on
-  // this Mac" when it gets one. Answer only when Mike runs on this computer
-  // and only to the local web app itself.
-  if (!runsLocally() || !fromTab(event)) return null;
-  const { dataPaths } = require("./local/config");
-  const { loadOrCreateSecrets } = require("./local/secrets");
-  const secrets = loadOrCreateSecrets(dataPaths(app).secretsFile);
-  return { email: secrets.guestEmail, password: secrets.guestPassword };
 });
 
 // ---------------------------------------------------------------------------

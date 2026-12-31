@@ -1,8 +1,7 @@
 // Bridge for a tab's page, which is the Mike web app. The web app must behave
 // the same in a browser, so this gives it no privileged APIs: it can say what
-// the tab is showing, ask for another tab, and (until sign-in is removed from
-// the desktop app) read the local guest account. main.js accepts each only
-// from the web app's own origin.
+// the tab is showing and ask for another tab. main.js accepts each only from
+// the web app's own origin.
 
 const { contextBridge, ipcRenderer } = require("electron");
 
@@ -14,7 +13,6 @@ contextBridge.exposeInMainWorld("mikeDesktop", {
   // Opens `target` (a path in the app) in a new tab; { background: true }
   // leaves the current tab in front.
   openTab: (target, options) => ipcRenderer.send("mike:tab-open", target, options),
-  guestCredentials: () => ipcRenderer.invoke("mike:guest-credentials"),
 });
 
 // Two-finger horizontal swipe goes Back or Forward, as it does in a browser

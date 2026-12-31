@@ -24,7 +24,7 @@ const resources = path.join(app, "Contents", "Resources");
 const PARTS = [
   { name: "Electron framework", dir: path.join(app, "Contents", "Frameworks") },
   { name: "Shell (app.asar)", dir: path.join(resources, "app.asar"), budget: 10 },
-  { name: "Services (Postgres, PostgREST, GoTrue)", dir: path.join(resources, "local-stack", "bin") },
+  { name: "Database (Postgres)", dir: path.join(resources, "local-stack", "bin") },
   { name: "Backend", dir: path.join(resources, "local-stack", "app", "backend"), budget: 100 },
   { name: "Frontend", dir: path.join(resources, "local-stack", "app", "frontend"), budget: 165 },
 ];

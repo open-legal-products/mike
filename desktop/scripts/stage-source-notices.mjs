@@ -9,7 +9,7 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 const [destination, nativeNotices] = process.argv.slice(2);
 if (!destination || !nativeNotices) throw new Error("Usage: stage-source-notices.mjs APP_DIR NATIVE_NOTICES_DIR");
 const manifest = JSON.parse(await fs.readFile(path.join(nativeNotices, "sources.json"), "utf8"));
-if (manifest.formatVersion !== 1 || !Array.isArray(manifest.sources) || manifest.sources.length !== 5) {
+if (manifest.formatVersion !== 1 || !Array.isArray(manifest.sources) || manifest.sources.length !== 3) {
   throw new Error("Native service notices are missing; run local:fetch first");
 }
 for (const source of manifest.sources) {

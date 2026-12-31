@@ -4,37 +4,28 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
-// gotrueCommit, when given, is the commit the GoTrue binary was built from: its
-// notice and source links name that commit, so a moved tag cannot change them.
-export function serviceNotices(pgPackage, postgrest, gotrue, gotrueCommit) {
-  const pg = /^(\d+)\.(\d+)\.(\d+)(?:-[a-zA-Z0-9.-]+)?$/.exec(pgPackage);
-  if (!pg || !/^v[\d.]+$/.test(postgrest) || !/^v[\d.]+$/.test(gotrue)) {
-    throw new Error("Service notice versions must match the pinned release tags");
-  }
-  if (gotrueCommit !== undefined && !/^[0-9a-f]{40}$/.test(gotrueCommit)) {
-    throw new Error("The GoTrue commit must be a full commit id");
-  }
+export function serviceNotices(pgPackage) {
+  const pg = /^(\d+)\.(\d+)\.(\d+)(?:-[a-zA-Z0-9.-]+)?$/.exec(pgPackage ?? "");
+  if (!pg) throw new Error("The service notice version must match the pinned Postgres package");
   const postgres = `${pg[1]}.${pg[2]}`;
   const zonky = `${pg[1]}.${pg[2]}.${pg[3]}`;
   const entries = [
     ["postgresql-COPYRIGHT", "PostgreSQL", postgres, "postgres/postgres", `REL_${pg[1]}_${pg[2]}`, "COPYRIGHT"],
     ["embedded-postgres-LICENSE.md", "embedded-postgres npm package", pgPackage, "leinelissen/embedded-postgres", `v${pgPackage}`, "LICENSE.md"],
     ["zonky-LICENSE", "embedded-postgres-binaries distributor", zonky, "zonkyio/embedded-postgres-binaries", `v${zonky}`, "LICENSE"],
-    ["postgrest-LICENSE", "PostgREST", postgrest, "PostgREST/postgrest", postgrest, "LICENSE"],
-    ["gotrue-LICENSE", "Supabase Auth / GoTrue", gotrue, "supabase/auth", gotrueCommit ?? gotrue, "LICENSE"],
   ];
   return entries.map(([filename, component, version, repository, ref, sourceFile]) => ({
     filename, component, version,
     source: `https://github.com/${repository}/tree/${ref}`,
-    sourceArchive: /^[0-9a-f]{40}$/.test(ref)
-      ? `https://github.com/${repository}/archive/${ref}.tar.gz`
-      : `https://github.com/${repository}/archive/refs/tags/${ref}.tar.gz`,
+    sourceArchive: `https://github.com/${repository}/archive/refs/tags/${ref}.tar.gz`,
     notice: `https://raw.githubusercontent.com/${repository}/${ref}/${sourceFile}`,
   }));
 }
 
 export async function fetchServiceNotices(destination, versions, fetchImpl = fetch) {
   const entries = serviceNotices(...versions);
+  // Notices of services an earlier build carried do not stay beside these.
+  await fs.rm(destination, { recursive: true, force: true });
   await fs.mkdir(destination, { recursive: true });
   const sources = [];
   for (const entry of entries) {
@@ -55,7 +46,7 @@ export async function fetchServiceNotices(destination, versions, fetchImpl = fet
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [destination, ...versions] = process.argv.slice(2);
-  if (!destination || versions.length < 3 || versions.length > 4) throw new Error("Usage: fetch-service-notices.mjs DEST PG_PACKAGE POSTGREST GOTRUE [GOTRUE_COMMIT]");
+  if (!destination || versions.length !== 1) throw new Error("Usage: fetch-service-notices.mjs DEST PG_PACKAGE");
   const sources = await fetchServiceNotices(destination, versions);
   console.log(`Fetched ${sources.length} pinned service notices into ${destination}`);
 }
