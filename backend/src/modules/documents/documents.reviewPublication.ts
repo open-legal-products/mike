@@ -10,6 +10,7 @@ import { deleteFileBestEffort, downloadFile, uploadFile } from "../../lib/storag
 import type { Db } from "../../lib/supabase";
 import { profileAttributionName } from "../../lib/userLookup";
 import { startDocumentTextWork } from "./documents.indexing";
+import { noteProposalBase } from "./documents.localFile";
 
 /**
  * The publication RPC was called and its commit outcome is unknown. Nothing
@@ -121,6 +122,8 @@ export async function prepareDocumentReviewEdits(db: Db, args: {
     await deleteFileBestEffort(path, UNPUBLISHED_UPLOAD);
     throw error;
   }
+  // Desktop: remember what the person's file said when this was proposed.
+  await noteProposalBase(db, args.documentId, { storagePath: source.storage_path, bytes: Buffer.from(raw) });
   return {
     documentId: args.documentId, expectedVersion: args.expectedVersion,
     version: {

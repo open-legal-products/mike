@@ -25693,6 +25693,49 @@ $$;
 notify pgrst, 'reload schema';
 
 
+-- backend/migrations/20261231_01_local_folders.sql
+-- Migration date: 2026-12-31
+-- The desktop app keeps documents in folders of the person's own: ~/Mike, and
+-- any folder they make a project from. These columns record where each
+-- document, folder and project is on this computer, so that the app and the
+-- folder can be kept in step. They are null everywhere else.
+
+-- A project's folder, and whether Mike made it ('new', under ~/Mike/Projects)
+-- or was pointed at one the person already had ('existing', read in place).
+alter table public.projects add column if not exists local_folder text;
+alter table public.projects add column if not exists local_folder_kind text;
+alter table public.projects drop constraint if exists projects_local_folder_kind_check;
+alter table public.projects add constraint projects_local_folder_kind_check
+  check (
+    (local_folder is null and local_folder_kind is null)
+    or (local_folder is not null and local_folder_kind in ('new', 'existing'))
+  );
+
+-- Where a folder shown in the app is on disk.
+alter table public.project_subfolders add column if not exists local_path text;
+alter table public.library_folders add column if not exists local_path text;
+
+-- Where a document's file is, the storage key that stands for that file, and
+-- the size and modification time it had when Mike last looked. A file whose
+-- size and time are unchanged is not read again.
+alter table public.documents add column if not exists local_path text;
+alter table public.documents add column if not exists local_storage_key text;
+alter table public.documents add column if not exists local_size bigint;
+alter table public.documents add column if not exists local_mtime_ms bigint;
+
+create index if not exists idx_documents_local_path
+  on public.documents(local_path)
+  where local_path is not null;
+
+-- backend/migrations/20261231_02_local_edit_base.sql
+-- Migration date: 2026-12-31
+-- In the desktop app an edit the assistant proposes is applied, when the
+-- person accepts it, to the document's own file. This is the hash that file
+-- had when the proposal was made (and after each accepted change since), so
+-- that a file changed in another program meanwhile is never overwritten.
+-- Null when nothing is proposed.
+alter table public.documents add column if not exists local_edit_base_sha256 text;
+
 insert into public.schema_migrations (filename) values
   ('20260419_tabular_chat_jsonb.sql'),
   ('20260421_01_docx_editing.sql'),
@@ -25931,5 +25974,7 @@ insert into public.schema_migrations (filename) values
   ('20261229_23_privacy_data.sql'),
   ('20261229_24_authz_finalize.sql'),
   ('20261230_01_policies_never_refuse.sql'),
-  ('20261230_02_key_status_refuses_first.sql')
+  ('20261230_02_key_status_refuses_first.sql'),
+  ('20261231_01_local_folders.sql'),
+  ('20261231_02_local_edit_base.sql')
 on conflict (filename) do nothing;

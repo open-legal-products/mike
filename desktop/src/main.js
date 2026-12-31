@@ -13,8 +13,10 @@ const {
   clipboard,
   nativeTheme,
 } = require("electron");
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const { mikeFolderPath, ensureMikeFolder, exportsDir } = require("./local/mike-folder");
 
 const LOCAL_FRONTEND_URL = require("./local/config").FRONTEND_URL;
 const SHELL_PAGE = path.join(__dirname, "pages", "shell.html");
@@ -42,6 +44,13 @@ function loadSettings() {
     return {};
   }
 }
+
+// The Mike folder (see local/mike-folder.js), and a token made new at every
+// launch that only this process and the backend it starts know: the backend
+// takes a request to move the folder only with it.
+const mikeFolder = () =>
+  mikeFolderPath({ settings: loadSettings(), home: app.getPath("home"), env: process.env });
+const shellToken = crypto.randomBytes(32).toString("hex");
 
 function saveSettings(patch) {
   const next = { ...loadSettings(), ...patch };
@@ -301,8 +310,9 @@ function collisionFreeSavePath(dir, filename) {
   return candidate;
 }
 
-// MIKE_DOWNLOAD_DIR exists for e2e artifact capture.
-const downloadDir = () => process.env.MIKE_DOWNLOAD_DIR || app.getPath("downloads");
+// What the person exports is saved in the Mike folder's Exports without
+// asking. MIKE_DOWNLOAD_DIR exists for e2e artifact capture.
+const downloadDir = () => process.env.MIKE_DOWNLOAD_DIR || exportsDir(mikeFolder());
 
 function setupDownloads() {
   session.defaultSession.on("will-download", (_event, item) => {
@@ -669,10 +679,14 @@ async function openWorkspace() {
     if (!supervisor.localStackRunning()) {
       showStage({ kind: "starting", heading: "Starting Mike", detail: localBoot ? lastLocalStatus : "" });
       localBoot ??= supervisor
-        .startLocalStack(app, (message) => {
-          lastLocalStatus = String(message);
-          if (stage?.kind === "starting") showStage({ ...stage, detail: lastLocalStatus });
-        })
+        .startLocalStack(
+          app,
+          (message) => {
+            lastLocalStatus = String(message);
+            if (stage?.kind === "starting") showStage({ ...stage, detail: lastLocalStatus });
+          },
+          { mikeFolder: ensureMikeFolder(mikeFolder()), shellToken },
+        )
         .finally(() => {
           localBoot = null;
         });
@@ -833,6 +847,139 @@ ipcMain.on("mike:tab-open", (event, target, options) => {
   }
   tabs.open({ url, beside: tabs.idOf(event.sender), background: options?.background === true });
 });
+// ---------------------------------------------------------------------------
+// Files. Documents are ordinary files in the Mike folder and in project
+// folders. A page never names a path to act on: it names a document or a
+// project, and the backend says where that is, so a page can only ever show
+// or bin a file that is one of the person's own documents.
+// ---------------------------------------------------------------------------
+
+async function filesRequest(pathname, init = {}) {
+  const response = await session.defaultSession.fetch(`${serverUrl()}/api/local-files${pathname}`, {
+    ...init,
+    headers: {
+      ...(init.body ? { "content-type": "application/json" } : {}),
+      // What a page's own request carries; the backend refuses a change without it.
+      ...(init.method && init.method !== "GET" ? { origin: serverUrl() } : {}),
+      ...init.headers,
+    },
+  });
+  const body = await response.json().catch(() => null);
+  return { ok: response.ok, status: response.status, body };
+}
+
+async function documentPath(documentId) {
+  if (typeof documentId !== "string" || !/^[0-9a-f-]{36}$/i.test(documentId)) return null;
+  const { ok, body } = await filesRequest(`/documents/${documentId}`);
+  return ok && typeof body?.path === "string" ? body.path : null;
+}
+
+async function projectFolder(projectId) {
+  if (typeof projectId !== "string" || !/^[0-9a-f-]{36}$/i.test(projectId)) return null;
+  const { ok, body } = await filesRequest(`/projects/${projectId}`);
+  return ok && typeof body?.folder === "string" ? body : null;
+}
+
+// Show in Finder / Show in Explorer.
+ipcMain.handle("mike:files-show", async (event, documentId) => {
+  if (!fromTab(event)) return false;
+  const file = await documentPath(documentId);
+  if (!file || !fs.existsSync(file)) return false;
+  shell.showItemInFolder(file);
+  return true;
+});
+// Delete: the file goes to the Trash, where it can be put back from. The
+// page has already asked, naming the document.
+ipcMain.handle("mike:files-trash", async (event, documentId) => {
+  if (!fromTab(event)) return false;
+  const file = await documentPath(documentId);
+  if (!file) return false;
+  if (!fs.existsSync(file)) return true;
+  try {
+    await shell.trashItem(file);
+    return true;
+  } catch (err) {
+    console.error("[mike-desktop] could not move a document to the Trash", err);
+    return false;
+  }
+});
+// Deleting a project whose folder Mike made takes the folder to the Trash.
+// A folder the person already had is never touched.
+ipcMain.handle("mike:files-trash-project", async (event, projectId) => {
+  if (!fromTab(event)) return false;
+  const project = await projectFolder(projectId);
+  if (!project) return false;
+  if (project.kind !== "new" || !fs.existsSync(project.folder)) return true;
+  try {
+    await shell.trashItem(project.folder);
+    return true;
+  } catch (err) {
+    console.error("[mike-desktop] could not move a project folder to the Trash", err);
+    return false;
+  }
+});
+ipcMain.handle("mike:files-open", async (event, target) => {
+  if (!fromTab(event)) return false;
+  let dir = null;
+  if (target === "mike") dir = mikeFolder();
+  else if (target === "library") dir = path.join(mikeFolder(), "Library");
+  else if (target === "exports") dir = exportsDir(mikeFolder());
+  else if (target && typeof target.project === "string") dir = (await projectFolder(target.project))?.folder;
+  if (!dir || !fs.existsSync(dir)) return false;
+  return (await shell.openPath(dir)) === "";
+});
+// The folder picker for a project made from a folder the person has.
+ipcMain.handle("mike:files-choose-folder", async (event) => {
+  if (!fromTab(event) || !win) return null;
+  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    title: "Choose a folder",
+    buttonLabel: "Choose",
+    properties: ["openDirectory"],
+  });
+  return canceled || !filePaths[0] ? null : filePaths[0];
+});
+
+async function moveMikeFolder() {
+  if (!win) return;
+  const from = mikeFolder();
+  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    title: "Move Mike Folder",
+    message: "Choose where to keep the Mike folder.",
+    buttonLabel: "Move Here",
+    defaultPath: path.dirname(from),
+    properties: ["openDirectory", "createDirectory"],
+  });
+  if (canceled || !filePaths[0]) return;
+  let result;
+  try {
+    result = await filesRequest("/move", {
+      method: "POST",
+      headers: { "x-mike-shell-token": shellToken },
+      body: JSON.stringify({ parent: filePaths[0] }),
+    });
+  } catch (err) {
+    console.error("[mike-desktop] could not move the Mike folder", err);
+    result = { ok: false, body: null };
+  }
+  if (result.ok && typeof result.body?.folder === "string") {
+    saveSettings({ mikeFolder: result.body.folder });
+    shell.openPath(result.body.folder);
+    return;
+  }
+  const reason = result.body?.reason;
+  if (reason === "same") return;
+  dialog.showMessageBox(win, {
+    type: "warning",
+    message: "The Mike folder was not moved",
+    detail:
+      reason === "not_empty"
+        ? "There is already a Mike folder there with files in it. Choose another place."
+        : reason === "inside"
+          ? "Choose a place outside the Mike folder."
+          : "Your documents are where they were. Try again, or choose another place.",
+  });
+}
+
 // Sent by the preload for a two-finger swipe; see preload.js.
 ipcMain.on("mike:history-swipe", (event, offset) => {
   if (!isMac || !fromTab(event)) return;
@@ -940,6 +1087,17 @@ function buildMenu() {
           enabled: inWorkspace,
           accelerator: "CmdOrCtrl+6",
           click: () => navigate("/history"),
+        },
+        { type: "separator" },
+        {
+          label: "Open Mike Folder",
+          enabled: inWorkspace,
+          click: () => shell.openPath(ensureMikeFolder(mikeFolder())),
+        },
+        {
+          label: "Move Mike Folder…",
+          enabled: inWorkspace,
+          click: () => void moveMikeFolder(),
         },
         { type: "separator" },
         {

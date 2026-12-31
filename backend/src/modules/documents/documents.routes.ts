@@ -31,6 +31,7 @@ import {
     renameVersion,
     deleteVersion,
     resolveEdit,
+    saveEditsAsCopy,
 } from "./documents.service";
 
 export const documentsRouter = Router();
@@ -424,10 +425,31 @@ async function handleEditResolution(
         if (result.error) return void sendInternalError(res, result.error);
         return void res
             .status(result.status ?? 404)
-            .json({ detail: result.detail });
+            .json(result.code ? { code: result.code, detail: result.detail } : { detail: result.detail });
     }
     res.json(result.body);
 }
+
+// POST /single-documents/:documentId/edits/save-copy
+// Desktop: the file changed since the assistant's edit was proposed, so the
+// proposal is kept as a new file beside it instead.
+documentsRouter.post(
+    "/:documentId/edits/save-copy",
+    requireAuth,
+    asyncRoute(async (req, res) => {
+        const result = await saveEditsAsCopy(
+            req.params.documentId,
+            res.locals.userId as string,
+            res.locals.userEmail as string | undefined,
+            requestDb(res),
+        );
+        if (!result.ok) {
+            if (result.error) return void sendInternalError(res, result.error);
+            return void res.status(result.status ?? 404).json({ detail: result.detail });
+        }
+        res.json(result.body);
+    }),
+);
 
 documentsRouter.post(
     "/:documentId/edits/:editId/accept",

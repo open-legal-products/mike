@@ -1,9 +1,10 @@
 // Bridge for a tab's page, which is the Mike web app. The web app must behave
-// the same in a browser, so this gives it no privileged APIs: it can say what
-// the tab is showing and ask for another tab. main.js accepts each only from
-// the web app's own origin.
+// the same in a browser, so this gives it little: it can say what the tab is
+// showing, ask for another tab, and ask for one of the person's own documents
+// to be shown or binned. main.js accepts each only from the web app's own
+// origin.
 
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("mikeDesktop", {
   platform: process.platform,
@@ -13,6 +14,28 @@ contextBridge.exposeInMainWorld("mikeDesktop", {
   // Opens `target` (a path in the app) in a new tab; { background: true }
   // leaves the current tab in front.
   openTab: (target, options) => ipcRenderer.send("mike:tab-open", target, options),
+  // Documents are files in the person's folders. The page names a document
+  // or a project, never a path; main.js asks the backend where it is.
+  files: {
+    // Show a document's file in Finder or Explorer.
+    show: (documentId) => ipcRenderer.invoke("mike:files-show", documentId),
+    // Move a document's file to the Trash. Resolves false if it could not be.
+    trash: (documentId) => ipcRenderer.invoke("mike:files-trash", documentId),
+    // Move the folder Mike made for a project to the Trash.
+    trashProjectFolder: (projectId) => ipcRenderer.invoke("mike:files-trash-project", projectId),
+    // Open "mike", "library", "exports" or { project: id } in Finder or Explorer.
+    open: (target) => ipcRenderer.invoke("mike:files-open", target),
+    // Ask the person for a folder; resolves its path, or null.
+    chooseFolder: () => ipcRenderer.invoke("mike:files-choose-folder"),
+    // Where a dropped file or folder is on this computer, or "".
+    pathFor: (file) => {
+      try {
+        return webUtils.getPathForFile(file);
+      } catch {
+        return "";
+      }
+    },
+  },
 });
 
 // Two-finger horizontal swipe goes Back or Forward, as it does in a browser

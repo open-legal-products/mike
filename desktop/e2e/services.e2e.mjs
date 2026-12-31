@@ -20,6 +20,7 @@ const ORIGIN = "http://localhost:42815";
 
 const root = await mkdtemp(path.join(tmpdir(), "Mike services "));
 const profile = path.join(root, "profile");
+const mikeFolder = path.join(root, "home", "Mike");
 let app;
 
 const packaged = process.env.MIKE_E2E_BINARY || (process.env.MIKE_E2E_PACKAGED === "1" ? packagedAppBinary(desktopDir) : null);
@@ -32,7 +33,7 @@ const launch = async () => electron.launch({
     ...(process.platform === "linux" ? ["--no-sandbox"] : []),
     ...LAUNCH_ARGS,
   ],
-  env: { ...process.env, MIKE_USER_DATA_DIR: profile, MIKE_SERVER_URL: "" },
+  env: { ...process.env, MIKE_USER_DATA_DIR: profile, MIKE_FOLDER_DIR: mikeFolder, MIKE_SERVER_URL: "" },
   timeout: 60_000,
 });
 
@@ -95,6 +96,22 @@ try {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email: "someone@example.com", role: "viewer" }),
   }), 404, "and cannot be shared");
+
+  // The Mike folder was made without asking, the project has a folder in
+  // it, and the page can ask for a document to be shown but is given no path
+  // to anything.
+  assert.deepEqual((await readdir(mikeFolder)).sort(), ["Exports", "Library", "Projects"]);
+  await until("the project's folder", async () =>
+    (await readdir(path.join(mikeFolder, "Projects"))).includes("Lease review"), 15_000);
+  const bridge = await page.evaluate(() => Object.fromEntries(
+    Object.entries(window.mikeDesktop.files).map(([name, value]) => [name, typeof value]),
+  ));
+  assert.deepEqual(bridge, {
+    show: "function", trash: "function", trashProjectFolder: "function",
+    open: "function", chooseFolder: "function", pathFor: "function",
+  });
+  assert.equal(await page.evaluate(() => window.mikeDesktop.files.show("00000000-0000-4000-8000-000000000000")), false);
+  assert.equal(await page.evaluate(() => window.mikeDesktop.files.trash("../../etc/passwd")), false);
 
   // 3. A page that heads for a sign-in page is signed in again and carries on.
   await page.evaluate(() => { window.location.href = "/login?next=%2Fprojects"; });

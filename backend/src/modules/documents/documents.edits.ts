@@ -9,6 +9,12 @@ import { ensureDocAccess } from "../../lib/access";
 import { can, DOCUMENT_EDIT_FORBIDDEN } from "../../lib/permissions";
 import { downloadFilenameForVersion, type Db } from "./documents.shared";
 import { updateDocumentVersion } from "./documents.lifecycle";
+import {
+    FILE_CHANGED_ON_DISK,
+    localFileChangedSinceProposal,
+    saveProposalAsCopy,
+    settleLocalFileAfterResolution,
+} from "./documents.localFile";
 // devLog comes from lib/chat/types (a leaf file — importing the whole chat
 // barrel here just for a logger would be a heavy dependency edge).
 import { devLog } from "../../lib/log";
@@ -19,7 +25,7 @@ import { devLog } from "../../lib/log";
 
 type ResolveEditResult =
     | { ok: true; body: Record<string, unknown> }
-    | { ok: false; detail: string; status?: number; error?: unknown };
+    | { ok: false; detail: string; status?: number; code?: string; error?: unknown };
 
 // Each lost swap means exactly one competing review landed, so N reviews fired
 // together need up to N attempts. Five covers a burst of clicks; the short,
@@ -141,6 +147,17 @@ async function resolveEditOnce(
     if (!can(access.projectRole, "content.edit"))
         return { ok: false, status: 403, detail: DOCUMENT_EDIT_FORBIDDEN };
 
+    // The desktop app applies an accepted change to the person's own file.
+    // One changed in another program since the proposal is not overwritten.
+    if (mode === "accept" && (await localFileChangedSinceProposal(db, documentId))) {
+        return {
+            ok: false,
+            status: 409,
+            code: FILE_CHANGED_ON_DISK,
+            detail: "This document was changed outside Mike after the edit was proposed.",
+        };
+    }
+
     const active = await loadActiveVersion(documentId, db);
     const latestPath = active?.storage_path ?? null;
     devLog(`[edit-resolution] resolved latestPath`, {
@@ -252,19 +269,79 @@ async function resolveEditOnce(
         .eq("status", "pending");
     devLog(`[edit-resolution] remaining pending count`, { remainingPending });
 
+    // In the desktop app the document is a file: an accepted change goes
+    // into it, and once nothing is left to decide the file is the document
+    // again, with no version left behind.
+    const settled = await settleLocalFileAfterResolution(db, {
+        documentId,
+        userId,
+        mode,
+        resolved: Buffer.from(resolvedBytes),
+        proposalVersionId: active.id,
+        remainingPending: remainingPending ?? 0,
+    });
+
     const payload = {
         ok: true,
-        version_id: doc.current_version_id,
-        download_url: await createDownloadUrl(
-            nextPath,
-            downloadFilenameForVersion(
-                active?.filename,
-                active?.version_number ?? null,
-                active?.source === "assistant_edit",
-            ),
-        ),
+        version_id: settled?.versionId ?? doc.current_version_id,
+        download_url: settled
+            ? await createDownloadUrl(
+                  settled.storagePath,
+                  downloadFilenameForVersion(settled.filename, settled.versionNumber, false),
+              )
+            : await createDownloadUrl(
+                  nextPath,
+                  downloadFilenameForVersion(
+                      active?.filename,
+                      active?.version_number ?? null,
+                      active?.source === "assistant_edit",
+                  ),
+              ),
         remaining_pending: remainingPending ?? 0,
     };
     devLog(`[edit-resolution] returning success payload`, payload);
     return { ok: true, body: payload };
+}
+
+
+// ---------------------------------------------------------------------------
+// Keep a proposal as a copy (desktop app)
+// ---------------------------------------------------------------------------
+
+/**
+ * The person's file changed after the assistant proposed its edit, so the
+ * edit cannot go into it. Save the proposal, changes applied, as a new file
+ * beside the original instead.
+ */
+export async function saveEditsAsCopy(
+    documentId: string,
+    userId: string,
+    userEmail: string | undefined,
+    db: Db,
+): Promise<ResolveEditResult> {
+    const { data: doc } = await db
+        .from("documents")
+        .select("id, current_version_id, user_id, project_id, org_id, skill_id")
+        .eq("id", documentId)
+        .single();
+    if (!doc) return { ok: false, detail: "Document not found" };
+    const access = await ensureDocAccess(doc, userId, userEmail, db);
+    if (!access.ok) return { ok: false, detail: "Document not found" };
+    if (!can(access.projectRole, "content.edit"))
+        return { ok: false, status: 403, detail: DOCUMENT_EDIT_FORBIDDEN };
+    const active = await loadActiveVersion(documentId, db);
+    if (!active?.storage_path) return { ok: false, detail: "No file to edit" };
+    const raw = await downloadFile(active.storage_path);
+    if (!raw) return { ok: false, detail: "Document bytes not available" };
+    const result = await saveProposalAsCopy(db, {
+        documentId,
+        userId,
+        proposal: { id: active.id, bytes: Buffer.from(raw) },
+    });
+    if (!result.ok) {
+        return result.kind === "nothing_proposed"
+            ? { ok: false, status: 409, detail: "There is no proposed edit to save." }
+            : { ok: false, detail: "Document not found" };
+    }
+    return { ok: true, body: { ok: true, filename: result.filename } };
 }

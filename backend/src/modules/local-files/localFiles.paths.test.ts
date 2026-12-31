@@ -1,0 +1,135 @@
+import { describe, expect, it } from "vitest";
+import {
+  documentTypeOf,
+  folderRefusal,
+  freeName,
+  isInside,
+  isLeftOut,
+  isPackage,
+  safeName,
+} from "./localFiles.paths";
+
+describe("names", () => {
+  it("keeps an ordinary name as it is", () => {
+    expect(safeName("Lease – 12 High St (signed).pdf")).toBe("Lease – 12 High St (signed).pdf");
+  });
+
+  it("takes out what Windows refuses", () => {
+    expect(safeName('Smith v. Jones: "final"?.docx')).toBe("Smith v. Jones final.docx");
+    expect(safeName("a/b\\c.pdf")).toBe("a b c.pdf");
+    expect(safeName("notes.  ")).toBe("notes");
+    expect(safeName("CON.docx")).toBe("_CON.docx");
+    expect(safeName("   ")).toBe("Untitled");
+    expect(safeName("..")).toBe("Untitled");
+  });
+
+  it("keeps a long name inside the limit and keeps its extension", () => {
+    const name = safeName(`${"x".repeat(400)}.docx`);
+    expect(Buffer.byteLength(name)).toBeLessThanOrEqual(240);
+    expect(name.endsWith(".docx")).toBe(true);
+  });
+
+  it("numbers a name that is taken", () => {
+    const taken = new Set(["lease.pdf", "lease (2).pdf"]);
+    const has = (candidate: string) => taken.has(candidate.toLowerCase());
+    expect(freeName("Memo.pdf", has)).toBe("Memo.pdf");
+    expect(freeName("Lease.pdf", has)).toBe("Lease (3).pdf");
+    expect(freeName("Lease (2).pdf", has)).toBe("Lease (3).pdf");
+    expect(freeName("Contracts", (name) => name === "Contracts")).toBe("Contracts (2)");
+  });
+
+  it("leaves out hidden files and what Office keeps while a document is open", () => {
+    expect(isLeftOut(".DS_Store")).toBe(true);
+    expect(isLeftOut("~$Lease.docx")).toBe(true);
+    expect(isLeftOut("~WRL0001.tmp")).toBe(true);
+    expect(isLeftOut("Thumbs.db")).toBe(true);
+    expect(isLeftOut("Lease.docx")).toBe(false);
+  });
+
+  it("treats an application or a Pages document as one thing", () => {
+    expect(isPackage("Mike.app")).toBe(true);
+    expect(isPackage("Draft.pages")).toBe(true);
+    expect(isPackage("Contracts")).toBe(false);
+    expect(isPackage("v1.2")).toBe(false);
+  });
+
+  it("reads only PDF, Word, Excel and PowerPoint", () => {
+    expect(documentTypeOf("Lease.PDF")).toBe("pdf");
+    expect(documentTypeOf("Lease.docx")).toBe("docx");
+    expect(documentTypeOf("Rent roll.xlsx")).toBe("xlsx");
+    expect(documentTypeOf("Pitch.pptx")).toBe("pptx");
+    expect(documentTypeOf("photo.jpg")).toBeNull();
+    expect(documentTypeOf("README")).toBeNull();
+  });
+
+  it("knows what is inside a folder", () => {
+    expect(isInside("/a/b/c", "/a/b")).toBe(true);
+    expect(isInside("/a/b", "/a/b")).toBe(true);
+    expect(isInside("/a/bc", "/a/b")).toBe(false);
+    expect(isInside("/a", "/a/b")).toBe(false);
+  });
+});
+
+describe("folders that cannot become a project", () => {
+  const mac = {
+    home: "/Users/sam",
+    mikeFolder: "/Users/sam/Mike",
+    projects: [{ id: "p1", name: "Acme", folder: "/Users/sam/Documents/Acme" }],
+    platform: "darwin" as const,
+  };
+
+  it("accepts an ordinary folder", () => {
+    expect(folderRefusal("/Users/sam/Documents/Matters/Globex", mac)).toBeNull();
+    expect(folderRefusal("/Volumes/Work/Matters/Globex", mac)).toBeNull();
+  });
+
+  it("refuses the home folder, a whole disk and system folders", () => {
+    expect(folderRefusal("/Users/sam", mac)).toEqual({ reason: "home" });
+    expect(folderRefusal("/Users/sam/", mac)).toEqual({ reason: "home" });
+    expect(folderRefusal("/Users", mac)).toEqual({ reason: "home" });
+    expect(folderRefusal("/", mac)).toEqual({ reason: "disk" });
+    expect(folderRefusal("/Volumes/Work", mac)).toEqual({ reason: "disk" });
+    expect(folderRefusal("/Applications/Mike.app", mac)).toEqual({ reason: "system" });
+    expect(folderRefusal("/System/Library", mac)).toEqual({ reason: "system" });
+    // The person's own Library is theirs, not the system's.
+    expect(folderRefusal("/Users/sam/Library/Mobile Documents/Work", mac)).toBeNull();
+  });
+
+  it("refuses the Mike folder, anything in it and anything holding it", () => {
+    expect(folderRefusal("/Users/sam/Mike", mac)).toEqual({ reason: "mike_folder" });
+    expect(folderRefusal("/Users/sam/Mike/Library/Leases", mac)).toEqual({ reason: "mike_folder" });
+    expect(folderRefusal("/Users/sam/mike", mac)).toEqual({ reason: "mike_folder" });
+  });
+
+  it("refuses a folder inside another project's, or holding one, and names the project", () => {
+    expect(folderRefusal("/Users/sam/Documents/Acme/Leases", mac)).toEqual({
+      reason: "inside_project",
+      projectId: "p1",
+      projectName: "Acme",
+    });
+    expect(folderRefusal("/Users/sam/Documents", mac)).toEqual({
+      reason: "contains_project",
+      projectId: "p1",
+      projectName: "Acme",
+    });
+    expect(folderRefusal("/Users/sam/Documents/Acme 2", mac)).toBeNull();
+  });
+
+  it("applies the same rules on Windows", () => {
+    const windows = {
+      home: "C:\\Users\\sam",
+      mikeFolder: "C:\\Users\\sam\\Mike",
+      projects: [{ id: "p1", name: "Acme", folder: "D:\\Matters\\Acme" }],
+      platform: "win32" as const,
+    };
+    expect(folderRefusal("D:\\Matters\\Globex", windows)).toBeNull();
+    expect(folderRefusal("C:\\", windows)).toEqual({ reason: "disk" });
+    expect(folderRefusal("D:\\", windows)).toEqual({ reason: "disk" });
+    expect(folderRefusal("C:\\Users\\sam", windows)).toEqual({ reason: "home" });
+    expect(folderRefusal("C:\\Windows\\System32", windows)).toEqual({ reason: "system" });
+    expect(folderRefusal("C:\\Program Files\\Mike", windows)).toEqual({ reason: "system" });
+    expect(folderRefusal("c:\\users\\sam\\mike\\Library", windows)).toEqual({ reason: "mike_folder" });
+    expect(folderRefusal("d:\\matters\\acme\\Leases", windows)).toMatchObject({ reason: "inside_project" });
+    expect(folderRefusal("D:\\Matters", windows)).toMatchObject({ reason: "contains_project" });
+  });
+});

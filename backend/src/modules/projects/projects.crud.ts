@@ -403,6 +403,11 @@ export async function createProject(
     org_id?: string | null;
     visibility?: unknown;
     memory_enabled?: boolean;
+    /**
+     * Desktop: a folder of the person's own that the project is made from,
+     * already checked by the caller. Its documents are read in place.
+     */
+    localFolder?: string;
   },
 ): Promise<CreateProjectResult> {
   const { userId, name, cm_number, practice, org_id, memory_enabled } = args;
@@ -470,6 +475,13 @@ export async function createProject(
     if (visibilityError)
       return { ok: false, kind: "db_error", error: visibilityError };
   }
+  if (args.localFolder) {
+    const { error: folderError } = await db
+      .from("projects")
+      .update({ local_folder: args.localFolder, local_folder_kind: "existing" })
+      .eq("id", (data as { id: string }).id);
+    if (folderError) return { ok: false, kind: "db_error", error: folderError };
+  }
   await recordAudit(db, {
     userId,
     userEmail: args.userEmail,
@@ -483,6 +495,7 @@ export async function createProject(
     ok: true,
     project: {
       ...data,
+      ...(args.localFolder ? { local_folder: args.localFolder, local_folder_kind: "existing" } : {}),
       visibility,
       memory_enabled: resolvedMemoryEnabled,
       documents: [],

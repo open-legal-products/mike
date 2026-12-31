@@ -29,6 +29,8 @@ import {
 import { playbooksRouter } from "./modules/playbooks/playbooks.routes";
 import { manifestPublicKey } from "./lib/manifestSigning";
 import { handleUnhandledError } from "./middleware/internalErrorResponse";
+import { localFilesRouter } from "./modules/local-files/localFiles.routes";
+import { localFilesEnabled, noteAppChange } from "./modules/local-files/localFiles.service";
 import { refuseSharingAndOrganizations } from "./middleware/desktopSurface";
 import { isDesktopBackend } from "./lib/desktop";
 import { envInt } from "./lib/runtimeConfig";
@@ -222,6 +224,18 @@ app.use("/models", modelsRouter);
 app.use("/projects/:projectId/memory", projectMemoryRouter);
 app.use("/projects", projectsRouter);
 if (!desktop) app.use("/orgs", orgsRouter);
+// The desktop app keeps documents in folders on this computer. Whatever a
+// request changes in the app (a rename, a move, a new folder) is then done to
+// the files, so say when one that could have changed something has finished.
+if (desktop && localFilesEnabled()) {
+  app.use((req, res, next) => {
+    if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
+      res.once("finish", noteAppChange);
+    }
+    next();
+  });
+  app.use("/local-files", localFilesRouter);
+}
 app.use("/projects/:projectId/chat", projectChatRouter);
 app.use("/single-documents", documentsRouter);
 app.use("/library", libraryRouter);

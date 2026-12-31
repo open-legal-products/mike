@@ -62,7 +62,7 @@ const launch = async (args, userData = profile) => electron.launch({
     ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []),
     ...LAUNCH_ARGS,
   ],
-  env: { ...process.env, MIKE_USER_DATA_DIR: userData, MIKE_SERVER_URL: "" },
+  env: { ...process.env, MIKE_USER_DATA_DIR: userData, MIKE_FOLDER_DIR: path.join(root, "Mike"), MIKE_SERVER_URL: "" },
 });
 
 // The row is the window's own page; every other page is a tab's.
