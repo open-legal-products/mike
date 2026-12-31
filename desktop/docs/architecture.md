@@ -55,8 +55,15 @@ Each service writes a log in the data folder's `local/logs`. The services are
 given only the system's own environment variables and the settings above
 (`src/local/environment.js`), not whatever the app was launched with.
 
-When the app quits, the backend and web server are stopped first, then
-Postgres with `pg_ctl stop -m fast`.
+Postgres is started with `pg_ctl start` rather than run directly
+(`src/local/postgres.js`): on Windows `postgres.exe` refuses to run with an
+administrator's rights, and `pg_ctl` starts it without them. When the app
+quits, the backend and web server are stopped first, then Postgres with
+`pg_ctl stop -m fast`.
+
+If the app was killed with its services running, the next start ends them
+first: the backend and web server it wrote down in `local/services.json`, and
+a Postgres still serving the data folder.
 
 While this happens the window shows "Starting Mike". If a service does not
 start, it shows "Mike could not start" with the path of the logs and a way to
