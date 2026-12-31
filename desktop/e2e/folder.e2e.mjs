@@ -529,6 +529,25 @@ try {
   );
   await new Promise((resolve) => setTimeout(resolve, 5_000));
   assert.equal((await projectDocuments(initech.id)).length, DOCUMENTS);
+  // Put back where it was (a drive connected again), it is found without
+  // being asked for, and a file added to it shows as any other would.
+  fs.renameSync(movedMatter, matter);
+  await shown(
+    "folder back, found on its own",
+    () => api("GET", `/local-files/projects/${initech.id}`),
+    (answer) => answer.body?.missing === false,
+  );
+  fs.writeFileSync(path.join(matter, "Added after the return.pdf"), pdf("Added after the folder came back."));
+  await shown("a new file seen after the return", () => projectDocuments(initech.id), (names) => names.includes("Added after the return.pdf"));
+  fs.rmSync(path.join(matter, "Added after the return.pdf"));
+  await shown("and its removal", () => projectDocuments(initech.id), (names) => names.length === DOCUMENTS);
+  fs.renameSync(matter, movedMatter);
+  await shown(
+    "folder reported missing again",
+    () => api("GET", `/local-files/projects/${initech.id}`),
+    (answer) => answer.body?.missing === true,
+    10_000,
+  );
   const located = await api("POST", `/local-files/projects/${initech.id}/locate`, { path: movedMatter });
   assert.equal(located.status, 200, located.text);
   await shown(

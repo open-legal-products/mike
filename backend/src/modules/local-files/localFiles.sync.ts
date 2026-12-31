@@ -309,6 +309,10 @@ async function pass(current: State, options: { everything: boolean }): Promise<v
       root.dirty ||
       root.again ||
       unplaced.has(root.id) ||
+      // A folder that was not there has no watcher to say it is back
+      // (moved back, or its drive connected again): it is looked for on
+      // every tick, which costs one look at the disk.
+      (root.rootMissing && (await isDirectory(root.dir))) ||
       now - root.lastPass >= RESCAN_MS;
     if (!due) continue;
     root.dirty = false;
