@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import {
@@ -126,7 +126,7 @@ interface Props {
     pathname: string;
     expanded: boolean;
     onExpandedChange: (expanded: boolean) => void;
-    onOpenProject: () => void;
+    onOpenProject: (event: MouseEvent<HTMLButtonElement>) => void;
 }
 
 export function SidebarProjectItem({
@@ -269,6 +269,9 @@ export function SidebarProjectItem({
                 <button
                     type="button"
                     onClick={onOpenProject}
+                    onAuxClick={(event) => {
+                        if (event.button === 1) onOpenProject(event);
+                    }}
                     title={project.name}
                     // The row owns the hover fill, so it draws the ring.
                     data-focus-fill

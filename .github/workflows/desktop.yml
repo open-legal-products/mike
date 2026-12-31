@@ -100,6 +100,9 @@ jobs:
           $binary = Get-Item (Join-Path $installationDir "$productName.exe")
           "MIKE_E2E_BINARY=$($binary.FullName)" >> $env:GITHUB_ENV
       - run: npm run e2e:shell
+        env:
+          # The app this job packaged, not the source tree.
+          MIKE_E2E_PACKAGED: "1"
 
   unit:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).

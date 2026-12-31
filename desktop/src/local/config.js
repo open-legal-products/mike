@@ -4,6 +4,7 @@
 // supplies these URLs at runtime; the frontend uses its same-origin /api
 // gateway and carries no Supabase keys. Port conflicts fail startup.
 
+const fs = require("fs");
 const path = require("path");
 
 const PORTS = {
@@ -47,6 +48,12 @@ function stackPaths(app) {
 
 // Per-install mutable state, quarantined under userData/local so wiping it
 // resets the local product without touching shell settings.
+/** Whether this copy of the app carries the services that run Mike here. */
+function stackAvailable(app) {
+  if (process.platform !== "darwin" || process.arch !== "arm64") return false;
+  return fs.existsSync(stackPaths(app).gotrue);
+}
+
 function dataPaths(app) {
   const root = path.join(app.getPath("userData"), "local");
   return {
@@ -64,5 +71,6 @@ module.exports = {
   GATEWAY_URL,
   BACKEND_URL,
   stackPaths,
+  stackAvailable,
   dataPaths,
 };

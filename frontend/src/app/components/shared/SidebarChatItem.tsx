@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type MouseEvent } from "react";
 import { useRouter } from "next/navigation";
 import {
     MessageSquare,
@@ -39,7 +39,7 @@ import {
 interface Props {
     chat: Chat;
     isActive: boolean;
-    onSelect: () => void;
+    onSelect: (event: MouseEvent<HTMLButtonElement>) => void;
     projectName?: string;
     responseStatus?: "loading" | "complete";
     /** Offers showing this chat beside the one on screen. */
@@ -164,6 +164,9 @@ export function SidebarChatItem({
                 <button
                     type="button"
                     onClick={onSelect}
+                    onAuxClick={(event) => {
+                        if (event.button === 1) onSelect(event);
+                    }}
                     {...slideHandlers}
                     // The row owns the hover fill, so it draws the ring.
                     data-focus-fill

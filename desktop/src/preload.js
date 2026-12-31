@@ -1,31 +1,20 @@
-// Bridge for the shell's own pages (the connection screen). The Mike web app
-// itself gets no privileged APIs — it must behave identically in a browser —
-// with one deliberate exception: guestCredentials, which the login page uses
-// to offer "Continue as guest" in local mode. It is read-only and gated
-// main-side to local mode + the local frontend's origin.
+// Bridge for a tab's page, which is the Mike web app. The web app must behave
+// the same in a browser, so this gives it no privileged APIs: it can say what
+// the tab is showing, ask for another tab, and (until sign-in is removed from
+// the desktop app) read the local guest account. main.js accepts each only
+// from the web app's own origin.
 
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("mikeDesktop", {
-  getServerUrl: () => ipcRenderer.invoke("mike:get-server-url"),
-  setServerUrl: (url) => ipcRenderer.invoke("mike:set-server-url", url),
-  retry: () => ipcRenderer.invoke("mike:retry"),
-  // Local mode (self-contained stack). startLocal is gated main-side to the
-  // shell's own pages; localAvailable and onLocalStatus are read-only.
-  localAvailable: () => ipcRenderer.invoke("mike:local-available"),
-  startLocal: () => ipcRenderer.invoke("mike:start-local"),
-  ...(process.isMainFrame && location.protocol === "file:" && location.pathname.endsWith("/file-access.html") ? {
-    fileAccess: {
-      pickSaveFolder: (current) => ipcRenderer.invoke("mike:pick-save-folder", current),
-      setSaveFolder: (folder) => ipcRenderer.invoke("mike:set-save-folder", folder),
-      continue: () => ipcRenderer.invoke("mike:file-access-continue"),
-      showFolder: (which) => ipcRenderer.invoke("mike:show-folder", which),
-      setOpenAtLogin: (open) => ipcRenderer.invoke("mike:set-open-at-login", open),
-    },
-  } : {}),
+  platform: process.platform,
+  // { title, icon, busy, contentStart, dark }: what the tab row shows for
+  // this page. Any subset may be sent.
+  updateTab: (patch) => ipcRenderer.send("mike:tab-update", patch),
+  // Opens `target` (a path in the app) in a new tab; { background: true }
+  // leaves the current tab in front.
+  openTab: (target, options) => ipcRenderer.send("mike:tab-open", target, options),
   guestCredentials: () => ipcRenderer.invoke("mike:guest-credentials"),
-  onLocalStatus: (cb) =>
-    ipcRenderer.on("mike:local-status", (_event, msg) => cb(String(msg))),
 });
 
 // Two-finger horizontal swipe goes Back or Forward, as it does in a browser

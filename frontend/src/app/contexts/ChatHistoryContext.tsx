@@ -28,6 +28,7 @@ import { notifyError } from "@/app/lib/userFacingError";
 import type { Chat, Message } from "@/app/components/shared/types";
 import type { ProjectRole } from "@/app/lib/permissions";
 import { subscribeAssistantTurns } from "@/app/lib/assistantTurns";
+import { subscribeOtherTabChanges } from "@/app/lib/crossTab";
 import { sortChatsByActivity, touchChatActivity } from "@/app/lib/chatActivity";
 
 interface ChatHistoryContextType {
@@ -181,6 +182,12 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
         // even when switching away and back before an old request finishes.
         return invalidateScope;
     }, [user, loadChats, scopeKey, invalidateScope]);
+
+    // A chat renamed, deleted or started in another tab of the app.
+    useEffect(
+        () => subscribeOtherTabChanges("chat", () => void loadChats()),
+        [loadChats],
+    );
 
     const loadMoreChats = useCallback(async () => {
         if (

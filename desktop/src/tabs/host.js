@@ -1,0 +1,325 @@
+// The window's tabs as Electron sees them: one page view per tab, stacked
+// below the top row, with only the tab in front visible. What is open, in
+// what order and which is in front is decided in model.js; this keeps the
+// views in step with it.
+//
+// Each tab is its own page, so an answer being written in one keeps going
+// while another is in front, and each has its own Back and Forward list. They
+// share one session, so signing in and the web app's own messages between
+// pages reach them all.
+
+const { WebContentsView } = require("electron");
+const model = require("./model");
+const session = require("./session");
+const { pageBounds } = require("./layout");
+
+/**
+ * @param {object} options
+ * @param {Electron.BrowserWindow} options.win
+ * @param {string} options.preload      preload script for every tab's page
+ * @param {() => string} options.origin the workspace's origin; tabs stay inside it
+ * @param {string} options.homePath     what a new tab opens
+ * @param {(contents: Electron.WebContents) => void} options.configure
+ *   attaches the window's navigation rules and menus to a new tab's page
+ * @param {() => void} options.onChange called whenever the row would look different
+ * @param {() => void} options.onEmpty  the last tab was closed
+ * @param {(id: number) => void} options.onLoadFailed a tab's page could not be loaded
+ */
+function createTabHost({ win, preload, origin, homePath, configure, onChange, onEmpty, onLoadFailed }) {
+  let state = model.createTabs();
+  let hidden = false;
+  // id -> { view, pending, contentStart, dark, pageReports }
+  // `pending` is the address (and history) a tab has yet to load. Tabs brought
+  // back at launch load when they are first opened, not all at once, and have
+  // no view until then.
+  const records = new Map();
+
+  const isHttp = (url) => /^https?:\/\//i.test(url);
+  const inWorkspace = (url) => session.workspacePath(url, origin()) !== null;
+
+  function idOf(contents) {
+    for (const [id, record] of records) {
+      if (record.view?.webContents === contents) return id;
+    }
+    return null;
+  }
+
+  function layoutViews() {
+    if (win.isDestroyed()) return;
+    const bounds = pageBounds(win.contentView.getBounds());
+    for (const [id, record] of records) {
+      if (!record.view) continue;
+      record.view.setBounds(bounds);
+      record.view.setVisible(!hidden && id === state.activeId);
+    }
+  }
+
+  function historyOf(id) {
+    const record = records.get(id);
+    if (!record) return null;
+    if (record.pending || !record.view) return record.pending?.history ?? null;
+    const contents = record.view.webContents;
+    if (contents.isDestroyed()) return null;
+    const history = contents.navigationHistory;
+    return {
+      entries: history.getAllEntries().map(({ url, title }) => ({ url, title })),
+      index: history.getActiveIndex(),
+    };
+  }
+
+  function ensureLoaded(id) {
+    const record = records.get(id);
+    if (!record?.pending) return;
+    const { url, history } = record.pending;
+    record.pending = null;
+    if (!record.view) createView(id, record);
+    const contents = record.view.webContents;
+    const restorable = history && history.entries.length > 0 && history.entries.every((entry) => inWorkspace(entry.url));
+    const load = restorable
+      ? contents.navigationHistory.restore({ entries: history.entries, index: history.index })
+      : contents.loadURL(url);
+    // A failed load is reported through did-fail-load.
+    void Promise.resolve(load).catch(() => {});
+  }
+
+  function createView(id, record) {
+    const view = new WebContentsView({
+      webPreferences: {
+        preload,
+        contextIsolation: true,
+        nodeIntegration: false,
+        spellcheck: true,
+      },
+    });
+    record.view = view;
+    const contents = view.webContents;
+    configure(contents);
+
+    const navigated = (url, isMainFrame = true) => {
+      if (!isMainFrame || !isHttp(url)) return;
+      state = model.updateTab(state, id, { url });
+      onChange();
+    };
+    contents.on("did-navigate", (_event, url) => navigated(url));
+    contents.on("did-navigate-in-page", (_event, url, isMainFrame) => navigated(url, isMainFrame));
+    // Until a page says what it is, its document title stands in.
+    contents.on("page-title-updated", (_event, title) => {
+      if (record.pageReports) return;
+      state = model.updateTab(state, id, { title });
+      onChange();
+    });
+    contents.on("did-fail-load", (_event, code, _description, failedUrl, isMainFrame) => {
+      if (!isMainFrame || code === -3 /* aborted, such as by our own redirect */) return;
+      if (!records.has(id)) return;
+      // What to load again once the workspace answers.
+      if (isHttp(failedUrl) && inWorkspace(failedUrl)) record.pending = { url: failedUrl, history: null };
+      onLoadFailed(id);
+    });
+    win.contentView.addChildView(view);
+  }
+
+  /** A tab that will show `url`, with nothing loaded yet. */
+  function addRecord(id, url, history) {
+    records.set(id, { view: null, pending: { url, history }, contentStart: 0, dark: null, pageReports: false });
+  }
+
+  function open({ url = new URL(homePath, origin()).href, title, icon, history = null, beside = null, background = false } = {}) {
+    if (!inWorkspace(url)) return null;
+    const next = model.openTab(state, { url, title, icon, history, beside, background });
+    state = next.state;
+    addRecord(next.id, url, history);
+    // A tab opened in the background still loads straight away: it was asked
+    // for just now, unlike one brought back at launch.
+    ensureLoaded(next.id);
+    layoutViews();
+    if (state.activeId === next.id) focus();
+    onChange();
+    return next.id;
+  }
+
+  function destroy(id) {
+    const record = records.get(id);
+    if (!record) return;
+    records.delete(id);
+    if (!record.view) return;
+    if (!win.isDestroyed()) win.contentView.removeChildView(record.view);
+    if (!record.view.webContents.isDestroyed()) record.view.webContents.close();
+  }
+
+  function close(id) {
+    if (!records.has(id)) return;
+    state = model.closeTab(state, id, historyOf(id));
+    destroy(id);
+    if (state.tabs.length === 0) {
+      onChange();
+      onEmpty();
+      return;
+    }
+    ensureLoaded(state.activeId);
+    layoutViews();
+    focus();
+    onChange();
+  }
+
+  function closeOthers(id) {
+    for (const other of state.tabs.map((tab) => tab.id)) {
+      if (other !== id) close(other);
+    }
+  }
+
+  function reopen() {
+    const next = model.reopenTab(state);
+    if (next.id === null) return null;
+    state = next.state;
+    const tab = state.tabs.find((candidate) => candidate.id === next.id);
+    addRecord(next.id, tab.url, tab.history);
+    ensureLoaded(next.id);
+    layoutViews();
+    focus();
+    onChange();
+    return next.id;
+  }
+
+  function focus() {
+    if (hidden) return;
+    const contents = records.get(state.activeId)?.view?.webContents;
+    if (contents && !contents.isDestroyed()) contents.focus();
+  }
+
+  function activate(id, { keepRowFocus = false } = {}) {
+    if (!records.has(id)) return;
+    const changed = state.activeId !== id;
+    state = model.activateTab(state, id);
+    ensureLoaded(id);
+    layoutViews();
+    if (!keepRowFocus) focus();
+    if (changed || !keepRowFocus) onChange();
+  }
+
+  function cycle(offset) {
+    const id = model.neighbourTab(state, offset);
+    if (id !== null) activate(id);
+  }
+
+  function move(id, index) {
+    const next = model.moveTab(state, id, index);
+    if (next === state) return;
+    state = next;
+    onChange();
+  }
+
+  /** What a tab's own page reports about itself; see preload.js. */
+  function report(contents, patch) {
+    const id = idOf(contents);
+    if (id === null || !patch || typeof patch !== "object") return;
+    const record = records.get(id);
+    if (typeof patch.title === "string" && patch.title.trim()) record.pageReports = true;
+    if (Number.isFinite(patch.contentStart)) record.contentStart = Math.max(0, Math.min(2000, Math.round(patch.contentStart)));
+    if (typeof patch.dark === "boolean") record.dark = patch.dark;
+    const { title, icon, busy } = patch;
+    state = model.updateTab(state, id, { title, icon, busy });
+    onChange();
+  }
+
+  function activeContents() {
+    const contents = records.get(state.activeId)?.view?.webContents;
+    return contents && !contents.isDestroyed() ? contents : null;
+  }
+
+  // Back and Forward stay inside the workspace.
+  function historyTarget(offset) {
+    const contents = activeContents();
+    if (!contents || records.get(state.activeId).pending) return null;
+    const history = contents.navigationHistory;
+    const target = history.getEntryAtIndex(history.getActiveIndex() + offset);
+    return target && inWorkspace(target.url) ? history : null;
+  }
+
+  function goHistory(offset, contents = activeContents()) {
+    if (!contents || contents !== activeContents()) return;
+    historyTarget(offset)?.goToOffset(offset);
+  }
+
+  /** Shows `url` in the tab in front, or in a new tab when none is open. */
+  function navigate(url) {
+    const contents = activeContents();
+    if (!contents) return void open({ url });
+    if (!inWorkspace(url)) return;
+    records.get(state.activeId).pending = null;
+    void contents.loadURL(url).catch(() => {});
+  }
+
+  /** Loads again every tab whose page failed, once the workspace answers. */
+  function reloadFailed() {
+    ensureLoaded(state.activeId);
+  }
+
+  function setHidden(next) {
+    if (hidden === next) return;
+    hidden = next;
+    layoutViews();
+    if (!hidden) focus();
+    onChange();
+  }
+
+  /** Opens the tabs saved by an earlier launch, or a single Home tab. */
+  function restore(saved) {
+    const restored = session.restoredSession(saved, origin(), homePath);
+    restored.tabs.forEach((tab, index) => {
+      const next = model.openTab(state, { ...tab, background: index !== 0 });
+      state = next.state;
+      addRecord(next.id, tab.url, tab.history);
+    });
+    const front = state.tabs[restored.active]?.id ?? state.activeId;
+    state = model.activateTab(state, front);
+    ensureLoaded(front);
+    layoutViews();
+    focus();
+    onChange();
+  }
+
+  function closeAll() {
+    for (const id of [...records.keys()]) destroy(id);
+    state = model.createTabs();
+    onChange();
+  }
+
+  return {
+    open,
+    close,
+    closeOthers,
+    reopen,
+    activate,
+    cycle,
+    move,
+    report,
+    goHistory,
+    navigate,
+    reloadFailed,
+    setHidden,
+    restore,
+    closeAll,
+    layout: layoutViews,
+    focus,
+    idOf,
+    activeContents,
+    count: () => state.tabs.length,
+    activeId: () => state.activeId,
+    canReopen: () => state.closed.length > 0,
+    snapshot: () => session.sessionSnapshot(state, origin(), historyOf),
+    /** What the top row needs to draw itself. */
+    row() {
+      const active = records.get(state.activeId);
+      return {
+        ...model.rowState(state),
+        tabsStart: active?.contentStart ?? 0,
+        // null until the page in front has said.
+        dark: active?.dark ?? null,
+        canGoBack: Boolean(historyTarget(-1)),
+        canGoForward: Boolean(historyTarget(1)),
+      };
+    },
+  };
+}
+
+module.exports = { createTabHost };

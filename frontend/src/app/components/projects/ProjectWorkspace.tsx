@@ -54,6 +54,7 @@ import {
     roleFromLoaded,
 } from "@/app/lib/permissions";
 import { ProjectDetailsModal } from "./ProjectDetailsModal";
+import { useDesktopTabName } from "@/app/hooks/useDesktopTabName";
 import { ProjectMemoryModal } from "./ProjectMemoryModal";
 import {
     ProjectPageHeader,
@@ -176,6 +177,7 @@ export function ProjectWorkspaceProvider({
     children: ReactNode;
 }) {
     const [project, setProject] = useState<Project | null>(null);
+    useDesktopTabName(project?.name);
     const [folders, setFolders] = useState<ProjectFolder[]>([]);
     const [projectLoading, setProjectLoading] = useState(true);
     const [searchBySection, setSearchBySection] = useState<

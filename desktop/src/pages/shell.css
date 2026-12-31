@@ -1,0 +1,322 @@
+/* The window's top row: Back, Forward, the tabs and the + button. The colours
+   are the web app's own tokens (packages/ui/styles), copied here because this
+   page ships without the web app's stylesheet; tabs/shell-tokens.test.js fails
+   if they drift apart. */
+:root {
+  color-scheme: light;
+  --row-height: 36px;
+  --controls-start: 12px;
+  --tabs-start: 0px;
+  --right-reserve: 12px;
+  --app-background: #f9fafb;
+  --tab-active: #eff0f3;
+  --tab-hover: #f5f6f8;
+  --text: #111827;
+  --text-muted: #4b5563;
+  --text-disabled: #c5c9d1;
+  --accent: #0088ff;
+  --focus-ring: rgba(59, 130, 246, 0.4);
+}
+
+:root.dark {
+  color-scheme: dark;
+  --app-background: #0b0f14;
+  --tab-active: #222c38;
+  --tab-hover: #19212c;
+  --text: #f3f4f6;
+  --text-muted: #9ca3af;
+  --text-disabled: #4b5563;
+  --focus-ring: rgba(96, 165, 250, 0.5);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--app-background);
+  color: var(--text);
+  font:
+    13px/1.2 Inter,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+  user-select: none;
+  overflow: hidden;
+}
+
+/* Empty space in the row drags the window; the controls in it do not. */
+#row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: var(--row-height);
+  padding-right: var(--right-reserve);
+  -webkit-app-region: drag;
+}
+
+#menu {
+  margin-left: 8px;
+}
+
+#history {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-left: var(--controls-start);
+}
+
+#menu:not([hidden]) + #history {
+  margin-left: 4px;
+}
+
+/* The tabs start in line with the page beside the sidebar, or straight after
+   Forward when the sidebar is collapsed and that would put them under it. */
+#tab-area {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+  margin-left: max(8px, var(--tabs-start));
+}
+
+#tabs {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 0;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+#tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.tab {
+  position: relative;
+  display: flex;
+  flex: 1 1 200px;
+  align-items: center;
+  min-width: 120px;
+  max-width: 200px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--text-muted);
+  -webkit-app-region: no-drag;
+}
+
+.tab:hover {
+  background: var(--tab-hover);
+}
+
+.tab[data-active="true"] {
+  background: var(--tab-active);
+  color: var(--text);
+}
+
+.tab[data-dragging="true"] {
+  z-index: 1;
+  opacity: 0.9;
+}
+
+.tab-select {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 4px 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+
+.tab[data-active="true"] .tab-select {
+  font-weight: 500;
+}
+
+.tab-icon,
+.tab-spinner {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.tab-spinner,
+.spinner {
+  border: 2px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-spinner,
+  .spinner {
+    animation-duration: 4s;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.tab-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-right: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* The tab in front always shows its ×; the others show it under the pointer
+   or when it has the keyboard's focus. */
+.tab-close {
+  display: none;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--text-muted);
+}
+
+.tab[data-active="true"] .tab-close,
+.tab:hover .tab-close,
+.tab-close:focus-visible {
+  display: flex;
+}
+
+.tab:hover .tab-dot,
+.tab[data-active="true"] .tab-dot {
+  display: none;
+}
+
+.tab-close:hover {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--text);
+}
+
+.tab-close svg {
+  width: 10px;
+  height: 10px;
+}
+
+.icon-button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-muted);
+  -webkit-app-region: no-drag;
+}
+
+.icon-button:hover:not(:disabled) {
+  background: var(--tab-hover);
+  color: var(--text);
+}
+
+.icon-button:disabled {
+  color: var(--text-disabled);
+}
+
+svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* Shown below the row while Mike starts, and if it cannot. */
+#stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: calc(100% - var(--row-height));
+  padding: 24px;
+  text-align: center;
+}
+
+.spinner {
+  width: 28px;
+  height: 28px;
+  margin-bottom: 16px;
+  border-width: 3px;
+}
+
+#stage h1 {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+#stage p {
+  max-width: 440px;
+  min-height: 20px;
+  margin: 0;
+  color: var(--text-muted);
+  line-height: 1.5;
+  user-select: text;
+}
+
+#stage-retry {
+  margin-top: 16px;
+  padding: 7px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--text);
+  color: var(--app-background);
+  font: inherit;
+  font-weight: 500;
+}

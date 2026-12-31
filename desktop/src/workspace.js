@@ -1,12 +1,14 @@
-// Which workspace a launch opens. This app runs Mike on this computer, or
-// connects to a Mike server that the person or their firm runs. It never opens
-// a Mike-hosted server: saved settings that point at one are ignored, and the
-// connection screen refuses one.
+// Mike runs on this computer. For development and tests the window can be
+// pointed at a web app that is already running instead (see main.js); this
+// checks the address given for that.
 const MIKE_HOSTED_DOMAIN = "mikeoss.com";
 
-// The address as the app stores it, or null when it is not an http(s)
-// address of a self-hosted server.
-function selfHostedServerUrl(value) {
+/**
+ * The address as the app uses it, or null when it is not the http(s) address
+ * of a web app to develop or test against. The desktop app never opens a
+ * Mike-hosted server.
+ */
+function developmentServerUrl(value) {
   if (typeof value !== "string" || !URL.canParse(value.trim())) return null;
   const { protocol, hostname } = new URL(value.trim());
   if (protocol !== "http:" && protocol !== "https:") return null;
@@ -15,19 +17,4 @@ function selfHostedServerUrl(value) {
   return value.trim().replace(/\/+$/, "");
 }
 
-// The full build opens the local workspace. A build without the bundled stack
-// has nothing to open on this computer, so it shows the connection screen
-// ("connect") until a server is saved. Older installations saved just a URL,
-// and a saved self-hosted server reopens with its existing login session.
-// Settings and flags left by the earlier standalone assistant (mode "pi",
-// --pi, --pi-preview) count as no choice.
-function workspaceMode(settings, argv, serverOverride, fullWorkspaceAvailable) {
-  if (serverOverride) return "remote";
-  const onThisComputer = fullWorkspaceAvailable ? "local" : "connect";
-  if (argv.includes("--local")) return onThisComputer;
-  const remote = settings.mode === "remote" || settings.mode === undefined;
-  if (remote && selfHostedServerUrl(settings.serverUrl)) return "remote";
-  return onThisComputer;
-}
-
-module.exports = { selfHostedServerUrl, workspaceMode };
+module.exports = { developmentServerUrl };

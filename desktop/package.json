@@ -11,7 +11,6 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron .",
-    "start:local": "electron . --local",
     "local:fetch": "bash scripts/fetch-local-stack.sh",
     "local:build": "bash scripts/build-local-stack.sh",
     "local:stage": "bash scripts/stage-local-stack.sh",
@@ -29,7 +28,6 @@
     "e2e:pi-live": "node e2e/pi-live.e2e.mjs",
     "e2e:flows": "node e2e/flows.e2e.mjs",
     "e2e:local": "node e2e/local.e2e.mjs",
-    "e2e:file-access": "node e2e/file-access.e2e.mjs",
     "test": "node --test \"src/**/*.test.*\"",
     "icon": "electron scripts/render-icon.js && bash scripts/make-icns.sh"
   },

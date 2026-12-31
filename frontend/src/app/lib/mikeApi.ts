@@ -33,6 +33,7 @@ import { notifyTabularReviewsChanged } from "@/app/lib/tabularReviewChanges";
 import { notifyProjectsChanged } from "@/app/lib/projectChanges";
 import type { RouterProfileLists } from "@mike/client";
 import { reportedUpstreamMessage, workspaceOrgId } from "@mike/client";
+import { announceChange, topicOfApiPath } from "./crossTab";
 import {
     reportApiFailure,
     reportGatewayLimit,
@@ -213,6 +214,13 @@ async function apiRequest<T>(operation: Operation, path: string, init?: RequestI
 
     if (!response.ok) {
         throw await toApiError(response, path, restInit.method ?? "GET", operation);
+    }
+    // This tab refreshes its own lists where the change is made; the app's
+    // other tabs are told here, once, for every kind of change.
+    const method = (restInit.method ?? "GET").toUpperCase();
+    if (method !== "GET" && method !== "HEAD") {
+        const topic = topicOfApiPath(path);
+        if (topic) announceChange(topic);
     }
 
     if (

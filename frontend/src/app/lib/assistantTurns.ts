@@ -11,6 +11,7 @@ import {
   readAssistantTurn,
 } from "./assistantTurnStream";
 import { isAbortError } from "@mike/client";
+import { announceChange } from "./crossTab";
 
 type TurnRecord = {
   chatId: string | undefined;
@@ -44,6 +45,11 @@ export function subscribeAssistantTurns(listener: RegistryListener) {
 
 function notify(chatId: string, change: RegistryChange, turn: TurnRecord) {
   for (const listener of listeners) listener(chatId, change, turn);
+}
+
+/** Whether an answer is being written in any chat this page has open. */
+export function hasAnyAssistantTurn(): boolean {
+  return turns.size > 0;
 }
 
 export function hasAssistantTurn(chatId?: string): boolean {
@@ -99,6 +105,8 @@ export function beginAssistantTurn(
     current?.delete(record);
     if (!current?.size) turns.delete(chatId);
     notify(chatId, "finish", record);
+    // The chat may be new, or have just been given its title.
+    announceChange("chat");
   };
   const identify = (id: string, messageId?: string) => {
     if (record.finished) return;

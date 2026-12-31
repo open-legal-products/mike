@@ -117,6 +117,7 @@ import { SUPPORTED_DOCUMENT_ACCEPT } from "@/app/lib/documentUploadValidation";
 import { useConfiguredModels } from "@/app/hooks/useConfiguredModels";
 import { useItemWorkspace } from "@/app/hooks/useItemWorkspace";
 import { notifyTabularReviewsChanged } from "@/app/lib/tabularReviewChanges";
+import { useDesktopTabName } from "@/app/hooks/useDesktopTabName";
 
 interface Props {
     reviewId: string;
@@ -134,6 +135,7 @@ export function TRView({ reviewId, projectId }: Props) {
     );
     const { setSidebarOpen } = useSidebar();
     const [review, setReview] = useState<TabularReview | null>(null);
+    useDesktopTabName(review?.title, 1);
     // Generation and row/column edits can update the review outside PATCH.
     // Refresh History when the authoritative detail reports new activity.
     useEffect(() => {
