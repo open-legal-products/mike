@@ -435,30 +435,17 @@ export async function reconcileFolder(
 }
 
 /**
- * Move a file to a name that was free when it was chosen, and never onto
- * another file. A plain rename replaces whatever has taken the name since,
- * without a word, so the new name is made first, which fails if it is taken,
- * and the old one is removed after.
+ * Move a file to a name that was free when it was chosen, and not onto
+ * another file: the name is looked at once more just before the move.
+ *
+ * It is a rename, and nothing cleverer. Giving the file its new name as a
+ * second (hard) link and then removing the first would refuse a taken name
+ * outright, but to a program that has the document open, and to whatever
+ * watches the folder, that is one file deleted and another made, where a
+ * rename is a file that moved and is followed. What is left is the instant
+ * between the look and the rename.
  */
 export async function moveFile(from: string, to: string): Promise<void> {
-  // Not on Windows: a file open in another program can be given a second
-  // name there but not lose its first, which would leave it with both.
-  if (process.platform !== "win32") {
-    let named = false;
-    try {
-      await fs.link(from, to);
-      named = true;
-      await fs.unlink(from);
-      return;
-    } catch (error) {
-      if (named) {
-        await fs.unlink(to).catch(() => {});
-        throw error;
-      }
-      if ((error as NodeJS.ErrnoException)?.code === "EEXIST") throw error;
-      // A disk that gives a file one name only (FAT, some network shares).
-    }
-  }
   if ((await presence(to)) !== "gone") throw new Error("local files: the name is taken");
   await fs.rename(from, to);
 }

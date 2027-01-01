@@ -14,7 +14,7 @@ import type {
     Document,
     Message,
 } from "@/app/components/shared/types";
-import { getProject } from "@/app/lib/mikeApi";
+import { getProject, listDocumentVersions } from "@/app/lib/mikeApi";
 import { clearToasts } from "@mike/ui";
 import type { DocxCloseGuard } from "@/app/components/shared/views/DocxRenderer.types";
 
@@ -357,6 +357,44 @@ describe("the project's chat page in the desktop app", () => {
         const dialog = await screen.findByRole("dialog", {
             name: "Move Draft.docx to the Trash?",
         });
+        expect(within(dialog).getByText("Its earlier versions are deleted.")).toBeVisible();
+    });
+
+    // An edit that was not finished leaves a later version behind the one
+    // in use: every version Mike holds counts, whichever is in use.
+    it.each([
+        [
+            "a version is held beyond the one in use",
+            () =>
+                vi.mocked(listDocumentVersions).mockResolvedValueOnce({
+                    current_version_id: "v1",
+                    versions: [{ id: "v1" }, { id: "v2" }],
+                } as never),
+        ],
+        [
+            "the versions cannot be counted",
+            () => vi.mocked(listDocumentVersions).mockRejectedValueOnce(new Error("offline")),
+        ],
+    ])("says that earlier versions are deleted when %s", async (_, arrange) => {
+        state.getDocument.mockResolvedValue({
+            id: "doc1",
+            filename: "Draft.docx",
+            can_edit: true,
+            can_delete: true,
+        });
+        await renderWorkspace();
+        fireEvent.click(screen.getByRole("button", { name: "Open draft" }));
+        await act(async () => {});
+        fireEvent.contextMenu(screen.getByRole("tab", { name: /Draft.docx/ }));
+        // Set here, after the open document has asked for its own versions.
+        vi.mocked(listDocumentVersions).mockClear();
+        arrange();
+        fireEvent.click(await screen.findByRole("menuitem", { name: "Delete file" }));
+
+        const dialog = await screen.findByRole("dialog", {
+            name: "Move Draft.docx to the Trash?",
+        });
+        expect(listDocumentVersions).toHaveBeenCalledWith("doc1");
         expect(within(dialog).getByText("Its earlier versions are deleted.")).toBeVisible();
     });
 

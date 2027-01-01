@@ -17,6 +17,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { mikeFolderPath, ensureMikeFolder, exportsDir } = require("./local/mike-folder");
+const { moveToTrash } = require("./local/trash");
 
 const LOCAL_FRONTEND_URL = require("./local/config").FRONTEND_URL;
 const SHELL_PAGE = path.join(__dirname, "pages", "shell.html");
@@ -961,14 +962,8 @@ ipcMain.handle("mike:files-trash", async (event, documentId) => {
   if (!known) return false;
   // Nothing of the person's to move: a document Mike keeps itself, or a file
   // that has already gone.
-  if (!file || !fs.existsSync(file)) return true;
-  try {
-    await shell.trashItem(file);
-    return true;
-  } catch (err) {
-    console.error("[mike-desktop] could not move a document to the Trash", err);
-    return false;
-  }
+  if (!file) return true;
+  return moveToTrash(file, { trash: (target) => shell.trashItem(target), what: "a document" });
 });
 // Deleting a folder in the Library or in a project: the folder on disk goes
 // to the Trash with what is in it, or it would be found again a moment later.
@@ -979,14 +974,8 @@ ipcMain.handle("mike:files-trash-folder", async (event, scope, folderId) => {
   const { ok, body } = await filesRequest(`/folders/${scope}/${folderId}`);
   if (!ok) return false;
   const dir = typeof body?.path === "string" ? body.path : null;
-  if (!dir || !fs.existsSync(dir)) return true;
-  try {
-    await shell.trashItem(dir);
-    return true;
-  } catch (err) {
-    console.error("[mike-desktop] could not move a folder to the Trash", err);
-    return false;
-  }
+  if (!dir) return true;
+  return moveToTrash(dir, { trash: (target) => shell.trashItem(target), what: "a folder" });
 });
 // Deleting a project whose folder Mike made takes the folder to the Trash.
 // A folder the person already had is never touched.
@@ -994,14 +983,8 @@ ipcMain.handle("mike:files-trash-project", async (event, projectId) => {
   if (!fromTab(event)) return false;
   const project = await projectFolder(projectId);
   if (!project) return false;
-  if (project.kind !== "new" || typeof project.folder !== "string" || !fs.existsSync(project.folder)) return true;
-  try {
-    await shell.trashItem(project.folder);
-    return true;
-  } catch (err) {
-    console.error("[mike-desktop] could not move a project folder to the Trash", err);
-    return false;
-  }
+  if (project.kind !== "new" || typeof project.folder !== "string") return true;
+  return moveToTrash(project.folder, { trash: (target) => shell.trashItem(target), what: "a project folder" });
 });
 ipcMain.handle("mike:files-open", async (event, target) => {
   if (!fromTab(event)) return false;

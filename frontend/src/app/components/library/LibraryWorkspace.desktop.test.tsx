@@ -2,7 +2,10 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     bulkDeleteLibraryDocuments,
+    getLibrary,
     getLibraryFilterOptions,
+    getLibraryFolderChildren,
+    getLibraryFolderPath,
     getLibraryLevels,
     searchLibraryDocuments,
 } from "@/app/lib/mikeApi";
@@ -28,8 +31,9 @@ vi.mock("@/app/hooks/useLocalFileChanges", () => ({
     },
 }));
 
+const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock("next/navigation", () => ({
-    useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+    useRouter: () => router,
 }));
 
 vi.mock("@/app/lib/mikeApi", () => ({
@@ -93,11 +97,11 @@ const level = (filenames: string[]) =>
         ],
     }) as never;
 
-function renderLibrary(kind: "files" | "templates" = "files") {
+function renderLibrary(kind: "files" | "templates" = "files", folderId: string | null = null) {
     return render(
         <>
             <LibraryWorkspaceLayout>
-                <LibraryCollectionPage kind={kind} />
+                <LibraryCollectionPage kind={kind} folderId={folderId} />
             </LibraryWorkspaceLayout>
             <ToastViewportUI />
         </>,
@@ -205,6 +209,120 @@ describe("the Library in the desktop app", () => {
         );
         await waitFor(() => expect(searchLibraryDocuments).toHaveBeenCalledTimes(2));
         await waitFor(() => expect(table.props!.serverDocuments).toEqual(after));
+    });
+
+    // The reload asks with the rows on screen when it starts. Rows that a
+    // next page brings while it is being answered are not in its answer, so
+    // that answer is dropped and the folder is read once more.
+    it("keeps the rows a next page brought while the folder was being read again", async () => {
+        const page = (filenames: string[], more: boolean) => {
+            const [answer] = (level(filenames) as { levels: Record<string, unknown>[] }).levels;
+            return { levels: [{ ...answer, documentsHasMore: more }] } as never;
+        };
+        vi.mocked(getLibraryLevels).mockResolvedValue(page(["One.pdf"], true));
+        renderLibrary();
+        await screen.findByText("One.pdf");
+
+        let answerReload!: (value: never) => void;
+        vi.mocked(getLibraryLevels).mockReturnValueOnce(
+            new Promise((resolve) => {
+                answerReload = resolve;
+            }) as never,
+        );
+        act(() => watch.changed());
+        await waitFor(() => expect(getLibraryLevels).toHaveBeenCalledTimes(2));
+
+        // The next page arrives first.
+        vi.mocked(getLibrary).mockResolvedValue({
+            documents: [{ id: "Two.pdf", filename: "Two.pdf", folder_id: null }],
+            folders: [],
+            documentsHasMore: false,
+        } as never);
+        const loadMore = table.props!.onLoadMoreDocuments as (parentId: string | null) => Promise<void>;
+        await act(async () => loadMore(null));
+        await screen.findByText("Two.pdf");
+
+        // The reload's answer was read before it, and does not have its row.
+        vi.mocked(getLibraryLevels).mockResolvedValue(page(["One.pdf", "Two.pdf", "Three.pdf"], false));
+        await act(async () => answerReload(page(["One.pdf"], true)));
+        await screen.findByText("Three.pdf");
+        expect(screen.getByText("Two.pdf")).toBeVisible();
+        expect(getLibraryLevels).toHaveBeenCalledTimes(3);
+        // Asked again with the rows then on screen: both pages.
+        expect(vi.mocked(getLibraryLevels).mock.calls[2][1][0].limit).toBeGreaterThanOrEqual(2);
+    });
+
+    describe("a folder that is open when it stops being listed", () => {
+        const folder = (id: string, parent: string | null) => ({
+            id,
+            name: id,
+            parent_folder_id: parent,
+        });
+        const root = (folders: ReturnType<typeof folder>[]) =>
+            ({
+                levels: [{ parentId: null, documents: [], folders, documentsHasMore: false }],
+            }) as never;
+
+        beforeEach(() => {
+            vi.mocked(getLibraryFolderChildren).mockResolvedValue({
+                documents: [],
+                folders: [],
+                documentsHasMore: false,
+            } as never);
+        });
+
+        async function openSigned() {
+            vi.mocked(getLibraryLevels).mockResolvedValue(
+                root([folder("diligence", null), folder("signed", "diligence")]),
+            );
+            renderLibrary("files", "signed");
+            await waitFor(() => expect(table.props?.loading).toBe(false));
+        }
+
+        // Removed in Finder: the page gives way to the folder it was in. It
+        // used to show its loading rows for as long as it stayed open.
+        it("goes to the folder it was in when it was removed on disk", async () => {
+            await openSigned();
+
+            vi.mocked(getLibraryLevels).mockResolvedValue(root([folder("diligence", null)]));
+            vi.mocked(getLibraryFolderPath).mockRejectedValue(new Error("not found"));
+            act(() => watch.changed());
+
+            await waitFor(() =>
+                expect(router.replace).toHaveBeenCalledWith("/library/folders/diligence", {
+                    scroll: false,
+                }),
+            );
+            expect(getLibraryFolderPath).toHaveBeenCalledWith(expect.anything(), "signed");
+        });
+
+        it("goes to the Library when the folder it was in went with it", async () => {
+            await openSigned();
+
+            vi.mocked(getLibraryLevels).mockResolvedValue(root([]));
+            vi.mocked(getLibraryFolderPath).mockRejectedValue(new Error("not found"));
+            act(() => watch.changed());
+
+            await waitFor(() =>
+                expect(router.replace).toHaveBeenCalledWith("/library", { scroll: false }),
+            );
+        });
+
+        // Opened by its address, no level that is open lists it, and a
+        // reload leaves it out. It is still there, and is put back.
+        it("stays open when the folder is still there", async () => {
+            await openSigned();
+
+            vi.mocked(getLibraryLevels).mockResolvedValue(root([folder("diligence", null)]));
+            vi.mocked(getLibraryFolderPath).mockResolvedValue({
+                folders: [folder("diligence", null), folder("signed", "diligence")],
+            } as never);
+            act(() => watch.changed());
+
+            await waitFor(() => expect(getLibraryFolderPath).toHaveBeenCalled());
+            await waitFor(() => expect(table.props?.loading).toBe(false));
+            expect(router.replace).not.toHaveBeenCalled();
+        });
     });
 
     it("keeps the list and says nothing when that reload fails", async () => {

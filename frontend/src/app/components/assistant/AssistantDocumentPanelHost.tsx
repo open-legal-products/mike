@@ -7,11 +7,13 @@ import { WarningPopup } from "@/app/components/popups/WarningPopup";
 import {
     deleteDocument,
     getDocument,
+    listDocumentVersions,
     renameLibraryDocument,
     renameProjectDocument,
 } from "@/app/lib/mikeApi";
 import {
     EARLIER_VERSIONS_DELETED,
+    mayHaveEarlierVersions,
     moveDocumentsToTrashQuestion,
     moveToTrashLabels,
 } from "@/app/lib/documentWording";
@@ -57,15 +59,22 @@ export function AssistantDocumentPanelHost({
         }
         // A tab knows the document's id only, and a template is not a file
         // in the folder, so which question to ask has to be looked up.
-        return getDocument(document.document_id).then(
-            (file) => {
+        // Every version Mike holds counts, whichever one is in use: an edit
+        // that was not finished leaves a later one behind the one in use.
+        // Not knowing is taken as having some.
+        const heldVersions = listDocumentVersions(document.document_id).then(
+            (held) => held.versions.length,
+            () => null,
+        );
+        return Promise.all([getDocument(document.document_id), heldVersions]).then(
+            ([file, held]) => {
                 setDeleteTrashes(
                     !!file.project_id ||
                         !file.library_kind ||
                         file.library_kind === "file",
                 );
                 setDeleteLosesVersions(
-                    (file.active_version_number ?? file.latest_version_number ?? 1) > 1,
+                    held === null || held > 1 || mayHaveEarlierVersions(file),
                 );
                 setDeleteTarget(document);
             },

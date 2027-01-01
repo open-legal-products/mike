@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { settleProjectFolders, startLocalFiles, stopLocalFiles, syncLocalFiles } from "./localFiles.sync";
+import { ensureMikeFolder, settleProjectFolders, startLocalFiles, stopLocalFiles, syncLocalFiles } from "./localFiles.sync";
 
 // Starting listens for chosen folders on the channel to the process that
 // started this one, and lets go of that channel so that listening is not what
@@ -64,6 +64,96 @@ describe("asking for a look at the folders", () => {
     } finally {
       for (const release of held) release();
     }
+  });
+});
+
+describe("the parts of the Mike folder", () => {
+  let mike: string;
+  const recorded = (rows: unknown[]) => {
+    const rowsOf = { eq: () => rowsOf, is: () => rowsOf, not: () => rowsOf, limit: async () => ({ data: rows, error: null }) };
+    return { from: () => ({ select: () => rowsOf }) } as never;
+  };
+
+  afterEach(async () => {
+    await fs.rm(mike, { recursive: true, force: true });
+  });
+
+  it("are made where they are not, on a first start", async () => {
+    mike = await fs.mkdtemp(path.join(os.tmpdir(), "mike-parts-"));
+    vi.stubEnv("MIKE_FOLDER", mike);
+    await ensureMikeFolder(recorded([]), "u1");
+    expect((await fs.readdir(mike)).sort()).toEqual(["Exports", "Library", "Projects"]);
+  });
+
+  // The person renamed the Library in Finder, or its disk is away. An empty
+  // one made in its place would be read as every document in it deleted.
+  it("leave out a Library that has gone while documents are recorded in it", async () => {
+    mike = await fs.mkdtemp(path.join(os.tmpdir(), "mike-parts-"));
+    vi.stubEnv("MIKE_FOLDER", mike);
+    await fs.mkdir(path.join(mike, "Library old"));
+    await ensureMikeFolder(recorded([{ id: "d1" }]), "u1");
+    expect((await fs.readdir(mike)).sort()).toEqual(["Exports", "Library old", "Projects"]);
+  });
+});
+
+describe("a project whose record did not follow the Mike folder when it moved", () => {
+  let base: string;
+  const fakeDb = () => {
+    const writes: { table: string; values: Record<string, unknown> }[] = [];
+    const rows = { eq: () => rows, then: (done: (value: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(done) };
+    const db = {
+      from: (table: string) => ({
+        select: () => rows,
+        update(values: Record<string, unknown>) {
+          writes.push({ table, values });
+          return { eq: async () => ({ data: null, error: null }) };
+        },
+      }),
+    };
+    return { db: db as never, writes };
+  };
+
+  async function moved() {
+    base = await fs.mkdtemp(path.join(os.tmpdir(), "mike-followed-"));
+    const mike = path.join(base, "new", "Mike");
+    vi.stubEnv("MIKE_LOCAL_FILES", "1");
+    vi.stubEnv("MIKE_FOLDER", mike);
+    await fs.mkdir(path.join(mike, "Projects", "Acme"), { recursive: true });
+    return { mike, old: path.join(base, "old", "Mike", "Projects", "Acme") };
+  }
+
+  afterEach(async () => {
+    await fs.rm(base, { recursive: true, force: true });
+  });
+
+  it("is told where its folder now is", async () => {
+    const { mike, old } = await moved();
+    const row = { id: "p1", name: "Acme", local_folder: old, local_folder_kind: "new" };
+    const { db, writes } = fakeDb();
+    await settleProjectFolders(db, [row]);
+    const there = path.join(mike, "Projects", "Acme");
+    expect(row.local_folder).toBe(there);
+    expect(writes[0]).toEqual({ table: "projects", values: { local_folder: there } });
+  });
+
+  it("is left alone when another project has the folder of that name", async () => {
+    const { mike, old } = await moved();
+    const row = { id: "p1", name: "Acme", local_folder: old, local_folder_kind: "new" };
+    const other = { id: "p2", name: "Acme", local_folder: path.join(mike, "Projects", "Acme"), local_folder_kind: "new" };
+    const { db, writes } = fakeDb();
+    await settleProjectFolders(db, [row, other]);
+    expect(row.local_folder).toBe(old);
+    expect(writes).toEqual([]);
+  });
+
+  it("is left alone while its folder is still where it was", async () => {
+    const { old } = await moved();
+    await fs.mkdir(old, { recursive: true });
+    const row = { id: "p1", name: "Acme", local_folder: old, local_folder_kind: "new" };
+    const { db, writes } = fakeDb();
+    await settleProjectFolders(db, [row]);
+    expect(row.local_folder).toBe(old);
+    expect(writes).toEqual([]);
   });
 });
 

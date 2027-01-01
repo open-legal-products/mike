@@ -24,7 +24,33 @@ test("tests can put the folder elsewhere, and nothing else can", () => {
   assert.equal(mikeFolderPath({ home, env: { MIKE_FOLDER_DIR: elsewhere } }), path.join(home, "Mike"));
 });
 
-test("making the folder makes its three parts and keeps what is there", () => {
+test("a new Mike folder is made with its three parts", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mike-folder-"));
+  try {
+    const folder = ensureMikeFolder(path.join(dir, "Mike"));
+    assert.deepEqual(fs.readdirSync(folder).sort(), ["Exports", "Library", "Projects"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The person renamed it in Finder. An empty Library in its place would read
+// as every document in it deleted.
+test("a Library that has gone from a Mike folder that is there is not put back", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mike-folder-"));
+  try {
+    const folder = path.join(dir, "Mike");
+    fs.mkdirSync(path.join(folder, "Library old"), { recursive: true });
+
+    ensureMikeFolder(folder);
+
+    assert.deepEqual(fs.readdirSync(folder).sort(), ["Exports", "Library old", "Projects"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("making the folder keeps what is there", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mike-folder-"));
   try {
     const folder = path.join(dir, "Mike");

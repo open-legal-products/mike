@@ -43,6 +43,15 @@ describe("names", () => {
 
   // Past what a number holds exactly, adding one gives the same number: a
   // name that ends in one is a name, and is numbered like any other.
+  // On a disk that tells capitals apart these are three folders. Taking its
+  // own name out of the way must not free the other one's as well.
+  it("takes only its own entry out of the way, not another that differs in capitals", () => {
+    const names = ["Lease", "Lease (2)", "lease (2)"];
+    expect(freeNameAmong("Lease", names, "lease (2)")).toBe("Lease (3)");
+    expect(freeNameAmong("Lease", ["Lease", "Lease (2)"], "Lease (2)")).toBe("Lease (2)");
+    expect(freeNameAmong("Lease", ["Lease", "LEASE (2)"], "Lease (2)")).toBe("Lease (2)");
+  });
+
   it("does not count on from a number too long to count with", () => {
     const huge = "Lease (9007199254740992).pdf";
     expect(freeName(huge, (candidate) => candidate === huge)).toBe("Lease (9007199254740992) (2).pdf");

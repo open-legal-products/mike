@@ -26,6 +26,7 @@ import {
     failedUploadMessage,
     getDocument,
     getProject,
+    listDocumentVersions,
     listProjectChats,
     uploadProjectDocuments,
     createProjectFolder,
@@ -139,6 +140,7 @@ import {
     ADD_WORD_LOWER,
     ADDED_WORD_LOWER,
     EARLIER_VERSIONS_DELETED,
+    mayHaveEarlierVersions,
     moveDocumentsToTrashQuestion,
     moveFolderToTrashQuestion,
     moveToTrashLabels,
@@ -1176,14 +1178,23 @@ export default function ProjectAssistantChatPage({ params }: Props) {
     const requestDeleteDoc = async (docId: string) => {
         if (!canEditContent) return;
         const known = project?.documents?.find((document) => document.id === docId);
+        // Desktop: the question says whether earlier versions go with the
+        // file. Every version Mike holds counts, whichever one is in use (an
+        // edit that was not finished leaves a later one behind it), and not
+        // knowing is taken as having some.
+        const held = DESKTOP
+            ? await listDocumentVersions(docId).then(
+                  (list) => list.versions.length,
+                  () => null,
+              )
+            : 1;
         setDeleteTarget({
             id: docId,
             filename: tabs.find((tab) => tab.documentId === docId)?.filename
                 ?? known?.filename
                 ?? "this file",
             losesVersions:
-                !known ||
-                (known.active_version_number ?? known.latest_version_number ?? 1) > 1,
+                held === null || held > 1 || (!!known && mayHaveEarlierVersions(known)),
         });
     };
 

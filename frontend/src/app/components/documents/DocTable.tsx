@@ -65,6 +65,7 @@ import {
     ADDED_WORD_LOWER,
     ADDING_WORD,
     EARLIER_VERSIONS_DELETED,
+    mayHaveEarlierVersions,
     moveDocumentsToTrashQuestion,
     moveFolderToTrashQuestion,
     moveItemsToTrashQuestion,
@@ -4342,6 +4343,15 @@ export function DocTable({
             </p>
         </div>
     ) : undefined;
+    /**
+     * Whether moving a document to the Trash loses earlier versions: by its
+     * list of versions where that has been opened, and otherwise by what its
+     * row says.
+     */
+    function losesEarlierVersions(id: string, doc: Document | undefined): boolean {
+        const listed = versionsByDocId.get(id)?.versions.length;
+        return listed === undefined ? mayHaveEarlierVersions(doc) : listed > 1;
+    }
     const pendingDeleteDocVersionCount = pendingDeleteDoc
         ? (versionsByDocId.get(pendingDeleteDoc.id)?.versions.length ?? currentVersionNumber(pendingDeleteDoc) ?? 1)
         : 0;
@@ -4404,14 +4414,12 @@ export function DocTable({
               : moveItemsToTrashQuestion(selectedDeleteSummary);
     // The Trash keeps the files, not the earlier versions Mike holds of
     // them. Said where there are some to lose; what is in a folder is not
-    // all loaded, so a folder is taken to have some.
-    const selectedDocsWithEarlierVersions = selectedStandaloneDocIds.filter((id) => {
-        const doc = docById.get(id);
-        return (
-            !!doc &&
-            (versionsByDocId.get(id)?.versions.length ?? currentVersionNumber(doc) ?? 1) > 1
-        );
-    }).length;
+    // all loaded, so a folder is taken to have some, and so is a selected
+    // document that is not among the rows here ("select all" reaches past
+    // them).
+    const selectedDocsWithEarlierVersions = selectedStandaloneDocIds.filter((id) =>
+        losesEarlierVersions(id, docById.get(id)),
+    ).length;
     const trashSelectionWarning =
         selectedFolderIds.size > 0
             ? onlySelectedFolder
@@ -4542,7 +4550,8 @@ export function DocTable({
                 }
                 message={
                     localFiles
-                        ? pendingDeleteDocVersionCount > 1
+                        ? pendingDeleteDoc &&
+                          losesEarlierVersions(pendingDeleteDoc.id, pendingDeleteDoc)
                             ? EARLIER_VERSIONS_DELETED.document
                             : undefined
                         : pendingDeleteDocMessage

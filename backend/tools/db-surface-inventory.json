@@ -1,33 +1,33 @@
 {
   "generatedBy": "backend/tools/db-surface-inventory.mjs",
   "handleMembers": {
-    "from": 693,
+    "from": 694,
     "rpc": 207
   },
   "builderMethods": {
     "verbs": {
       "delete": 83,
       "insert": 41,
-      "select": 505,
+      "select": 506,
       "update": 136,
       "upsert": 12
     },
     "filters": {
-      "eq": 872,
+      "eq": 873,
       "filter": 10,
       "gt": 8,
       "gte": 3,
       "ilike": 1,
       "in": 161,
-      "is": 78,
+      "is": 79,
       "lt": 20,
       "lte": 7,
       "neq": 12,
-      "not": 20,
+      "not": 21,
       "or": 16
     },
     "modifiers": {
-      "limit": 36,
+      "limit": 37,
       "maybeSingle": 144,
       "order": 68,
       "range": 12,
@@ -77,7 +77,7 @@
     "document_edits": 9,
     "document_version_texts": 3,
     "document_versions": 33,
-    "documents": 94,
+    "documents": 95,
     "hidden_skills": 2,
     "library_folders": 22,
     "memory_consolidation_results": 3,
@@ -1035,6 +1035,9 @@
     ],
     "not(expires_at, is, null)": [
       "src/workerRuntime.ts"
+    ],
+    "not(local_path, is, null)": [
+      "src/modules/local-files/localFiles.sync.ts"
     ],
     "not(memory_app_eligible_at, is, null)": [
       "src/modules/memory/memory.curator.ts"
@@ -2758,8 +2761,8 @@
   },
   "responseFields": {
     "count": 3,
-    "data": 534,
-    "error": 692,
+    "data": 535,
+    "error": 693,
     "status": 6
   },
   "errorFields": {

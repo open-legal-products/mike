@@ -55,7 +55,7 @@ import { useWorkspaceParam } from "@/app/contexts/WorkspaceContext";
 import type { Document } from "@/app/components/shared/types";
 import { useDebouncedValue } from "@/app/hooks/useDebouncedValue";
 import { notifyError } from "@/app/lib/userFacingError";
-import { useAssignLatest } from "@/app/hooks/useLatestRef";
+import { useAssignLatest, useLatestRef } from "@/app/hooks/useLatestRef";
 import { documentCountsByFolder } from "./documentCountsByFolder";
 import { useLocalFileChanges } from "@/app/hooks/useLocalFileChanges";
 import { DESKTOP } from "@/app/lib/target";
@@ -74,7 +74,11 @@ type LibraryWorkspaceContextValue = {
     loadingMoreDocumentsByKind: Record<LibraryKind, Record<string, boolean>>;
     loadLibrary: (
         kind: LibraryKind,
-        options?: { showLoading?: boolean; quiet?: boolean },
+        options?: {
+            showLoading?: boolean;
+            quiet?: boolean;
+            onOvertaken?: () => void;
+        },
     ) => Promise<void>;
     loadFolderChildren: (kind: LibraryKind, folderId: string) => Promise<void>;
     loadMoreDocuments: (
@@ -192,6 +196,10 @@ export function LibraryWorkspaceProvider({
     const loadMoreDocumentsRequestsRef = useRef<Map<string, Promise<void>>>(
         new Map(),
     );
+    // Counts the next pages and folder contents that have been put on
+    // screen. A quiet reload asks with the rows on screen when it starts, so
+    // one that is overtaken by any of these would take those rows off again.
+    const pagesLandedRef = useRef(0);
 
     const retryRef = useRef<{
         loadLibrary: (kind: LibraryKind) => void;
@@ -210,12 +218,17 @@ export function LibraryWorkspaceProvider({
         // on screen and says nothing; the next change asks again.
         async (
             kind: LibraryKind,
-            options: { showLoading?: boolean; quiet?: boolean } = {},
+            options: {
+                showLoading?: boolean;
+                quiet?: boolean;
+                onOvertaken?: () => void;
+            } = {},
         ) => {
             if (options.showLoading) {
                 setLoadingByKind((prev) => ({ ...prev, [kind]: true }));
             }
             try {
+                const pagesLanded = pagesLandedRef.current;
                 const loadedFolderIds = [...loadedFolderIdsByKind[kind]];
                 const limits = documentLimitByKind[kind];
                 const levelLimit = (limit: number | undefined) =>
@@ -232,6 +245,12 @@ export function LibraryWorkspaceProvider({
                                 limit: levelLimit(limits[folderId]),
           })),
                 ]);
+                // Rows that arrived while this was being answered are not in
+                // the answer. It is dropped, and whoever asked asks again.
+                if (options.quiet && pagesLandedRef.current !== pagesLanded) {
+                    options.onOvertaken?.();
+                    return;
+                }
         const root = response.levels.find((level) => level.parentId === null);
         if (!root) throw new Error("Library root was not returned");
 
@@ -321,6 +340,7 @@ export function LibraryWorkspaceProvider({
           const children = await getLibraryFolderChildren(scoped(kind), folderId, {
             limit: DOCUMENT_PAGE_SIZE,
           });
+                    pagesLandedRef.current += 1;
                     setCollections((prev) => {
                         const current = prev[kind] ?? EMPTY_COLLECTION;
             const existingDocIds = new Set(current.documents.map((d) => d.id));
@@ -409,6 +429,7 @@ export function LibraryWorkspaceProvider({
                   offset,
                               });
 
+                    pagesLandedRef.current += 1;
                     setCollections((prev) => {
                         const current = prev[kind] ?? EMPTY_COLLECTION;
             const existingDocumentIds = new Set(
@@ -565,6 +586,19 @@ export function LibraryWorkspaceLayout({ children }: { children: ReactNode }) {
     );
 }
 
+/** The folders of a list, with the folders of a path put in or brought up to date. */
+function withFolderPath(
+    current: DocTableFolder[],
+    path: DocTableFolder[],
+): DocTableFolder[] {
+    const pathById = new Map(path.map((folder) => [folder.id, folder]));
+    const currentIds = new Set(current.map((folder) => folder.id));
+    return [
+        ...current.map((folder) => pathById.get(folder.id) ?? folder),
+        ...path.filter((folder) => !currentIds.has(folder.id)),
+    ];
+}
+
 export function LibraryCollectionPage({
     kind,
     folderId = null,
@@ -641,24 +675,9 @@ export function LibraryCollectionPage({
             : getLibraryFolderPath(scoped(kind), folderId).then(
                   ({ folders: path }) => {
                       if (cancelled) return;
-                      setFoldersForKind(kind, (current) => {
-                          const pathById = new Map(
-                              path.map((folder) => [folder.id, folder]),
-                          );
-                          const merged = current.map(
-                              (folder) =>
-                                  pathById.get(folder.id) ?? folder,
-                          );
-                          const currentIds = new Set(
-                              current.map((folder) => folder.id),
-                          );
-                          return [
-                              ...merged,
-                              ...path.filter(
-                                  (folder) => !currentIds.has(folder.id),
-                              ),
-                          ];
-                      });
+                      setFoldersForKind(kind, (current) =>
+                          withFolderPath(current, path),
+                      );
                   },
               );
 
@@ -745,6 +764,74 @@ export function LibraryCollectionPage({
     const [uploadFolderAction, setUploadFolderAction] = useState<
         (() => void) | null
     >(null);
+    // Desktop: the folder on screen can stop being listed while it is open.
+    // It was removed on disk, or it was opened by its address and no level
+    // that is open lists it, so a reload after a change on disk left it out.
+    // Asking for its path tells the two apart: a folder that is still there
+    // is put back, and one that is gone gives way to the folder it was in,
+    // or to the Library. Without this the table would show loading rows for
+    // as long as the page stayed open.
+    const openFolder = folderId
+        ? collection?.folders.find((folder) => folder.id === folderId)
+        : undefined;
+    const openFolderParentId = openFolder?.parent_folder_id ?? null;
+    const seenOpenFolderRef = useRef<{ id: string; parentId: string | null } | null>(null);
+    const askingForOpenFolderRef = useRef<string | null>(null);
+    const foldersRef = useLatestRef(collection?.folders);
+    const folderIdRef = useLatestRef(folderId);
+    const filesOnDiskHere = DESKTOP && kind === "files";
+    useEffect(() => {
+        if (!filesOnDiskHere || !folderId) {
+            seenOpenFolderRef.current = null;
+            return;
+        }
+        if (openFolder) {
+            seenOpenFolderRef.current = { id: folderId, parentId: openFolderParentId };
+            return;
+        }
+        const seen = seenOpenFolderRef.current;
+        // Never yet on screen: the route's own lookup is finding it.
+        if (!collectionLoaded || seen?.id !== folderId) return;
+        if (askingForOpenFolderRef.current === folderId) return;
+        askingForOpenFolderRef.current = folderId;
+        void getLibraryFolderPath(scoped(kind), folderId)
+            .then(
+                ({ folders: path }) => {
+                    if (!path.some((folder) => folder.id === folderId)) return false;
+                    setFoldersForKind(kind, (current) => withFolderPath(current, path));
+                    return true;
+                },
+                () => false,
+            )
+            .then((found) => {
+                askingForOpenFolderRef.current = null;
+                if (found || folderIdRef.current !== folderId) return;
+                seenOpenFolderRef.current = null;
+                const parentListed =
+                    !!seen.parentId &&
+                    !!foldersRef.current?.some((folder) => folder.id === seen.parentId);
+                router.replace(
+                    parentListed
+                        ? `${collectionRootPath}/folders/${encodeURIComponent(seen.parentId!)}`
+                        : collectionRootPath,
+                    { scroll: false },
+                );
+            });
+    }, [
+        collectionLoaded,
+        collectionRootPath,
+        filesOnDiskHere,
+        folderId,
+        folderIdRef,
+        foldersRef,
+        kind,
+        openFolder,
+        openFolderParentId,
+        router,
+        scoped,
+        setFoldersForKind,
+    ]);
+
     const [folderBackAction, setFolderBackAction] = useState<
         (() => void) | null
     >(null);
@@ -975,27 +1062,37 @@ export function LibraryCollectionPage({
     // land out of order, or the older one is what stays on screen: the list
     // is asked for one at a time, and a change that comes while it is being
     // read is one more read after it; a search keeps only its latest answer.
-    const quietReload = useRef<{ running: boolean; again: (() => void) | null }>({
-        running: false,
-        again: null,
-    });
+    // An answer that a next page or a folder's contents overtook is dropped
+    // (it would take those rows off the screen) and asked for again. "Again"
+    // waits for the next render, so that it asks with the rows then on screen.
+    const quietReload = useRef({ running: false, again: false });
+    const [quietReloadTurn, setQuietReloadTurn] = useState(0);
     const quietSearch = useRef(0);
+    const reloadListQuietly = () => {
+        const state = quietReload.current;
+        if (state.running) {
+            state.again = true;
+            return;
+        }
+        state.running = true;
+        void loadLibrary(kind, {
+            quiet: true,
+            onOvertaken: () => {
+                state.again = true;
+            },
+        }).finally(() => {
+            state.running = false;
+            if (!state.again) return;
+            state.again = false;
+            setQuietReloadTurn((turn) => turn + 1);
+        });
+    };
+    const reloadListQuietlyRef = useLatestRef(reloadListQuietly);
+    useEffect(() => {
+        if (quietReloadTurn > 0) reloadListQuietlyRef.current();
+    }, [quietReloadTurn, reloadListQuietlyRef]);
     useLocalFileChanges(filesOnDisk && collectionLoaded ? "library" : null, () => {
-        const reloadList = () => {
-            const state = quietReload.current;
-            if (state.running) {
-                state.again = reloadList;
-                return;
-            }
-            state.running = true;
-            void loadLibrary(kind, { quiet: true }).finally(() => {
-                state.running = false;
-                const again = state.again;
-                state.again = null;
-                again?.();
-            });
-        };
-        reloadList();
+        reloadListQuietly();
         refreshSearchRef.current();
     });
     // A search, filter or sort on screen is its own list, and is asked for

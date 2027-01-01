@@ -156,6 +156,31 @@ describe("files kept in the person's folders", () => {
     expect(await fs.readFile(file, "utf8")).toBe("uploaded");
   });
 
+  // Only the copy made here is taken back. A file that has replaced it
+  // meanwhile is the person's own.
+  it("keeps a file that has taken the copy's place when the move cannot be finished", async () => {
+    const storage = await loadStorage(root);
+    await storage.uploadFile(key, bytes("uploaded"), "x");
+    const file = path.join(folder, "Lease.docx");
+    const rename = fs.rename.bind(fs);
+    const failing = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      if (!String(to).endsWith(".mikelink")) return rename(from, to);
+      // Saved the way editors save: written beside the file, then put in its place.
+      await fs.writeFile(`${file}.saving`, "theirs, and longer");
+      await rename(`${file}.saving`, file);
+      throw new Error("the disk is full");
+    });
+
+    try {
+      await expect(storage.moveToLocalFile(key, file)).rejects.toThrow();
+    } finally {
+      failing.mockRestore();
+    }
+
+    expect(await fs.readFile(file, "utf8")).toBe("theirs, and longer");
+    expect(text(await storage.downloadFile(key))).toBe("uploaded");
+  });
+
   it("follows a file that was renamed once the link is written again", async () => {
     const storage = await loadStorage(root);
     const file = path.join(folder, "Lease.docx");

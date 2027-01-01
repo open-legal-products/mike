@@ -78,8 +78,17 @@ export function freeName(name: string, taken: (candidate: string) => boolean): s
  * alone, not numbered afresh each time it is looked at.
  */
 export function freeNameAmong(wanted: string, names: Iterable<string>, own?: string | null): string {
-  const taken = new Set([...names].map(nameKey));
-  if (own) taken.delete(nameKey(own));
+  // Only its own entry is taken out, once and by its exact name: on a disk
+  // that tells capitals apart, "Lease (2)" and "lease (2)" are two folders,
+  // and the other one still has its name.
+  const others = [...names];
+  const at = own ? others.indexOf(own) : -1;
+  if (at >= 0) others.splice(at, 1);
+  else if (own) {
+    const folded = others.findIndex((name) => nameKey(name) === nameKey(own));
+    if (folded >= 0) others.splice(folded, 1);
+  }
+  const taken = new Set(others.map(nameKey));
   return freeName(wanted, (candidate) => taken.has(nameKey(candidate)));
 }
 
