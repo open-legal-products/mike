@@ -109,7 +109,11 @@ while.
 
 The Mike folder is `~/Mike` unless it has been moved (`src/local/mike-folder.js`).
 Moving it is done by the backend, and only the window can ask for it: the
-request carries a token the app makes at start and gives to nobody else.
+request carries a token the app makes at start and gives to nobody else. It
+can name only a folder the person picked in the system's folder picker: the
+app's main process tells the backend of each pick over the channel between
+the two processes (`noteChosenFolder` in `src/local/supervisor.js`, heard by
+`localFiles.chosen.ts`), and the backend acts on no other path.
 
 ## What is in a package
 
