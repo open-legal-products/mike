@@ -39,6 +39,15 @@ it.each([
     expect(cell.m).toBe(expected);
 });
 
+it("shortens an unformatted billing total but leaves short values alone", () => {
+    const total: { v: string; m?: string } = { v: "0.30000000000000004" };
+    const section = { v: "1.10" };
+    const sheets = [{ name: "Sheet1", celldata: [{ v: total }, { v: section }] }];
+    applyNumberFormats(findFormattedNumbers(sheets), formatter, false);
+    expect(total.m).toBe("0.3");
+    expect(section).toEqual({ v: "1.10" });
+});
+
 it("marks a red negative as a number so that it is drawn in red", () => {
     const cell = { ct: { fa: "#,##0;[Red]#,##0" }, v: "-1234" };
     applyNumberFormats([cell], formatter, false);

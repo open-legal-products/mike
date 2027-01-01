@@ -24,15 +24,18 @@ export async function readUses1904Dates(bytes: ArrayBuffer): Promise<boolean | n
     }
 }
 
-/** The number cells that have an Excel format but no display text yet. */
+/** The number cells that need display text: those with an Excel format or a very long decimal. */
 export function findFormattedNumbers(sheets: LuckyExcelSheet[]): ParsedCell[] {
     return sheets
         .flatMap(({ celldata }) => (Array.isArray(celldata) ? celldata : []))
         .map((entry) => (entry as { v?: ParsedCell | null } | null)?.v)
         .filter((cell): cell is ParsedCell => {
-            const { fa, t = "n" } = cell?.ct ?? {};
-            if (!cell || cell.m != null || !fa || fa === "General" || fa === "@") return false;
+            const { fa = "General", t = "n" } = cell?.ct ?? {};
+            if (!cell || cell.m != null || !fa || fa === "@") return false;
             const value = String(cell.v ?? "").trim();
+            // LuckyExcel does not mark unformatted text such as "1.10" as text, so
+            // only long decimals such as 0.30000000000000004 are safe to shorten.
+            if (fa === "General" && !/\.\d{10,}$/.test(value)) return false;
             return t === "n" && value !== "" && Number.isFinite(Number(value));
         });
 }
@@ -79,14 +82,15 @@ export function applyNumberFormats(
 ): void {
     for (const cell of cells) {
         try {
-            const text = displayText(cell.ct?.fa ?? "", Number(cell.v), formatter, uses1904);
+            const fa = cell.ct?.fa ?? "General";
+            const text = displayText(fa, Number(cell.v), formatter, uses1904);
             // The formatter returns blank or "#####" for values it cannot format.
             const isUnformattable = typeof text !== "string" || /^#*$/.test(text.trim());
             if (isUnformattable) continue;
             cell.m = text;
             // LuckyExcel omits the type on number cells, and Fortune-sheet needs
             // it to draw [Red] negatives, which may have no minus sign.
-            cell.ct = { ...cell.ct, t: "n" };
+            cell.ct = { ...cell.ct, fa, t: "n" };
         } catch {
             // The cell keeps showing its stored number.
         }
