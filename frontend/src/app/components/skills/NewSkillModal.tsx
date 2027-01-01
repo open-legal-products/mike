@@ -1,5 +1,6 @@
 "use client";
 
+import { ADD_WORD } from "@/app/lib/documentWording";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Upload } from "lucide-react";
 import {
@@ -755,7 +756,7 @@ export function NewSkillModal({
                         }
                       : !isEditing && step === "details" && type === "assistant"
                         ? {
-                              label: importedSkillName ?? "Upload markdown",
+                              label: importedSkillName ?? `${ADD_WORD} markdown`,
                               icon: <Upload className="h-3.5 w-3.5" />,
                               onClick: () => markdownInputRef.current?.click(),
                               disabled: loading,

@@ -1,3 +1,6 @@
+import { filesNotAddedMessage } from "./documentWording";
+import { DESKTOP } from "./target";
+
 export const SUPPORTED_DOCUMENT_ACCEPT =
     ".pdf,.docx,.doc,.xlsx,.xlsm,.xls,.pptx,.ppt";
 export const UNSUPPORTED_DOCUMENT_WARNING_MESSAGE =
@@ -31,9 +34,29 @@ export function partitionSupportedDocumentFiles(files: File[]) {
     return { supported, unsupported };
 }
 
+/**
+ * Files a folder carries that nobody chose: Finder's and Explorer's own
+ * (.DS_Store, Thumbs.db, desktop.ini), other dotfiles, and the lock file
+ * Office keeps beside an open document (~$Lease.docx).
+ */
+function isIncidentalFile(file: File): boolean {
+    const name = file.name;
+    return (
+        name.startsWith(".") ||
+        name.startsWith("~$") ||
+        /^(thumbs\.db|desktop\.ini)$/i.test(name)
+    );
+}
+
 export function formatUnsupportedDocumentWarning(files: File[]): string | null {
     if (files.length === 0) return null;
-    return UNSUPPORTED_DOCUMENT_WARNING_MESSAGE;
+    if (!DESKTOP) return UNSUPPORTED_DOCUMENT_WARNING_MESSAGE;
+    // Desktop: the refusal names each file. A dropped folder's incidental
+    // files are left out without a word; nobody asked to add those.
+    const named = files.filter((file) => !isIncidentalFile(file));
+    return named.length > 0
+        ? filesNotAddedMessage(named.map((file) => file.name))
+        : null;
 }
 
 /**

@@ -1,0 +1,96 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const api = vi.hoisted(() => ({ getLocalFilesRevisions: vi.fn() }));
+vi.mock("./mikeApi", () => api);
+vi.mock("./target", () => ({ DESKTOP: true }));
+
+import { subscribeLocalFileChanges } from "./localFilesChanges";
+
+const answer = (library: string, projects: Record<string, string> = {}) => ({ library, projects });
+const tick = () => vi.advanceTimersByTimeAsync(2_000);
+
+beforeEach(() => {
+    vi.useFakeTimers();
+    api.getLocalFilesRevisions.mockReset();
+});
+
+afterEach(() => {
+    vi.useRealTimers();
+});
+
+describe("changes made on disk", () => {
+    it("tells the list for the folder that changed, and no other", async () => {
+        api.getLocalFilesRevisions.mockResolvedValue(answer("a.0", { p1: "a.0", p2: "a.0" }));
+        const library = vi.fn();
+        const first = vi.fn();
+        const second = vi.fn();
+        const stop = [
+            subscribeLocalFileChanges("library", library),
+            subscribeLocalFileChanges({ project: "p1" }, first),
+            subscribeLocalFileChanges({ project: "p2" }, second),
+        ];
+        await vi.advanceTimersByTimeAsync(0);
+        // Where things stand when the page opened is not a change.
+        expect(library).not.toHaveBeenCalled();
+
+        api.getLocalFilesRevisions.mockResolvedValue(answer("a.0", { p1: "a.1", p2: "a.0" }));
+        await tick();
+        expect(first).toHaveBeenCalledTimes(1);
+        expect(second).not.toHaveBeenCalled();
+        expect(library).not.toHaveBeenCalled();
+
+        api.getLocalFilesRevisions.mockResolvedValue(answer("a.1", { p1: "a.1", p2: "a.0" }));
+        await tick();
+        expect(library).toHaveBeenCalledTimes(1);
+        expect(first).toHaveBeenCalledTimes(1);
+        for (const end of stop) end();
+    });
+
+    it("hears a project whose folder was first read after the page opened", async () => {
+        api.getLocalFilesRevisions.mockResolvedValue(answer("a.0"));
+        const listener = vi.fn();
+        const stop = subscribeLocalFileChanges({ project: "new" }, listener);
+        await vi.advanceTimersByTimeAsync(0);
+        api.getLocalFilesRevisions.mockResolvedValue(answer("a.0", { new: "a.1" }));
+        await tick();
+        expect(listener).toHaveBeenCalledTimes(1);
+        stop();
+    });
+
+    it("stops asking once nothing listens", async () => {
+        api.getLocalFilesRevisions.mockResolvedValue(answer("a.0"));
+        const stop = subscribeLocalFileChanges("library", vi.fn());
+        await vi.advanceTimersByTimeAsync(0);
+        const asked = api.getLocalFilesRevisions.mock.calls.length;
+        stop();
+        await tick();
+        await tick();
+        expect(api.getLocalFilesRevisions).toHaveBeenCalledTimes(asked);
+    });
+
+    it("keeps asking after a failed check, without telling anyone", async () => {
+        api.getLocalFilesRevisions.mockResolvedValue(answer("a.0"));
+        const listener = vi.fn();
+        const stop = subscribeLocalFileChanges("library", listener);
+        await vi.advanceTimersByTimeAsync(0);
+        api.getLocalFilesRevisions.mockRejectedValue(new Error("starting"));
+        await tick();
+        expect(listener).not.toHaveBeenCalled();
+        api.getLocalFilesRevisions.mockResolvedValue(answer("b.0"));
+        await tick();
+        expect(listener).toHaveBeenCalledTimes(1);
+        stop();
+    });
+
+    it("does not ask while the page is hidden", async () => {
+        api.getLocalFilesRevisions.mockResolvedValue(answer("a.0"));
+        const stop = subscribeLocalFileChanges("library", vi.fn());
+        await vi.advanceTimersByTimeAsync(0);
+        const asked = api.getLocalFilesRevisions.mock.calls.length;
+        const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+        await tick();
+        expect(api.getLocalFilesRevisions).toHaveBeenCalledTimes(asked);
+        visibility.mockRestore();
+        stop();
+    });
+});

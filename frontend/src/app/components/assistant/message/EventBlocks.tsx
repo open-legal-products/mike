@@ -3,7 +3,10 @@ import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { useReasoningDisclosure, DocEditBlockUI, DocFindBlockUI, DocReadBlockUI, EventSourceUI } from "@mike/ui";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Download, Loader2 } from "lucide-react";
+import { Download, FolderOpen, Loader2 } from "lucide-react";
+import { DESKTOP } from "@/app/lib/target";
+import { fileManagerName } from "@/app/lib/desktopFiles";
+import { showDocumentFileIfCurrent } from "@/app/lib/documentFileActions";
 import {
     EventDisclosureButton,
     EventLabel,
@@ -430,9 +433,17 @@ export function DocDownloadBlock({
     onOpen,
     isReloading = false,
     versionNumber,
+    documentId,
+    versionId,
 }: {
     filename: string;
     download_url: string;
+    /**
+     * Desktop: the document this file is, so the button shows it in the
+     * person's folder when the folder holds this version of it.
+     */
+    documentId?: string | null;
+    versionId?: string | null;
     onOpen?: () => void;
     isReloading?: boolean;
     versionNumber?: number | null;
@@ -450,6 +461,8 @@ export function DocDownloadBlock({
     const isSafeHref = download_url.startsWith("/");
     const href = isSafeHref ? `${API_BASE}${download_url}` : null;
     const [busy, setBusy] = useState(false);
+    // Desktop: a document is a file in the folder already.
+    const showsFile = DESKTOP && !!documentId;
 
     const handleDownload = async (e?: {
         stopPropagation?: () => void;
@@ -460,6 +473,8 @@ export function DocDownloadBlock({
         if (busy || isReloading || !href) return;
         setBusy(true);
         try {
+            if (showsFile && (await showDocumentFileIfCurrent(documentId, versionId)))
+                return;
             const resp = await authenticatedFetch(href);
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
             const blob = await resp.blob();
@@ -477,6 +492,9 @@ export function DocDownloadBlock({
     };
 
     const spinning = busy || isReloading;
+    const fileActionLabel = showsFile
+        ? `Show ${filename} in ${fileManagerName()}`
+        : `Download ${filename}`;
 
     // Scale with the chat column rather than the viewport: a docked panel
     // can be narrow on a wide screen. The name truncates beside the download
@@ -509,10 +527,15 @@ export function DocDownloadBlock({
         <button
             type="button"
             onClick={handleDownload}
-            aria-label={`Download ${filename}`}
+            aria-label={fileActionLabel}
+            title={showsFile ? fileActionLabel : undefined}
             className="shrink-0 flex items-center bg-white/25 px-4 text-gray-500 transition-colors hover:bg-white/55 hover:text-gray-700 cursor-pointer @md:px-6"
         >
-            <Download className="size-3 @md:size-[13px]" />
+            {showsFile ? (
+                <FolderOpen className="size-3 @md:size-[13px]" />
+            ) : (
+                <Download className="size-3 @md:size-[13px]" />
+            )}
         </button>
     );
 

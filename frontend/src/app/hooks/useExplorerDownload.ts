@@ -3,6 +3,8 @@
 import { useRef, useState } from "react";
 import { downloadDocumentsZip, getDocumentUrl } from "@/app/lib/mikeApi";
 import { userFacingApiError } from "@/app/lib/userFacingError";
+import { showDocumentFileIfCurrent } from "@/app/lib/documentFileActions";
+import { DESKTOP } from "@/app/lib/target";
 import type { Document, Folder } from "@/app/components/shared/types";
 
 export function useExplorerDownload() {
@@ -22,6 +24,14 @@ export function useExplorerDownload() {
         setError(null);
         let objectUrl: string | null = null;
         try {
+            // Desktop: a document is a file in the folder already, so it is
+            // shown there. A folder is still an archive.
+            if (
+                DESKTOP &&
+                target.kind === "document" &&
+                (await showDocumentFileIfCurrent(target.id, target.versionId))
+            )
+                return;
             let url: string;
             let filename = target.filename;
             if (target.kind === "document") {

@@ -13,6 +13,8 @@ import {
     type SpreadsheetSession,
 } from "./SpreadsheetWorkbook";
 import { viewRoundingClass, type ViewRounding } from "./viewRounding";
+import { ADD_WORD_LOWER } from "@/app/lib/documentWording";
+import { DESKTOP } from "@/app/lib/target";
 
 type HighlightRange = { row: [number, number]; column: [number, number] };
 type PaintedBox = { left: number; top: number; right: number; bottom: number };
@@ -33,11 +35,14 @@ type PreviewFailure = "unsupported-ole" | "unreadable";
 const PREVIEW_FAILURE_COPY: Record<PreviewFailure, { reason: string; advice: string }> = {
     "unsupported-ole": {
         reason: "Legacy or encrypted Excel files cannot be previewed here.",
-        advice: "For preview, save an unencrypted .xlsx copy and upload it.",
+        advice: `For preview, save an unencrypted .xlsx copy and ${ADD_WORD_LOWER} it.`,
     },
     unreadable: {
         reason: "This spreadsheet could not be displayed.",
-        advice: "Download the original, or try saving a new .xlsx copy.",
+        // Desktop: the original is a file in the folder already.
+        advice: DESKTOP
+            ? "Open the original in Excel, or try saving a new .xlsx copy."
+            : "Download the original, or try saving a new .xlsx copy.",
     },
 };
 

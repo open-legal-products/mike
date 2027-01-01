@@ -1,5 +1,6 @@
 "use client";
 
+import { ADD_WORD_LOWER } from "@/app/lib/documentWording";
 import { useRef, useState } from "react";
 import { AlertCircle, Check, Loader2 } from "lucide-react";
 import { DocumentPill } from "@/app/components/shared/DocumentPill";
@@ -19,7 +20,7 @@ export function PlaybookReviewDocuments({
   onAddDocuments,
   onRemove,
   labelledBy,
-  emptyPrompt = "Drag and drop PDF, DOCX, or TXT files here, or click to choose saved files or upload more.",
+  emptyPrompt = `Drag and drop PDF, DOCX, or TXT files here, or click to choose saved files or ${ADD_WORD_LOWER} more.`,
   addMorePrompt = "Drop more documents here, or click to add more.",
 }: {
   documents: ReviewDocument[];

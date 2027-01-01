@@ -27,6 +27,7 @@ import {
 } from "@/app/lib/mikeApi";
 import { useDocumentWorkspace } from "@/app/contexts/WorkspaceContext";
 import { missingById } from "@/app/lib/idCollections";
+import { ADDING_WORD } from "@/app/lib/documentWording";
 import {
     LIQUID_GLASS_HOVER_CLASS,
     LIQUID_GLASS_SELECTED_CLASS,
@@ -972,7 +973,7 @@ function WorkspaceFileDirectory({
                                     </span>
                                     <FileDirectoryMetaCells
                                         version={null}
-                                        created="Uploading"
+                                        created={ADDING_WORD}
                                         size={null}
                                     />
                                 </div>

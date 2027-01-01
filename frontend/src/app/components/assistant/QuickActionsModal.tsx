@@ -1,5 +1,6 @@
 "use client";
 
+import { REQUEST_DOCUMENTS_LABEL } from "@/app/lib/documentWording";
 import { useDocumentWorkspace } from "@/app/contexts/WorkspaceContext";
 import { useWorkspaceIdentity } from "@/app/hooks/useWorkspaceIdentity";
 
@@ -379,7 +380,7 @@ function QuickActionForm({
         />
       </div>
       <ToggleRow
-        label="Request document upload"
+        label={REQUEST_DOCUMENTS_LABEL}
         caption="Ask for source documents before launching this skill."
         checked={documentUpload}
         onChange={onDocumentUploadChange}

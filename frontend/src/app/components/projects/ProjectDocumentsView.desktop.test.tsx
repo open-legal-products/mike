@@ -1,0 +1,112 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+
+// The desktop app (frontend/desktopBuild.ts): a project is a folder on this
+// computer, and a file added, renamed or removed there shows in the
+// project's documents without anything being pressed.
+vi.mock("@/app/lib/target", () => ({ DESKTOP: true }));
+vi.mock(
+    "@/app/components/sharing",
+    () => import("@/app/components/sharing/desktop"),
+);
+
+const watch = vi.hoisted(() => ({
+    scope: undefined as unknown,
+    changed: (() => undefined) as () => void,
+}));
+vi.mock("@/app/hooks/useLocalFileChanges", () => ({
+    useLocalFileChanges: (scope: unknown, onChange: () => void) => {
+        watch.scope = scope;
+        watch.changed = onChange;
+    },
+}));
+
+vi.mock("@/app/components/documents/DocTable", () => ({
+    DocTable: () => <div data-testid="doc-table" />,
+}));
+vi.mock("@/app/components/modals/AddDocumentsModal", () => ({
+    AddDocumentsModal: () => null,
+}));
+vi.mock("next/navigation", () => ({
+    useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+}));
+
+const { getProject } = vi.hoisted(() => ({ getProject: vi.fn() }));
+vi.mock("@/app/lib/mikeApi", () => ({
+    createProjectFolder: vi.fn(),
+    deleteProjectFolder: vi.fn(),
+    getProject,
+    moveDocumentToFolder: vi.fn(),
+    moveSubfolderToFolder: vi.fn(),
+    renameProjectDocument: vi.fn(),
+    renameProjectFolder: vi.fn(),
+    resolveProjectFolderPath: vi.fn(),
+    uploadProjectDocument: vi.fn(),
+    uploadProjectDocuments: vi.fn(),
+    getProjectDirectoryLevel: vi.fn(),
+}));
+
+const setProject = vi.fn();
+const setFolders = vi.fn();
+vi.mock("./ProjectWorkspace", () => ({
+    ProjectSectionToolbar: ({ actions }: { actions?: ReactNode }) => (
+        <div>{actions}</div>
+    ),
+    useProjectWorkspace: () => ({
+        projectId: "p1",
+        project: { id: "p1", name: "Matter", documents: [], folders: [] },
+        setProject,
+        folders: [],
+        setFolders,
+        projectLoading: false,
+        search: "",
+        prefetchProjectSections: vi.fn(),
+        setOwnerOnlyAction: vi.fn(),
+        setDocumentFolderBreadcrumbs: vi.fn(),
+        setAddDocumentsHeaderAction: vi.fn(),
+        setDocumentUploadHeaderAction: vi.fn(),
+        accessRole: "owner",
+        canDo: () => true,
+    }),
+}));
+
+import { ProjectDocumentsView } from "./ProjectDocumentsView";
+
+beforeEach(() => {
+    vi.clearAllMocks();
+});
+
+describe("ProjectDocumentsView in the desktop app", () => {
+    it("reloads the project's documents when its folder changes on disk", async () => {
+        const updated = {
+            id: "p1",
+            name: "Matter",
+            documents: [{ id: "doc-1", filename: "Lease.pdf" }],
+            folders: [{ id: "folder-1", name: "Diligence" }],
+        };
+        getProject.mockResolvedValue(updated);
+        render(<ProjectDocumentsView projectId="p1" />);
+        expect(watch.scope).toEqual({ project: "p1" });
+        expect(getProject).not.toHaveBeenCalled();
+
+        await act(async () => watch.changed());
+
+        expect(getProject).toHaveBeenCalledWith("p1");
+        expect(setProject).toHaveBeenCalledWith(updated);
+        expect(setFolders).toHaveBeenCalledWith(updated.folders);
+        // The table stays where it was while the list is asked for again.
+        expect(screen.getByTestId("doc-table")).toBeVisible();
+    });
+
+    it("says nothing when that reload fails", async () => {
+        getProject.mockRejectedValue(new Error("offline"));
+        render(<ProjectDocumentsView projectId="p1" />);
+
+        await act(async () => watch.changed());
+
+        expect(setProject).not.toHaveBeenCalled();
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.getByTestId("doc-table")).toBeVisible();
+    });
+});

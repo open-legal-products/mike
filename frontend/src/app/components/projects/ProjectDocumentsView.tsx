@@ -32,6 +32,7 @@ import {
     type DocTableFolder,
 } from "@/app/components/documents/DocTable";
 import { TabPillButtonUI } from "@mike/ui";
+import { useLocalFileChanges } from "@/app/hooks/useLocalFileChanges";
 import { ProjectSectionToolbar, useProjectWorkspace } from "./ProjectWorkspace";
 
 interface Props {
@@ -176,6 +177,12 @@ export function ProjectDocumentsView({ projectId, folderId = null }: Props) {
         setProject(updated);
         setFolders(updated.folders ?? []);
     }, [projectId, setFolders, setProject]);
+    // Desktop: a file added, renamed, moved or removed in the project's
+    // folder shows here. The table stays on screen while it asks again, and
+    // a reload that fails says nothing: the next change asks once more.
+    useLocalFileChanges({ project: projectId }, () => {
+        void refreshCollection().catch(() => undefined);
+    });
     const operations = useMemo(
         () => ({
             uploadDocument: (file: File, targetFolderId?: string | null) =>

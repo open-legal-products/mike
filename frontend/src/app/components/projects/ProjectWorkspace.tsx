@@ -43,6 +43,8 @@ import {
 } from "@/app/components/popups/PermissionDeniedPopup";
 import { AccessModal } from "@/app/components/sharing";
 import { DESKTOP } from "@/app/lib/target";
+import { openDesktopFolder } from "@/app/lib/desktopFiles";
+import { projectDeleteMessage } from "@/app/lib/projectFolders";
 import { notifyError } from "@/app/lib/userFacingError";
 import { useAssignLatest } from "@/app/hooks/useLatestRef";
 import { useAuth } from "@/app/contexts/AuthContext";
@@ -608,6 +610,14 @@ export function ProjectWorkspaceProvider({
                         onOpenDetails={() => setProjectDetailsOpen(true)}
                         onOpenMemory={() => setProjectMemoryOpen(true)}
                         onDeleteProject={requestProjectDelete}
+                        onShowFolder={
+                            DESKTOP
+                                ? () =>
+                                      void openDesktopFolder({
+                                          project: projectId,
+                                      })
+                                : null
+                        }
                         onSearchChange={setSearch}
                         onOpenAccess={() => setAccessModalOpen(true)}
                         onNewChat={() => void createChat()}
@@ -669,8 +679,20 @@ export function ProjectWorkspaceProvider({
 
                     <ConfirmPopup
                         open={deleteProjectConfirmOpen}
-                        title="Delete project?"
-                        message="This will permanently delete the project and its related documents, chats, and tabular reviews."
+                        title={
+                            DESKTOP ? (
+                                <span className="[overflow-wrap:anywhere]">
+                                    {`Delete ${project?.name ?? "this project"}?`}
+                                </span>
+                            ) : (
+                                "Delete project?"
+                            )
+                        }
+                        message={
+                            DESKTOP
+                                ? projectDeleteMessage()
+                                : "This will permanently delete the project and its related documents, chats, and tabular reviews."
+                        }
                         confirmLabel="Delete"
                         confirmVariant="danger"
                         confirmStatus={

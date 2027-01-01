@@ -1,0 +1,347 @@
+import { Suspense, useEffect, type ReactNode } from "react";
+import {
+    act,
+    fireEvent,
+    render,
+    screen,
+    waitFor,
+    within,
+} from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+    AssistantEvent,
+    Citation,
+    Document,
+    Message,
+} from "@/app/components/shared/types";
+import { getProject } from "@/app/lib/mikeApi";
+import { clearToasts } from "@mike/ui";
+import type { DocxCloseGuard } from "@/app/components/shared/views/DocxRenderer.types";
+
+// The desktop app (frontend/desktopBuild.ts): the project is a folder on
+// this computer. Its explorer follows the folder, and Delete moves a
+// document's file to the Trash. The mocks below are page.test.tsx's.
+vi.mock("@/app/lib/target", () => ({ DESKTOP: true }));
+vi.mock(
+    "@/app/components/sharing",
+    () => import("@/app/components/sharing/desktop"),
+);
+
+const watch = vi.hoisted(() => ({
+    scope: undefined as unknown,
+    changed: (() => undefined) as () => void,
+}));
+vi.mock("@/app/hooks/useLocalFileChanges", () => ({
+    useLocalFileChanges: (scope: unknown, onChange: () => void) => {
+        watch.scope = scope;
+        watch.changed = onChange;
+    },
+}));
+
+const state = vi.hoisted(() => ({
+    attachmentFilename: "Budget.xlsx",
+    replace: vi.fn(),
+    push: vi.fn(),
+    getChat: vi.fn(),
+    getDocument: vi.fn(),
+    deleteDocument: vi.fn(),
+    discardDraft: vi.fn(),
+    uploadProjectDocuments: vi.fn(),
+    moveDocumentToFolder: vi.fn(),
+    loadChats: vi.fn().mockResolvedValue(undefined),
+    setCurrentChatId: vi.fn(),
+    setNewChatMessages: vi.fn(),
+    streamProjectChat: vi.fn(),
+    projectChats: [] as Array<{
+        id: string;
+        project_id: string;
+        title: string;
+        created_at: string;
+        updated_at?: string;
+    }>,
+    chats: [] as Array<{
+        id: string;
+        project_id: string;
+        title: string;
+        created_at: string;
+        updated_at?: string;
+    }>,
+}));
+vi.mock("next/navigation", () => ({
+    useRouter: () => ({ replace: state.replace, push: state.push }),
+    usePathname: () => window.location.pathname,
+}));
+vi.mock("@/app/lib/mikeApi", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("@/app/lib/mikeApi")>()),
+    getProject: vi.fn().mockResolvedValue({
+        id: "p1",
+        name: "Matter",
+        access_role: "owner",
+        documents: [{ id: "doc1", filename: "Draft.docx" }],
+        folders: [],
+    }),
+    listDocumentVersions: vi.fn().mockResolvedValue({
+        current_version_id: "v1",
+        versions: [{ id: "v1", version_number: 1, filename: "Draft.docx" }],
+    }),
+    getChat: state.getChat,
+    getDocument: state.getDocument,
+    deleteDocument: state.deleteDocument,
+    uploadProjectDocuments: state.uploadProjectDocuments,
+    moveDocumentToFolder: state.moveDocumentToFolder,
+    listProjectChats: vi
+        .fn()
+        .mockImplementation(async () => state.projectChats),
+    streamProjectChat: state.streamProjectChat,
+}));
+vi.mock("@/app/contexts/ChatHistoryContext", () => ({
+    useChatHistoryContext: () => ({
+        setSideChatId: () => {},
+        setCurrentChatId: state.setCurrentChatId,
+        setNewChatMessages: state.setNewChatMessages,
+        newChatMessages: null,
+        chats: state.chats,
+        renameChat: vi.fn(),
+        replaceChatId: vi.fn(),
+        loadChats: state.loadChats,
+        saveChat: vi.fn(),
+        updateChatTitle: vi.fn(),
+    }),
+}));
+vi.mock("@/app/contexts/AuthContext", () => ({
+    useAuth: () => ({ user: { id: "u1" }, authLoading: false }),
+}));
+vi.mock("@/app/contexts/UserProfileContext", () => ({
+    useUserProfile: () => ({ profile: { displayName: "User" } }),
+}));
+vi.mock("@/app/contexts/SidebarContext", () => ({
+    useSidebar: () => ({ setSidebarOpen: vi.fn() }),
+}));
+vi.mock("@/app/hooks/useAssistantMessageLayout", () => ({
+    useAssistantMessageLayout: () => ({
+        minHeight: "100px",
+        scrollLatestUserToTop: vi.fn(),
+    }),
+}));
+vi.mock("@/app/components/projects/ProjectExplorer", () => ({
+    ProjectExplorer: ({
+        documents,
+        onDocClick,
+    }: {
+        documents: Document[];
+        onDocClick: (doc: Document) => void;
+    }) => (
+        <button
+            data-folder={documents[0]?.folder_id ?? "root"}
+            onClick={() => onDocClick(documents[0])}
+        >
+            Open draft
+        </button>
+    ),
+}));
+vi.mock("@/app/components/assistant/ChatInput", () => ({
+    ChatInput: ({
+        onSubmit,
+        canSend,
+        chatLoading,
+        chatKey,
+        isLoading,
+        chatModel,
+        chatReasoningLevel,
+        onDocumentClick,
+    }: {
+        onSubmit: (message: Message) => void;
+        canSend: boolean;
+        chatLoading?: boolean;
+        chatKey: string;
+        isLoading: boolean;
+        chatModel?: string | null;
+        chatReasoningLevel?: Message["reasoning"] | null;
+        onDocumentClick: (document: Document) => void;
+    }) => (
+        <>
+            <button
+                onClick={() =>
+                    onDocumentClick({
+                        id: "excel-attachment",
+                        filename: state.attachmentFilename,
+                        file_type: "xlsx",
+                    } as Document)
+                }
+            >
+                Open attached Excel
+            </button>
+            <button
+                disabled={!canSend || !!chatLoading || isLoading}
+                onClick={() =>
+                    onSubmit({
+                        role: "user",
+                        content: "First question",
+                        model: "gpt-5.6-sol",
+                        reasoning: "xhigh",
+                    })
+                }
+                data-can-send={String(canSend)}
+                data-chat-loading={String(!!chatLoading)}
+                data-chat-key={chatKey}
+                data-chat-model={chatModel}
+                data-chat-reasoning={chatReasoningLevel}
+            >
+                Send question
+            </button>
+        </>
+    ),
+}));
+vi.mock("@/app/components/assistant/ChatInputPrompt", () => ({
+    ChatInputPrompt: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("@/app/components/assistant/UserMessage", () => ({
+    UserMessage: ({ content }: { content: string }) => <p>{content}</p>,
+}));
+vi.mock("@/app/components/assistant/AssistantMessage", () => ({
+    AssistantMessage: ({
+        events,
+        citations,
+        activeCitation,
+        onCitationClick,
+    }: {
+        events: AssistantEvent[];
+        citations?: Citation[];
+        activeCitation?: Citation | null;
+        onCitationClick?: (citation: Citation) => void;
+    }) => (
+        <div>
+            {events
+                ?.map((event) => ("text" in event ? event.text : ""))
+                .join("")}
+            {citations?.[0] && (
+                <button
+                    type="button"
+                    data-active={String(activeCitation === citations[0])}
+                    onClick={() => onCitationClick?.(citations[0])}
+                >
+                    Citation pill {citations[0].ref}
+                </button>
+            )}
+        </div>
+    ),
+}));
+vi.mock("@/app/components/shared/views/DocxView", () => ({
+    DocxView: ({ quotes, onCloseGuardReady }: { quotes?: { quote: string }[]; onCloseGuardReady?: (guard: DocxCloseGuard | null) => void }) => {
+        useEffect(() => {
+            onCloseGuardReady?.({ hasUnsavedChanges: () => false, prepareClose: async () => true, discard: state.discardDraft });
+            return () => onCloseGuardReady?.(null);
+        }, [onCloseGuardReady]);
+        return <div data-testid="draft-viewer" data-quotes={JSON.stringify(quotes ?? [])}>Draft viewer</div>;
+    },
+}));
+vi.mock("@/app/components/shared/views/PdfView", () => ({
+    PdfView: () => null,
+}));
+vi.mock("@/app/components/shared/views/SpreadsheetView", () => ({
+    SpreadsheetView: ({ documentId }: { documentId: string }) => (
+        <div data-testid="excel-viewer" data-document-id={documentId} />
+    ),
+}));
+vi.mock("@/app/components/modals/AddDocumentsModal", () => ({
+    AddDocumentsModal: () => null,
+}));
+vi.mock("@/app/components/modals/ProjectPickerModal", () => ({
+    ProjectPickerModal: () => null,
+}));
+vi.mock("@/app/components/projects/ProjectMemoryModal", () => ({
+    ProjectMemoryModal: () => null,
+}));
+vi.mock("@/app/components/projects/ProjectWorkspaceTips", () => ({
+    ProjectWorkspaceTips: () => null,
+}));
+
+import ProjectAssistantChatPage from "./page";
+
+beforeEach(() => {
+    vi.clearAllMocks();
+    clearToasts();
+    watch.scope = undefined;
+    state.getDocument.mockReset();
+    state.deleteDocument.mockReset().mockResolvedValue(undefined);
+    state.uploadProjectDocuments.mockReset();
+    state.chats = [];
+    state.projectChats = [];
+    state.loadChats.mockResolvedValue(undefined);
+    window.history.replaceState(null, "", "/projects/p1/assistant/chat");
+});
+
+async function renderWorkspace() {
+    const params = Promise.resolve({ id: "p1" });
+    await act(async () => {
+        render(
+            <Suspense fallback="Loading">
+                <ProjectAssistantChatPage params={params} />
+            </Suspense>,
+        );
+    });
+    await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Send question" })).toBeEnabled(),
+    );
+}
+
+describe("the project's chat page in the desktop app", () => {
+    it("reloads the project when its folder changes on disk, keeping the page as it is", async () => {
+        await renderWorkspace();
+        expect(watch.scope).toEqual({ project: "p1" });
+        const loads = vi.mocked(getProject).mock.calls.length;
+
+        await act(async () => watch.changed());
+
+        expect(getProject).toHaveBeenCalledTimes(loads + 1);
+        expect(getProject).toHaveBeenLastCalledWith("p1");
+        // Nothing was replaced by a loading state while it asked again.
+        expect(screen.getByRole("button", { name: "Open draft" })).toBeVisible();
+        expect(screen.getByRole("button", { name: "Send question" })).toBeEnabled();
+    });
+
+    it("says nothing when that reload fails", async () => {
+        await renderWorkspace();
+        vi.mocked(getProject).mockRejectedValueOnce(new Error("offline"));
+        await act(async () => watch.changed());
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.getByRole("button", { name: "Open draft" })).toBeVisible();
+    });
+
+    it("asks before moving a document to the Trash, by name", async () => {
+        state.getDocument.mockResolvedValue({
+            id: "doc1",
+            filename: "Draft.docx",
+            can_edit: true,
+            can_delete: true,
+        });
+        await renderWorkspace();
+        fireEvent.click(screen.getByRole("button", { name: "Open draft" }));
+        await act(async () => {});
+        fireEvent.contextMenu(screen.getByRole("tab", { name: /Draft.docx/ }));
+        fireEvent.click(await screen.findByRole("menuitem", { name: "Delete file" }));
+
+        const dialog = await screen.findByRole("dialog", {
+            name: "Move Draft.docx to the Trash?",
+        });
+        expect(within(dialog).queryByText(/cannot be undone/)).toBeNull();
+        expect(state.deleteDocument).not.toHaveBeenCalled();
+        fireEvent.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
+        await waitFor(() => expect(state.deleteDocument).toHaveBeenCalledWith("doc1"));
+    });
+
+    it("offers Show in Finder for the open document, not Download", async () => {
+        state.getDocument.mockResolvedValue({
+            id: "doc1",
+            filename: "Draft.docx",
+            can_edit: true,
+            can_delete: true,
+        });
+        await renderWorkspace();
+        fireEvent.click(screen.getByRole("button", { name: "Open draft" }));
+        await act(async () => {});
+        fireEvent.contextMenu(screen.getByRole("tab", { name: /Draft.docx/ }));
+        expect(await screen.findByRole("menuitem", { name: "Show in Finder" })).toBeVisible();
+        expect(screen.queryByRole("menuitem", { name: "Download" })).toBeNull();
+    });
+});

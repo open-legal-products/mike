@@ -20,6 +20,12 @@ interface ConfirmPopupProps {
   confirmLabel?: ReactNode;
   confirmVariant?: "default" | "danger";
   confirmStatus?: ConfirmStatus;
+  /**
+   * What the confirm button reads while loading and once complete, for a
+   * label "…ing" and "…ed" cannot be made from ("Move to Trash").
+   */
+  confirmLoadingLabel?: ReactNode;
+  confirmCompleteLabel?: ReactNode;
   cancelLabel?: ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
@@ -34,6 +40,8 @@ export function ConfirmPopup({
   confirmLabel = "Confirm",
   confirmVariant = "default",
   confirmStatus = "idle",
+  confirmLoadingLabel,
+  confirmCompleteLabel,
   cancelLabel = "Cancel",
   onConfirm,
   onCancel,
@@ -80,9 +88,9 @@ export function ConfirmPopup({
   const isDangerAction = confirmVariant === "danger";
   const resolvedConfirmLabel =
     confirmStatus === "loading" ? (
-      progressiveLabel(normalizedConfirmLabel)
+      (confirmLoadingLabel ?? progressiveLabel(normalizedConfirmLabel))
     ) : confirmStatus === "complete" ? (
-      completedLabel(normalizedConfirmLabel)
+      (confirmCompleteLabel ?? completedLabel(normalizedConfirmLabel))
     ) : (
       confirmLabel
     );

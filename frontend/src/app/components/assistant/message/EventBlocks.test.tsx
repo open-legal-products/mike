@@ -160,6 +160,22 @@ describe("DocDownloadBlock", () => {
     });
 });
 
+describe("DocDownloadBlock in the web app", () => {
+    it("names its button Download, whichever document the file is", () => {
+        render(
+            <DocDownloadBlock
+                filename="agreement.docx"
+                download_url="/documents/agreement/download"
+                documentId="doc-1"
+                versionId="v2"
+            />,
+        );
+        expect(
+            screen.getByRole("button", { name: "Download agreement.docx" }),
+        ).toBeVisible();
+    });
+});
+
 describe("document step labels", () => {
     it("names a failed replication as a failure and drops the copy count", () => {
         render(<DocReplicatedBlock filename="lease.docx" count={3} hasError />);

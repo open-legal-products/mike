@@ -29,6 +29,10 @@ import {
     ExcerptPillUI,
 } from "@mike/ui";
 import { UploadOverlay } from "./UploadOverlay";
+import { DESKTOP } from "@/app/lib/target";
+import { ADD_WORD, ADDED_WORD_LOWER, ADDING_WORD } from "@/app/lib/documentWording";
+import { notifyDocumentsAdded } from "@/app/lib/documentFileActions";
+import { collectDroppedDocumentUploadEntries } from "@/app/lib/documentDirectoryUpload";
 import { DocumentPill } from "../shared/DocumentPill";
 import { AddDocumentsModal } from "../modals/AddDocumentsModal";
 import { AssistantSkillModal } from "./AssistantSkillModal";
@@ -478,6 +482,7 @@ function ChatInputForChatImpl(
                         : [],
                 );
                 uploaded.forEach(addCompletedDocument);
+                notifyDocumentsAdded(uploaded);
                 if (uploadsToProject && uploaded.length > 0) {
                     onDocumentsUploaded?.(uploaded);
                 }
@@ -491,7 +496,7 @@ function ChatInputForChatImpl(
                         ? failedUploadMessage(error.outcomes)
                         : userFacingApiError(
                               error,
-                              "Documents could not be uploaded. Please try again.",
+                              `Documents could not be ${ADDED_WORD_LOWER}. Please try again.`,
                           ),
                 );
             } finally {
@@ -585,9 +590,18 @@ function ChatInputForChatImpl(
             event.stopPropagation();
             dragDepthRef.current = 0;
             setIsDraggingFiles(false);
-            void handleDroppedFiles(
-                Array.from(event.dataTransfer?.files ?? []),
-            );
+            const files = Array.from(event.dataTransfer?.files ?? []);
+            // Desktop: a folder dragged from Finder adds the documents in
+            // it. The entries are read now, while the drop is still live; a
+            // folder that cannot be read falls back to what was dropped.
+            if (DESKTOP && event.dataTransfer) {
+                void collectDroppedDocumentUploadEntries(event.dataTransfer)
+                    .then((entries) => entries.map((entry) => entry.file))
+                    .catch(() => files)
+                    .then(handleDroppedFiles);
+                return;
+            }
+            void handleDroppedFiles(files);
         };
 
         window.addEventListener("dragenter", handleDragEnter);
@@ -832,7 +846,7 @@ function ChatInputForChatImpl(
                                 <DocumentPill
                                     key={upload.clientId}
                                     filename={upload.filename}
-                                    status="Uploading"
+                                    status={ADDING_WORD}
                                     loading
                                 />
                             ))}
@@ -979,7 +993,7 @@ function ChatInputForChatImpl(
                 accept={SUPPORTED_DOCUMENT_ACCEPT}
                 multiple
                 hidden
-                aria-label="Upload Documents"
+                aria-label={`${ADD_WORD} Documents`}
                 disabled={!composerOpen}
                 onChange={(event) => {
                     const files = Array.from(event.currentTarget.files ?? []);

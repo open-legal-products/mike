@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Upload } from "lucide-react";
+import { ADD_WORD } from "@/app/lib/documentWording";
 import {
     UploadBatchError,
     addDocumentToProject,
@@ -494,7 +495,7 @@ export function NewProjectModal({ open, onClose, onCreated }: Props) {
             secondaryAction={
                 step === "documents"
                     ? {
-                          label: `Upload${pendingFiles.length > 0 ? ` (${pendingFiles.length})` : ""}`,
+                          label: `${ADD_WORD}${pendingFiles.length > 0 ? ` (${pendingFiles.length})` : ""}`,
                           icon: <Upload className="h-3.5 w-3.5" />,
                           onClick: () => fileInputRef.current?.click(),
                           disabled: loading,

@@ -1,5 +1,7 @@
 "use client";
 
+import { ADD_WORD, ADDED_WORD_LOWER, ADDING_WORD } from "@/app/lib/documentWording";
+import { notifyDocumentsAdded } from "@/app/lib/documentFileActions";
 import { useWorkspaceIdentity } from "@/app/hooks/useWorkspaceIdentity";
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -452,6 +454,7 @@ function NewTRModalForWorkspace({
                 setExtraStandaloneDocs((prev) => [...uploaded, ...prev]);
             }
             setSelectedDocuments((prev) => appendMissingById(prev, uploaded));
+            notifyDocumentsAdded(uploaded);
             // Files that never became documents cannot be attached to the
             // review, so say which ones instead of leaving the picker looking
             // as though the upload simply produced nothing.
@@ -472,7 +475,7 @@ function NewTRModalForWorkspace({
                         ? failedUploadMessage(err.outcomes)
                         : userFacingApiError(
                               err,
-                              "The selected files could not be uploaded. Please try again.",
+                              `The selected files could not be ${ADDED_WORD_LOWER}. Please try again.`,
                           ),
                 ),
             );
@@ -544,7 +547,7 @@ function NewTRModalForWorkspace({
             secondaryAction={
                 step === "documents"
                     ? {
-                          label: uploading ? "Uploading..." : "Upload",
+                          label: uploading ? `${ADDING_WORD}...` : ADD_WORD,
                           icon: uploading ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />
                           ) : (

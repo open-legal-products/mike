@@ -1,5 +1,6 @@
 "use client";
 
+import { ADD_WORD, ADD_WORD_LOWER, ADDED_WORD_LOWER, addWording } from "@/app/lib/documentWording";
 import {
   forwardRef,
   useEffect,
@@ -182,16 +183,18 @@ export const SkillAssets = forwardRef<
   }
 
   function uploadAction(failedCount: number, total: number) {
-    if (failedCount === 1 && total === 1) return "upload this file";
+    if (failedCount === 1 && total === 1) return `${ADD_WORD_LOWER} this file`;
     return failedCount === total
-      ? `upload ${total} files`
-      : `upload ${failedCount} of ${total} files`;
+      ? `${ADD_WORD_LOWER} ${total} files`
+      : `${ADD_WORD_LOWER} ${failedCount} of ${total} files`;
   }
 
   async function upload(filesToUpload: File[]) {
     if (uploadInFlightRef.current) {
       appendWarning(
-        "An upload is already in progress. Wait for it to finish, then add the files again.",
+        addWording(
+          "An upload is already in progress. Wait for it to finish, then add the files again.",
+        ),
       );
       return;
     }
@@ -248,8 +251,8 @@ export const SkillAssets = forwardRef<
         ...ASSET_FLOW,
         fallback:
           supported.length === 1
-            ? `${supported[0]?.name ?? "That file"} could not be uploaded. Try again.`
-            : "Those files could not be uploaded. Try again.",
+            ? `${supported[0]?.name ?? "That file"} could not be ${ADDED_WORD_LOWER}. Try again.`
+            : `Those files could not be ${ADDED_WORD_LOWER}. Try again.`,
         onRetry: () => void upload(supported),
       });
     } finally {
@@ -325,7 +328,7 @@ export const SkillAssets = forwardRef<
       await refreshVersionState(target.id);
     } catch (caught) {
       reportFault(caught, ASSET_FLOW);
-      setError(userFacingApiError(caught, "Version upload failed."));
+      setError(userFacingApiError(caught, addWording("Version upload failed.")));
     } finally {
       setBusyId(null);
     }
@@ -426,7 +429,6 @@ export const SkillAssets = forwardRef<
               }
             : undefined
         }
-        uploadNewVersionLabel="Upload new version"
         onDelete={
           !readOnly && targets.length > 0
             ? () => setPendingDeleteFiles(targets)
@@ -546,7 +548,7 @@ export const SkillAssets = forwardRef<
           <TableEmptyState>
             <EmptyState
               title="Assets"
-              description="Upload assets that this skill can use when it runs."
+              description={`${ADD_WORD} assets that this skill can use when it runs.`}
             />
           </TableEmptyState>
         ) : (
