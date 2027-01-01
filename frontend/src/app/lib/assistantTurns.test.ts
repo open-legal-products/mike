@@ -5,6 +5,7 @@ import {
   beginAssistantTurn,
   cancelAssistantTurn,
   getAssistantTurn,
+  hasAnyAssistantTurn,
   hasAssistantTurn,
   loadAssistantChat,
   resumeAssistantTurn,
@@ -25,6 +26,17 @@ const assistant = (text: string, id?: string): Message => ({
 });
 const begin = (chatId: string | undefined, cancel = vi.fn()) =>
   beginAssistantTurn(chatId, { userMessage: user(), assistant: assistant(""), cancel });
+
+describe("whether any answer is being written", () => {
+  it("is true while a turn is open in any chat", () => {
+    expect(hasAnyAssistantTurn()).toBe(false);
+    const turn = begin("a");
+    try {
+      expect(hasAnyAssistantTurn()).toBe(true);
+    } finally { turn.finish(); }
+    expect(hasAnyAssistantTurn()).toBe(false);
+  });
+});
 
 describe("assistant turn history loading", () => {
   it("returns the current history while a turn is still streaming into the chat", async () => {

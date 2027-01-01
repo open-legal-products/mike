@@ -74,7 +74,8 @@ function createTabHost({ win, preload, origin, homePath, configure, onChange, on
     record.pending = null;
     if (!record.view) createView(id, record);
     const contents = record.view.webContents;
-    const restorable = history && history.entries.length > 0 && history.entries.every((entry) => inWorkspace(entry.url));
+    const restorable = Boolean(history && history.entries.length > 0 && history.entries.every((entry) => inWorkspace(entry.url)));
+    record.restoring = restorable;
     const load = restorable
       ? contents.navigationHistory.restore({ entries: history.entries, index: history.index })
       : contents.loadURL(url);
@@ -100,7 +101,10 @@ function createTabHost({ win, preload, origin, homePath, configure, onChange, on
       state = model.updateTab(state, id, { url });
       onChange();
     };
-    contents.on("did-navigate", (_event, url) => navigated(url));
+    contents.on("did-navigate", (_event, url) => {
+      record.restoring = false;
+      navigated(url);
+    });
     contents.on("did-navigate-in-page", (_event, url, isMainFrame) => navigated(url, isMainFrame));
     // Until a page says what it is, its document title stands in.
     contents.on("page-title-updated", (_event, title) => {
@@ -111,6 +115,7 @@ function createTabHost({ win, preload, origin, homePath, configure, onChange, on
     contents.on("did-fail-load", (_event, code, _description, failedUrl, isMainFrame) => {
       if (!isMainFrame || code === -3 /* aborted, such as by our own redirect */) return;
       if (!records.has(id)) return;
+      record.restoring = false;
       // What to load again once the workspace answers.
       if (isHttp(failedUrl) && inWorkspace(failedUrl)) record.pending = { url: failedUrl, history: null };
       onLoadFailed(id);
@@ -120,7 +125,7 @@ function createTabHost({ win, preload, origin, homePath, configure, onChange, on
 
   /** A tab that will show `url`, with nothing loaded yet. */
   function addRecord(id, url, history) {
-    records.set(id, { view: null, pending: { url, history }, contentStart: 0, dark: null, pageReports: false });
+    records.set(id, { view: null, pending: { url, history }, restoring: false, contentStart: 0, dark: null, pageReports: false });
   }
 
   function open({ url = new URL(homePath, origin()).href, title, icon, history = null, beside = null, background = false } = {}) {
@@ -226,10 +231,13 @@ function createTabHost({ win, preload, origin, homePath, configure, onChange, on
     return contents && !contents.isDestroyed() ? contents : null;
   }
 
-  // Back and Forward stay inside the workspace.
+  // Back and Forward stay inside the workspace. A tab brought back with its
+  // history has that history before it has its page, and on macOS a Back
+  // pressed in that moment was lost, so the two wait for the page.
   function historyTarget(offset) {
     const contents = activeContents();
-    if (!contents || records.get(state.activeId).pending) return null;
+    const record = records.get(state.activeId);
+    if (!contents || record.pending || record.restoring) return null;
     const history = contents.navigationHistory;
     const target = history.getEntryAtIndex(history.getActiveIndex() + offset);
     return target && inWorkspace(target.url) ? history : null;

@@ -24,13 +24,13 @@ let channel: BroadcastChannel | null | undefined;
 const listeners = new Map<ChangeTopic, Set<() => void>>();
 const timers = new Map<ChangeTopic, ReturnType<typeof setTimeout>>();
 
-function deliver(topic: ChangeTopic) {
+function deliver(topic: ChangeTopic, heard: Set<() => void>) {
     if (timers.has(topic)) return;
     timers.set(
         topic,
         setTimeout(() => {
             timers.delete(topic);
-            for (const listener of [...(listeners.get(topic) ?? [])]) listener();
+            for (const listener of [...heard]) listener();
         }, SETTLE_MS),
     );
 }
@@ -43,9 +43,8 @@ function open(): BroadcastChannel | null {
     (channel as { unref?: () => void }).unref?.();
     channel.onmessage = (event: MessageEvent) => {
         const topic = (event.data as { topic?: unknown } | null)?.topic;
-        if (typeof topic === "string" && listeners.has(topic as ChangeTopic)) {
-            deliver(topic as ChangeTopic);
-        }
+        const heard = typeof topic === "string" ? listeners.get(topic as ChangeTopic) : undefined;
+        if (heard) deliver(topic as ChangeTopic, heard);
     };
     return channel;
 }
