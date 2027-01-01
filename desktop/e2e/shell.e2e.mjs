@@ -84,17 +84,30 @@ const tabPage = async (pathname, origin) => {
 };
 const tabNames = (row) => row.getByRole("tab").evaluateAll((tabs) => tabs.map((tab) => tab.querySelector(".tab-title").textContent));
 const selectedTab = (row) => row.getByRole("tab", { selected: true }).locator(".tab-title").textContent();
+// What every page in the window is showing and where it is in its history,
+// for a failure's message.
+const pagesNow = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().map((contents) => ({
+  url: contents.getURL(),
+  loading: contents.isLoading(),
+  at: contents.navigationHistory.getActiveIndex(),
+  history: contents.navigationHistory.getAllEntries().map((entry) => entry.url),
+}))).catch((error) => String(error));
 const expectTabs = async (row, names, selected) => {
-  await assert.doesNotReject(row.waitForFunction(
-    ({ names, selected }) => {
-      const tabs = [...document.querySelectorAll('[role="tab"]')];
-      const shown = tabs.map((tab) => tab.querySelector(".tab-title").textContent);
-      const front = tabs.find((tab) => tab.getAttribute("aria-selected") === "true");
-      return JSON.stringify(shown) === JSON.stringify(names) && front?.querySelector(".tab-title").textContent === selected;
-    },
-    { names, selected },
-    { timeout: 15_000 },
-  ), `expected tabs ${JSON.stringify(names)} with ${selected} in front, got ${JSON.stringify(await tabNames(row))} with ${await selectedTab(row).catch(() => "none")}`);
+  try {
+    await row.waitForFunction(
+      ({ names, selected }) => {
+        const tabs = [...document.querySelectorAll('[role="tab"]')];
+        const shown = tabs.map((tab) => tab.querySelector(".tab-title").textContent);
+        const front = tabs.find((tab) => tab.getAttribute("aria-selected") === "true");
+        return JSON.stringify(shown) === JSON.stringify(names) && front?.querySelector(".tab-title").textContent === selected;
+      },
+      { names, selected },
+      { timeout: 15_000 },
+    );
+  } catch {
+    // Read after the wait, so the message says what the row ended up showing.
+    assert.fail(`expected tabs ${JSON.stringify(names)} with ${selected} in front, got ${JSON.stringify(await tabNames(row))} with ${await selectedTab(row).catch(() => "none")}; pages: ${JSON.stringify(await pagesNow())}`);
+  }
 };
 const menu = (id) => app.evaluate(({ Menu }, id) => Menu.getApplicationMenu().getMenuItemById(id).click(), id);
 

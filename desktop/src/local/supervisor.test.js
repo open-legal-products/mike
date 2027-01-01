@@ -134,6 +134,9 @@ test("services left by an app that was killed are ended before the next start", 
   // Nothing is bundled in this fixture, so the start fails at the database;
   // what matters is that it got there, with the port free again.
   await assert.rejects(startLocalStack({ isPackaged: true, getPath: () => userData }), /initdb failed/);
+  // The process is gone before this one has heard so.
+  const heard = Date.now() + 5_000;
+  while (!hasExited(listener) && Date.now() < heard) await sleep(20);
   assert.equal(hasExited(listener), true, "the service left behind was ended");
   assert.equal(hasExited(bystander), false, "a process whose port does not answer is left alone");
   assert.equal(fs.existsSync(path.join(userData, "local", "services.json")), false);
