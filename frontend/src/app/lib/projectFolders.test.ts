@@ -65,6 +65,14 @@ describe("projectFolderName", () => {
     });
 });
 
+describe("a long project name", () => {
+    it("is cut before its last part, which is kept", () => {
+        const cut = projectFolderName(`${"a".repeat(400)}.v2`);
+        expect(cut).toMatch(/^a+\.v2$/);
+        expect(new TextEncoder().encode(cut).length).toBeLessThanOrEqual(240);
+    });
+});
+
 describe("newProjectFolderPath", () => {
     it("follows the name, under Mike's Projects folder", () => {
         const projects = "/Users/ada/Mike/Projects";
@@ -250,6 +258,9 @@ describe("what deleting a project does to its folder", () => {
         getProjectFolderStatus.mockResolvedValueOnce({ folder: null, kind: null });
         expect(await projectFolderKind("p1")).toBe("none");
         getProjectFolderStatus.mockRejectedValueOnce(new Error("offline"));
+        expect(await projectFolderKind("p1")).toBe("unknown");
+        // A folder whose maker was never noted.
+        getProjectFolderStatus.mockResolvedValueOnce({ folder: "/Users/ada/Mike/Projects/Lease", kind: null });
         expect(await projectFolderKind("p1")).toBe("unknown");
     });
 
