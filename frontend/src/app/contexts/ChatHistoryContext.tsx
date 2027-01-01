@@ -72,7 +72,7 @@ const ChatHistoryContext = createContext<ChatHistoryContextType | undefined>(
 const INITIAL_CHAT_LIMIT = 20;
 // The most chats one read returns (the server's own limit is 100, and one
 // more row is asked for to learn whether there are more).
-const MAX_REFRESHED_CHATS = 99;
+const MAX_CHATS_PER_READ = 99;
 const CHAT_PAGE_SIZE = 10;
 
 type ChatCursor = { updatedAt: string; id: string };
@@ -218,17 +218,30 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
         const request = ++chatsRequestRef.current;
         loadingMoreChatsRef.current = false;
         setLoadingMoreChats(false);
-        const wanted = Math.min(
-            Math.max(loaded, INITIAL_CHAT_LIMIT),
-            MAX_REFRESHED_CHATS,
-        );
+        const wanted = Math.max(loaded, INITIAL_CHAT_LIMIT);
         try {
-            const data = await listChats({ limit: wanted + 1, workspace });
-            if (request !== chatsRequestRef.current || activeIdentity.current !== identity) return;
-            const page = data.slice(0, wanted);
-            setChats(sortChatsByActivity(withoutDeleted(page)));
-            nextChatCursorRef.current = cursorFor(page.at(-1));
-            setHasMoreChats(data.length > wanted);
+            // A list longer than one read returns is read in pieces, each
+            // from the last chat of the one before, and shown once whole.
+            const read = new Map<string, Chat>();
+            let last: Chat | undefined;
+            let more = true;
+            while (more && read.size < wanted) {
+                const size = Math.min(wanted - read.size, MAX_CHATS_PER_READ);
+                const cursor = cursorFor(last);
+                const data = await listChats({
+                    limit: size + 1,
+                    ...(cursor ? { beforeUpdatedAt: cursor.updatedAt, beforeId: cursor.id } : {}),
+                    workspace,
+                });
+                if (request !== chatsRequestRef.current || activeIdentity.current !== identity) return;
+                const page = data.slice(0, size);
+                for (const chat of page) read.set(chat.id, chat);
+                last = page.at(-1);
+                more = data.length > size;
+            }
+            setChats(sortChatsByActivity(withoutDeleted([...read.values()])));
+            nextChatCursorRef.current = cursorFor(last);
+            setHasMoreChats(more);
         } catch (error) {
             if (request !== chatsRequestRef.current || activeIdentity.current !== identity) return;
             // The list on screen stays as it is; the other tab's change
@@ -283,9 +296,11 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
                 const existing = new Set(
                     (current ?? []).map((chat) => chat.id),
                 );
+                // A chat deleted here while this page was on its way is
+                // not brought back by it.
                 return sortChatsByActivity([
                     ...(current ?? []),
-                    ...page.filter((chat) => !existing.has(chat.id)),
+                    ...withoutDeleted(page).filter((chat) => !existing.has(chat.id)),
                 ]);
             });
             setHasMoreChats(data.length > CHAT_PAGE_SIZE);
@@ -303,7 +318,7 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
                 setLoadingMoreChats(false);
             }
         }
-    }, [chats, hasMoreChats, user, workspace, scopeKey, identity]);
+    }, [chats, hasMoreChats, user, workspace, scopeKey, identity, withoutDeleted]);
 
     useEffect(
         () =>

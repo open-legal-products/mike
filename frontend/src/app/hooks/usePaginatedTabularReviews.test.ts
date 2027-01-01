@@ -326,4 +326,33 @@ describe("usePaginatedTabularReviews and the app's other tabs", () => {
         expect(result.current.reviews).toHaveLength(11);
         expect(result.current.reviews.map((row) => row.id)).not.toContain("row-3");
     });
+
+    it("keeps a review renamed here while that read was on its way", async () => {
+        const rows = Array.from({ length: 12 }, (_, index) => review(`row-${index}`));
+        listTabularReviewsMock.mockResolvedValueOnce(rows);
+        const { result } = renderHook(() => usePaginatedTabularReviews({}));
+        await waitFor(() => expect(result.current.reviews).toHaveLength(12));
+
+        // The read starts, the review is renamed here and saved, and then
+        // the read answers with the list as it was before.
+        let answer!: (rows: ReturnType<typeof review>[]) => void;
+        listTabularReviewsMock.mockImplementationOnce(
+            () => new Promise((resolve) => { answer = resolve; }),
+        );
+        const otherTab = new BroadcastChannel("mike:changes");
+        otherTab.postMessage({ topic: "tabular-review" });
+        otherTab.close();
+        await waitFor(() => expect(listTabularReviewsMock).toHaveBeenCalledTimes(2));
+        act(() => {
+            result.current.setReviews((current) =>
+                current.map((candidate) =>
+                    candidate.id === "row-3" ? { ...candidate, title: "Renamed here" } : candidate,
+                ),
+            );
+        });
+        await act(async () => answer(rows));
+
+        expect(result.current.reviews).toHaveLength(12);
+        expect(result.current.reviews[3]).toMatchObject({ id: "row-3", title: "Renamed here" });
+    });
 });

@@ -18,29 +18,44 @@ export function paginationError(value: unknown, fallback: string) {
 }
 
 /**
- * The rows a screen took out of a list by hand, such as ones it is deleting.
- * A read of the list that was already on its way still holds them, and must
- * not put them back; a row the screen puts back itself counts again.
+ * What a screen did to a list by hand: rows it took out, such as ones it
+ * is deleting, and rows it changed, such as one it renamed. A read of the
+ * list that was already on its way knows neither, and must not undo them.
  */
-export function createRemovedRows<T extends { id: string }>() {
+export function createLocalChanges<T extends { id: string }>() {
+    // Taken out, until the screen puts the row back or the list starts over.
     const removed = new Set<string>();
+    // Changed since the read now on its way began.
+    const changed = new Map<string, T>();
     return {
-        /** Notes what a change by the screen took out or put back. */
+        /** Notes what a change by the screen took out, put back or altered. */
         track(before: T[], after: T[]) {
-            const kept = new Set(after.map((row) => row.id));
-            for (const row of before) {
-                if (!kept.has(row.id)) removed.add(row.id);
+            const previous = new Map(before.map((row) => [row.id, row]));
+            for (const row of after) {
+                removed.delete(row.id);
+                const was = previous.get(row.id);
+                if (was && was !== row) changed.set(row.id, row);
+                previous.delete(row.id);
             }
-            for (const id of kept) removed.delete(id);
+            for (const id of previous.keys()) {
+                removed.add(id);
+                changed.delete(id);
+            }
         },
-        /** The rows of a read, less those the screen took out. */
-        without(rows: T[]) {
-            return removed.size
-                ? rows.filter((row) => !removed.has(row.id))
-                : rows;
+        /** A read begins: what the screen changed before it is in its answer. */
+        readBegins() {
+            changed.clear();
+        },
+        /** The rows of a read, as the screen has left them meanwhile. */
+        apply(rows: T[]) {
+            if (!removed.size && !changed.size) return rows;
+            return rows
+                .filter((row) => !removed.has(row.id))
+                .map((row) => changed.get(row.id) ?? row);
         },
         clear() {
             removed.clear();
+            changed.clear();
         },
     };
 }

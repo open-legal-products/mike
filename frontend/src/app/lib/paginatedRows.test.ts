@@ -1,32 +1,59 @@
 import { describe, expect, it } from "vitest";
 import {
     appendUniqueRows,
-    createRemovedRows,
+    createLocalChanges,
     paginationError,
     splitOverfetchedPage,
 } from "./paginatedRows";
 
-describe("createRemovedRows", () => {
-    const rows = (...ids: string[]) => ids.map((id) => ({ id }));
+describe("createLocalChanges", () => {
+    const rows = (...ids: string[]) => ids.map((id) => ({ id, name: id }));
 
     it("keeps a row the screen took out from coming back with a read", () => {
-        const removed = createRemovedRows<{ id: string }>();
+        const local = createLocalChanges<{ id: string; name: string }>();
         const read = rows("a", "b", "c");
-        expect(removed.without(read)).toBe(read);
+        expect(local.apply(read)).toBe(read);
 
-        removed.track(rows("a", "b", "c"), rows("a", "c"));
-        expect(removed.without(read)).toEqual(rows("a", "c"));
+        local.track(rows("a", "b", "c"), rows("a", "c"));
+        expect(local.apply(read)).toEqual(rows("a", "c"));
     });
 
     it("counts a row again once the screen puts it back, or the list starts over", () => {
-        const removed = createRemovedRows<{ id: string }>();
-        removed.track(rows("a", "b"), rows("a"));
-        removed.track(rows("a"), rows("a", "b"));
-        expect(removed.without(rows("a", "b"))).toEqual(rows("a", "b"));
+        const local = createLocalChanges<{ id: string; name: string }>();
+        local.track(rows("a", "b"), rows("a"));
+        local.track(rows("a"), rows("a", "b"));
+        expect(local.apply(rows("a", "b"))).toEqual(rows("a", "b"));
 
-        removed.track(rows("a", "b"), []);
-        removed.clear();
-        expect(removed.without(rows("a", "b"))).toEqual(rows("a", "b"));
+        local.track(rows("a", "b"), []);
+        local.clear();
+        expect(local.apply(rows("a", "b"))).toEqual(rows("a", "b"));
+    });
+
+    it("keeps what the screen changed over a read that began before the change", () => {
+        const local = createLocalChanges<{ id: string; name: string }>();
+        const shown = rows("a", "b");
+        local.readBegins();
+        // Only a row that is a different object was changed.
+        local.track(shown, [shown[0], { id: "b", name: "Renamed" }]);
+        expect(local.apply(rows("a", "b"))).toEqual([
+            { id: "a", name: "a" },
+            { id: "b", name: "Renamed" },
+        ]);
+
+        // The next read began after the change, and has it.
+        local.readBegins();
+        const later = [{ id: "a", name: "a" }, { id: "b", name: "Renamed again elsewhere" }];
+        expect(local.apply(later)).toBe(later);
+    });
+
+    it("forgets a change to a row the screen then takes out", () => {
+        const local = createLocalChanges<{ id: string; name: string }>();
+        const shown = rows("a", "b");
+        const renamed = [shown[0], { id: "b", name: "Renamed" }];
+        local.track(shown, renamed);
+        local.track(renamed, [shown[0]]);
+        local.track([shown[0]], [shown[0], shown[1]]);
+        expect(local.apply(rows("a", "b"))).toEqual(rows("a", "b"));
     });
 });
 
