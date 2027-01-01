@@ -51,7 +51,12 @@ organization can supply a CourtListener token for its members; see
 Most hosted MCP servers support OAuth Dynamic Client Registration (DCR). A
 user clicks **Add** in Discover and completes the provider's consent screen;
 the Mike deployment does not need provider-specific credentials. Airtable,
-Lawve, Legal Data Hunter, Linear, Midpage, and Notion use this pathway.
+Atomic Mail, Lawve, Legal Data Hunter, Linear, Midpage, and Notion use this
+pathway.
+
+For example, to search an intake inbox for email about a case, choose
+**Atomic Mail** in **Discover**. Review the [permissions](https://docs.atomicmail.ai/mcp-remote)
+before connecting. The server advertises both read and send access.
 
 Servers that use a bearer token or custom headers can be added through
 **+ Custom**. Credentials are encrypted at rest. Failed registration does not
