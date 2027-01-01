@@ -112,6 +112,10 @@ async function stopServicesLeftBehind(dirs) {
       try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
       await sleep(200);
     }
+    // Windows reports a process gone a moment before it gives the port
+    // back, and the start that follows needs the port.
+    const freed = Date.now() + 5_000;
+    while (Date.now() < freed && (await portTaken(port))) await sleep(100);
   }
   fs.rmSync(file, { force: true });
 }
