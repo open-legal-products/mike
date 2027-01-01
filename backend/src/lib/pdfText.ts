@@ -1,9 +1,21 @@
 import path from "path";
 
+/**
+ * The folder of pdf.js's standard fonts, given where its package.json is.
+ * pdf.js takes this as the start of an address and requires it to end in
+ * "/", on Windows too, where path.sep would end it in a backslash and every
+ * PDF that uses a standard font would be refused as unreadable.
+ */
+export function standardFontFolder(
+  packageJsonPath: string,
+  paths: Pick<typeof path, "join" | "dirname"> = path,
+): string {
+  return `${paths.join(paths.dirname(packageJsonPath), "standard_fonts")}/`;
+}
+
 export const STANDARD_FONT_DATA_URL = (() => {
   try {
-    const pkgPath = require.resolve("pdfjs-dist/package.json");
-    return path.join(path.dirname(pkgPath), "standard_fonts") + path.sep;
+    return standardFontFolder(require.resolve("pdfjs-dist/package.json"));
   } catch {
     return undefined;
   }
