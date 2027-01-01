@@ -1,7 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { TextButtonUI } from "@mike/ui";
+import {
+    LIQUID_GLASS_SUBTLE_CLASS,
+    PillButtonUI,
+    ToggleSwitchUI,
+} from "@mike/ui";
 import {
     createProject,
     getLocalFolders,
@@ -15,12 +19,15 @@ import {
     type ShownFolderRefusal,
 } from "@/app/lib/projectFolders";
 import { describeError } from "@/app/lib/userFacingError";
+import { useUserProfile } from "@/app/contexts/UserProfileContext";
+import { ClosedProjectSvgIcon } from "../shared/FolderSvgIcon";
 import type { Project } from "../shared/types";
 import { SkeletonLine } from "../shared/TablePrimitive";
 import { Modal } from "../modals/Modal";
 import { ModalSegmentedToggle } from "../modals/ModalSegmentedToggle";
 import { FieldLabel, FormTextInput } from "../ui/form-field";
 import { ProjectFolderRefusal } from "./ProjectFolderRefusal";
+import { ProjectPracticeField } from "./ProjectPracticeField";
 
 type FolderChoice = "new" | "existing";
 
@@ -49,9 +56,9 @@ export interface ProjectFolderFormProps {
 }
 
 /**
- * Desktop: the New project form. One step: a name, and whether the project
- * gets a new folder in Mike's Projects folder or reads a folder the person
- * already has.
+ * Desktop: the New project form. One step: the project's details, and
+ * whether it gets a new folder in Mike's Projects folder or reads a folder
+ * the person already has.
  */
 export function ProjectFolderForm(props: ProjectFolderFormProps) {
     // Mounted only while open, so each opening starts from its props.
@@ -68,6 +75,18 @@ function OpenProjectFolderForm({
     const [name, setName] = useState("");
     // A name the person typed is theirs: a folder's name does not replace it.
     const nameTyped = useRef(false);
+    const [cmNumber, setCmNumber] = useState("");
+    // Practice and project memory start from the person's own settings,
+    // until they choose otherwise for this project.
+    const { profile } = useUserProfile();
+    const [practiceChosen, setPracticeChosen] = useState<string | null>(null);
+    const practice =
+        practiceChosen ??
+        profile?.practiceAreas.find((area) => area.trim())?.trim() ??
+        "";
+    const [memoryChosen, setMemoryChosen] = useState<boolean | null>(null);
+    const memoryEnabled =
+        memoryChosen ?? profile?.projectMemoryDefault !== false;
     const [choice, setChoice] = useState<FolderChoice>(
         initialFolder ? "existing" : "new",
     );
@@ -175,18 +194,19 @@ function OpenProjectFolderForm({
         setCreating(true);
         setError(null);
         const existing = choice === "existing" ? chosen : null;
+        const trimmedPractice = practice.trim();
         try {
-            const project = existing
-                ? await createProject(
-                      trimmedName,
-                      undefined,
-                      undefined,
-                      undefined,
-                      undefined,
-                      undefined,
-                      existing.folder,
-                  )
-                : await createProject(trimmedName);
+            const project = await createProject(
+                trimmedName,
+                cmNumber.trim() || undefined,
+                trimmedPractice && trimmedPractice !== "Other"
+                    ? trimmedPractice
+                    : undefined,
+                undefined,
+                memoryEnabled,
+                undefined,
+                existing?.folder,
+            );
             // POST /projects returns a bare row with no role fields, which
             // the list reads as "viewer". Whoever made a project on their
             // own computer is its owner.
@@ -233,16 +253,9 @@ function OpenProjectFolderForm({
         <Modal
             open
             onClose={handleClose}
-            size="md"
-            className="h-auto"
             breadcrumbs={["Projects", "New project"]}
-            cancelAction={{
-                label: "Cancel",
-                onClick: handleClose,
-                disabled: creating,
-            }}
             primaryAction={{
-                label: creating ? "Creating…" : "Create",
+                label: creating ? "Creating…" : "Create project",
                 type: "submit",
                 form: formId,
                 disabled: !canCreate,
@@ -254,98 +267,169 @@ function OpenProjectFolderForm({
                     event.preventDefault();
                     void create();
                 }}
-                className="space-y-6"
+                className="flex min-h-0 flex-1 flex-col"
             >
-                <div>
-                    <FieldLabel htmlFor={`${formId}-name`}>
-                        Project name
-                    </FieldLabel>
-                    <FormTextInput
-                        id={`${formId}-name`}
-                        type="text"
-                        value={name}
-                        onChange={(event) => {
-                            // Cleared, the field takes a folder's name again.
-                            nameTyped.current = event.target.value !== "";
-                            setName(event.target.value);
-                        }}
-                        placeholder="Add project name"
-                        variant="minimal"
-                        disabled={creating}
-                        autoFocus
-                    />
-                </div>
+                <div
+                    data-modal-scroll
+                    className="min-h-0 flex-1 space-y-6 overflow-y-auto pb-1"
+                >
+                    <div>
+                        <FieldLabel htmlFor={`${formId}-name`}>
+                            Project name
+                        </FieldLabel>
+                        <FormTextInput
+                            id={`${formId}-name`}
+                            type="text"
+                            value={name}
+                            onChange={(event) => {
+                                // Cleared, the field takes a folder's name
+                                // again.
+                                nameTyped.current = event.target.value !== "";
+                                setName(event.target.value);
+                            }}
+                            placeholder="Add project name"
+                            variant="minimal"
+                            disabled={creating}
+                            autoFocus
+                        />
+                    </div>
 
-                <div>
-                    <FieldLabel as="p" id={folderLabelId}>
-                        Folder
-                    </FieldLabel>
-                    <div role="group" aria-labelledby={folderLabelId}>
-                        <ModalSegmentedToggle
-                            value={choice}
-                            onChange={chooseKind}
-                            options={FOLDER_OPTIONS}
+                    <div>
+                        <FieldLabel as="p" id={folderLabelId}>
+                            Files
+                        </FieldLabel>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                            <div
+                                role="group"
+                                aria-labelledby={folderLabelId}
+                                className="shrink-0"
+                            >
+                                <ModalSegmentedToggle
+                                    value={choice}
+                                    onChange={chooseKind}
+                                    options={FOLDER_OPTIONS}
+                                    disabled={creating}
+                                />
+                            </div>
+                            {choice === "new" &&
+                                (projectsFolder === null ? (
+                                    <FolderLineSkeleton className="w-64" />
+                                ) : (
+                                    <p className="min-w-0 text-sm text-gray-500 [overflow-wrap:anywhere]">
+                                        Mike creates{" "}
+                                        <span className="text-gray-700">
+                                            {newProjectFolderPath(
+                                                projectsFolder,
+                                                name,
+                                            )}
+                                        </span>
+                                    </p>
+                                ))}
+                        </div>
+
+                        {choice === "existing" && chosen && (
+                            <div
+                                className={`mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl px-4 py-3 text-sm ${LIQUID_GLASS_SUBTLE_CLASS}`}
+                            >
+                                <ClosedProjectSvgIcon
+                                    className="mt-0.5 h-4 w-4 shrink-0 self-start"
+                                    aria-hidden="true"
+                                />
+                                <div className="min-w-0 flex-1 basis-48 space-y-1">
+                                    <p className="text-gray-900 [overflow-wrap:anywhere]">
+                                        {chosen.folder}
+                                    </p>
+                                    {chosen.reading.state === "reading" ? (
+                                        <FolderLineSkeleton className="w-72" />
+                                    ) : chosen.reading.state === "read" ? (
+                                        <p
+                                            role="status"
+                                            className="text-gray-500"
+                                        >
+                                            {folderSummarySentence(
+                                                chosen.reading,
+                                            )}
+                                        </p>
+                                    ) : chosen.reading.state === "refused" ? (
+                                        <ProjectFolderRefusal
+                                            refusal={chosen.reading.refusal}
+                                            className="text-red-600"
+                                        />
+                                    ) : (
+                                        <p
+                                            role="alert"
+                                            className="text-red-600"
+                                        >
+                                            {chosen.reading.message}
+                                        </p>
+                                    )}
+                                </div>
+                                <PillButtonUI
+                                    tone="white"
+                                    className="shrink-0"
+                                    onClick={() => void chooseFolder()}
+                                    disabled={creating}
+                                >
+                                    Change…
+                                </PillButtonUI>
+                            </div>
+                        )}
+                    </div>
+
+                    <div>
+                        <FieldLabel htmlFor={`${formId}-cm-number`}>
+                            CM number
+                        </FieldLabel>
+                        <FormTextInput
+                            id={`${formId}-cm-number`}
+                            type="text"
+                            value={cmNumber}
+                            onChange={(event) =>
+                                setCmNumber(event.target.value)
+                            }
+                            placeholder="Add a CM number..."
+                            variant="minimal"
+                            className="text-xl text-gray-600"
                             disabled={creating}
                         />
                     </div>
 
-                    {/* One line for a new folder, two for an existing one;
-                        the room for both is kept so the form does not jump. */}
-                    <div className="mt-3 min-h-12 space-y-1 text-sm">
-                        {choice === "new" ? (
-                            projectsFolder === null ? (
-                                <FolderLineSkeleton className="w-64" />
-                            ) : (
-                                <p className="text-gray-500 [overflow-wrap:anywhere]">
-                                    {newProjectFolderPath(projectsFolder, name)}
-                                </p>
-                            )
-                        ) : chosen ? (
-                            <>
-                                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                                    <p className="min-w-0 text-gray-700 [overflow-wrap:anywhere]">
-                                        {chosen.folder}
-                                    </p>
-                                    <TextButtonUI
-                                        size="xs"
-                                        className="-mx-1.5 h-5"
-                                        onClick={() => void chooseFolder()}
-                                        disabled={creating}
-                                    >
-                                        Choose a different folder
-                                    </TextButtonUI>
-                                </div>
-                                {chosen.reading.state === "reading" ? (
-                                    <FolderLineSkeleton className="w-72" />
-                                ) : chosen.reading.state === "read" ? (
-                                    <p role="status" className="text-gray-500">
-                                        {folderSummarySentence(chosen.reading)}
-                                    </p>
-                                ) : chosen.reading.state === "refused" ? (
-                                    <ProjectFolderRefusal
-                                        refusal={chosen.reading.refusal}
-                                        className="text-red-600"
-                                    />
-                                ) : (
-                                    <p role="alert" className="text-red-600">
-                                        {chosen.reading.message}
-                                    </p>
-                                )}
-                            </>
-                        ) : null}
+                    <div>
+                        <FieldLabel htmlFor={`${formId}-practice`}>
+                            Practice
+                        </FieldLabel>
+                        <ProjectPracticeField
+                            id={`${formId}-practice`}
+                            value={practice}
+                            onChange={setPracticeChosen}
+                            disabled={creating}
+                        />
                     </div>
-                </div>
 
-                {error && (
-                    // role="alert" so the failure is announced, not just
-                    // painted red under a form the person may not be reading.
-                    <p
-                        role="alert"
-                        className="text-sm text-red-600 [overflow-wrap:anywhere]"
-                    >
-                        {error}
-                    </p>
-                )}
+                    <div>
+                        <FieldLabel as="p">Project memory</FieldLabel>
+                        <ToggleSwitchUI
+                            checked={memoryEnabled}
+                            onCheckedChange={setMemoryChosen}
+                            disabled={creating}
+                            aria-label="Enable project memory"
+                        >
+                            {memoryEnabled ? "On" : "Off"}
+                        </ToggleSwitchUI>
+                    </div>
+
+                    {error && (
+                        // role="alert" so the failure is announced, not just
+                        // painted red under a form the person may not be
+                        // reading.
+                        <p
+                            role="alert"
+                            className="text-sm text-red-600 [overflow-wrap:anywhere]"
+                        >
+                            {error}
+                        </p>
+                    )}
+                </div>
             </form>
         </Modal>
     );

@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+    fireEvent,
+    render,
+    screen,
+    waitFor,
+    within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
     MikeApiError,
@@ -13,7 +19,7 @@ import { NewProjectModal } from "./NewProjectModal";
 
 // The desktop app (frontend/desktopBuild.ts): every project has a folder on
 // the person's computer, and nobody to share it with. Its New project form
-// is one step: a name, and a new folder or an existing one.
+// is one step: the project's details, and a new folder or an existing one.
 vi.mock("@/app/lib/target", () => ({ DESKTOP: true }));
 vi.mock(
     "@/app/components/sharing",
@@ -79,7 +85,11 @@ const refusedFolder = (refusal: Record<string, unknown>, folder = LEASE) => ({
 const nameField = () => screen.getByPlaceholderText("Add project name");
 const option = (name: "New folder" | "Existing folder") =>
     screen.getByRole("button", { name });
-const createButton = () => screen.getByRole("button", { name: "Create" });
+const createButton = () =>
+    screen.getByRole("button", { name: "Create project" });
+const cmField = () => screen.getByLabelText("CM number");
+const memorySwitch = () =>
+    screen.getByRole("switch", { name: "Enable project memory" });
 
 function renderForm(props: Partial<Parameters<typeof NewProjectModal>[0]> = {}) {
     const onCreated = vi.fn();
@@ -109,7 +119,7 @@ describe("NewProjectModal in the desktop app", () => {
         vi.mocked(chooseDesktopFolder).mockResolvedValue(LEASE);
     });
 
-    it("is one step: a name and the choice of folder, New folder chosen", async () => {
+    it("is one step: the details and the choice of folder, New folder chosen", async () => {
         renderForm();
 
         const dialog = screen.getByRole("dialog", { name: "New project" });
@@ -119,18 +129,28 @@ describe("NewProjectModal in the desktop app", () => {
             "false",
         );
         expect(
-            within(dialog).getByRole("group", { name: "Folder" }),
+            within(dialog).getByRole("group", { name: "Files" }),
         ).toContainElement(option("New folder"));
-        // Nothing but the name to fill in: the rest is in the project's
-        // details, and there is nobody to give access to.
-        expect(within(dialog).getAllByRole("textbox")).toEqual([nameField()]);
-        for (const absent of [/CM number/i, /Practice/i, /memory/i, /access/i]) {
-            expect(within(dialog).queryByText(absent)).toBeNull();
+        // The project's own details, in the order they are read: name,
+        // files, CM number, practice, memory. Nobody to give access to.
+        const labels = ["Project name", "Files", "CM number", "Practice", "Project memory"];
+        const shown = labels.map((label) => within(dialog).getByText(label));
+        for (let index = 1; index < shown.length; index += 1) {
+            expect(
+                shown[index - 1].compareDocumentPosition(shown[index]) &
+                    Node.DOCUMENT_POSITION_FOLLOWING,
+            ).toBeTruthy();
         }
-        expect(screen.queryByRole("switch")).toBeNull();
+        expect(cmField()).toHaveValue("");
+        // Practice and memory start from the person's own settings.
+        expect(screen.getByPlaceholderText("Enter practice...")).toHaveValue(
+            "Property",
+        );
+        expect(memorySwitch()).toHaveAttribute("aria-checked", "false");
+        expect(within(dialog).queryByText(/access/i)).toBeNull();
         expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
         expect(screen.queryByText("Documents to add")).toBeNull();
-        expect(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
         // Nothing to create until there is a name.
         expect(createButton()).toBeDisabled();
         expect(await screen.findByText(PROJECTS)).toBeVisible();
@@ -159,8 +179,11 @@ describe("NewProjectModal in the desktop app", () => {
         await user.click(createButton());
 
         await waitFor(() => expect(onCreated).toHaveBeenCalled());
-        // A name and nothing else: no folder, no organization, no people.
-        expect(vi.mocked(createProject).mock.calls).toEqual([["Matter"]]);
+        // No folder, no organization, no people; practice and memory as
+        // the person's settings have them.
+        expect(vi.mocked(createProject).mock.calls).toEqual([
+            ["Matter", undefined, "Property", undefined, false, undefined, undefined],
+        ]);
         expect(grantProjectAccess).not.toHaveBeenCalled();
         expect(onCreated).toHaveBeenCalledWith(
             expect.objectContaining({
@@ -173,10 +196,40 @@ describe("NewProjectModal in the desktop app", () => {
         expect(onClose).toHaveBeenCalledWith();
     });
 
-    it("creates on Enter in the name field", async () => {
+    it("creates the project with the CM number, practice and memory chosen", async () => {
         const { user, onCreated } = renderForm();
 
-        await user.type(nameField(), "Matter{Enter}");
+        await user.type(nameField(), "Matter");
+        await user.type(cmField(), " 2026-0042 ");
+        const practice = screen.getByPlaceholderText("Enter practice...");
+        // Typed over what was there: emptied, the field would be "None".
+        await user.type(practice, "Shipping", {
+            initialSelectionStart: 0,
+            initialSelectionEnd: "Property".length,
+        });
+        await user.click(memorySwitch());
+        expect(memorySwitch()).toHaveAttribute("aria-checked", "true");
+        expect(screen.getByText("On")).toBeVisible();
+        await user.click(createButton());
+
+        await waitFor(() => expect(onCreated).toHaveBeenCalled());
+        expect(vi.mocked(createProject).mock.calls).toEqual([
+            ["Matter", "2026-0042", "Shipping", undefined, true, undefined, undefined],
+        ]);
+    });
+
+    it("creates when the form is submitted, as Enter in a field submits it", async () => {
+        const { user, onCreated } = renderForm();
+
+        await user.type(nameField(), "Matter");
+        // The button that submits this form is in the modal's footer, joined
+        // to it by its `form` attribute: a browser's Enter finds it there.
+        expect(createButton()).toHaveAttribute("type", "submit");
+        expect(createButton()).toHaveAttribute(
+            "form",
+            nameField().closest("form")?.id,
+        );
+        fireEvent.submit(nameField().closest("form") as HTMLFormElement);
 
         await waitFor(() => expect(onCreated).toHaveBeenCalled());
         expect(createProject).toHaveBeenCalledTimes(1);
@@ -230,9 +283,9 @@ describe("NewProjectModal in the desktop app", () => {
             [
                 "Lease 2026",
                 undefined,
+                "Property",
                 undefined,
-                undefined,
-                undefined,
+                false,
                 undefined,
                 LEASE,
             ],
@@ -267,7 +320,7 @@ describe("NewProjectModal in the desktop app", () => {
 
         vi.mocked(chooseDesktopFolder).mockResolvedValue(null);
         await user.click(
-            screen.getByRole("button", { name: "Choose a different folder" }),
+            screen.getByRole("button", { name: "Change…" }),
         );
         await user.click(option("New folder"));
         await user.click(option("Existing folder"));
@@ -301,7 +354,7 @@ describe("NewProjectModal in the desktop app", () => {
             }) as never,
         );
         await user.click(
-            screen.getByRole("button", { name: "Choose a different folder" }),
+            screen.getByRole("button", { name: "Change…" }),
         );
 
         expect(await screen.findByText(other)).toBeVisible();
@@ -356,7 +409,7 @@ describe("NewProjectModal in the desktop app", () => {
             // Another folder can still be chosen.
             expect(
                 screen.getByRole("button", {
-                    name: "Choose a different folder",
+                    name: "Change…",
                 }),
             ).toBeEnabled();
             expect(createProject).not.toHaveBeenCalled();
@@ -494,12 +547,18 @@ describe("NewProjectModal in the desktop app", () => {
         const chosen = await screen.findByText(long);
         expect(chosen).toHaveClass("[overflow-wrap:anywhere]");
         expect(chosen.className).not.toMatch(/truncate|overflow-hidden|line-clamp/);
-        expect(chosen.parentElement?.className).toContain("flex-wrap");
+        // Its card lets the button drop below when the path needs the room.
+        expect(chosen.parentElement?.parentElement?.className).toContain(
+            "flex-wrap",
+        );
 
         await user.click(option("New folder"));
-        const location = await screen.findByText(`${long}/Projects/Lease 2026`);
+        const location = (
+            await screen.findByText(`${long}/Projects/Lease 2026`)
+        ).closest("p");
         expect(location).toHaveClass("[overflow-wrap:anywhere]");
-        expect(location.className).not.toMatch(/truncate|overflow-hidden|line-clamp/);
+        expect(location?.className).not.toMatch(/truncate|overflow-hidden|line-clamp/);
+        expect(location?.parentElement?.className).toContain("flex-wrap");
     });
 
     it("cannot be left while the project is being made", async () => {
@@ -517,7 +576,9 @@ describe("NewProjectModal in the desktop app", () => {
         expect(
             screen.getByRole("button", { name: "Creating…" }),
         ).toBeDisabled();
-        expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+        expect(cmField()).toBeDisabled();
+        expect(memorySwitch()).toBeDisabled();
+        await user.click(screen.getByRole("button", { name: "Close" }));
         await user.keyboard("{Escape}");
         expect(onClose).not.toHaveBeenCalled();
 
