@@ -143,6 +143,48 @@ test("services left by an app that was killed are ended before the next start", 
   await stopLocalStack();
 });
 
+// A process id noted by a run that was killed is in time given to another
+// program, and the service's port may by then be held by something else. The
+// two together used to be taken for the service, and the program that had
+// the process id was ended. Only the process the system names as the port's
+// listener is the service.
+test("a noted process id that another program now has is left alone, whatever holds the port", async (t) => {
+  const { PORTS } = require("./config");
+  // Not the noted process: something else that has the service's port.
+  const unrelated = spawn(process.execPath, ["-e",
+    `require("node:net").createServer(() => {}).listen(${PORTS.backend}, "127.0.0.1", () => console.log("up"))`,
+  ], { stdio: ["ignore", "pipe", "ignore"] });
+  // The program that now has the process id the killed run wrote down.
+  const bystander = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
+  t.after(() => {
+    unrelated.kill("SIGKILL");
+    bystander.kill("SIGKILL");
+  });
+  await new Promise((resolve) => unrelated.stdout.once("data", resolve));
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mike-supervisor-"));
+  const userData = path.join(tmp, "userData");
+  fs.mkdirSync(path.join(userData, "local"), { recursive: true });
+  fs.writeFileSync(path.join(userData, "local", "services.json"), JSON.stringify([
+    { name: "backend", pid: bystander.pid, port: PORTS.backend },
+  ]));
+  const originalResources = process.resourcesPath;
+  process.resourcesPath = path.join(tmp, "resources");
+  t.after(() => {
+    process.resourcesPath = originalResources;
+  });
+
+  await assert.rejects(
+    startLocalStack({ isPackaged: true, getPath: () => userData }),
+    new RegExp(`port ${PORTS.backend} \\(backend\\) is in use`),
+  );
+  // Long enough for a signal to have landed.
+  await sleep(300);
+  assert.equal(hasExited(bystander), false, "the program with the noted process id is left alone");
+  assert.equal(hasExited(unrelated), false, "so is whatever holds the port: the start says it is in the way");
+  await stopLocalStack();
+});
+
 test("LibreOffice is looked for where each system installs it", () => {
   assert.deepEqual(sofficeCandidates("darwin", {}), ["/Applications/LibreOffice.app/Contents/MacOS/soffice"]);
   assert.deepEqual(

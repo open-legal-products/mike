@@ -112,10 +112,11 @@ describe("NewProjectModal in the desktop app", () => {
         await waitFor(() => expect(onCreated).toHaveBeenCalled());
         expect(createProject).toHaveBeenCalledTimes(1);
         // Nothing the desktop server refuses: no organization, no people.
-        const sent = JSON.stringify(vi.mocked(createProject).mock.calls[0]);
-        expect(sent).not.toContain("org_id");
-        expect(sent).not.toContain("shared_with");
-        expect(sent).not.toMatch(/"visibility":"(?!private")/);
+        const [name, , , orgId, , visibility] =
+            vi.mocked(createProject).mock.calls[0];
+        expect(name).toBe("Matter");
+        expect(orgId).toBeUndefined();
+        expect(visibility ?? "private").toBe("private");
         expect(grantProjectAccess).not.toHaveBeenCalled();
     });
 });
