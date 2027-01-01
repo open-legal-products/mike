@@ -80,10 +80,14 @@ function closeTab(state, id, history = null) {
   };
 }
 
-/** Reopens the tab closed last, where it was, and brings it to the front. */
-function reopenTab(state) {
+/**
+ * Reopens the tab closed last, where it was, and brings it to the front.
+ * With `limit` tabs open already it does nothing, and the closed tab stays
+ * to be reopened later.
+ */
+function reopenTab(state, limit = Infinity) {
   const last = state.closed.at(-1);
-  if (!last) return { state, id: null };
+  if (!last || state.tabs.length >= limit) return { state, id: null };
   const { tab, nextId } = newTab(state, last);
   const tabs = [...state.tabs];
   tabs.splice(Math.min(last.index, tabs.length), 0, tab);

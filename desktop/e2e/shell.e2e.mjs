@@ -72,9 +72,6 @@ const launch = async (args, userData = profile) => {
     ],
     env: { ...process.env, MIKE_USER_DATA_DIR: userData, MIKE_FOLDER_DIR: path.join(root, "Mike"), MIKE_SERVER_URL: "" },
   });
-  // The app itself answers a page that asks about unsaved work. Playwright
-  // hears the question too and would answer it unasked, finding none open.
-  launched.context().on("dialog", (dialog) => void dialog.dismiss().catch(() => {}));
   return launched;
 };
 
@@ -276,10 +273,12 @@ try {
   await (await tabPage("/projects", origin)).getByRole("heading", { name: "Projects" }).waitFor();
 
   // Closing the window asks the same of every page, and a page that is kept
-  // keeps the window and its tabs. A page that had already gone comes back
-  // when its tab is opened.
+  // keeps the window, its tabs and every other page as it was: what Home
+  // holds, which no page would warn about, is still there.
   await row.getByRole("tab").first().click();
-  await (await tabPage("/assistant", origin)).getByRole("heading", { name: "Home" }).waitFor();
+  const keptHome = await tabPage("/assistant", origin);
+  await keptHome.getByRole("heading", { name: "Home" }).waitFor();
+  await keptHome.evaluate(() => { window.halfWritten = "a question not yet sent"; });
   await row.getByRole("tab").nth(2).click();
   await (await tabPage("/projects", origin)).locator("#draft").click();
   await answerUnsaved(1);
@@ -291,9 +290,19 @@ try {
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1);
   await expectTabs(row, ["Home", "Library", "Projects", "Chat 8", "Home"], "Projects");
   assert.deepEqual(await shownPages(), ["/projects"]);
-  await row.getByRole("tab").first().click();
-  await (await tabPage("/assistant", origin)).getByRole("heading", { name: "Home" }).waitFor();
-  assert.deepEqual(await shownPages(), ["/assistant"]);
+  assert.equal(await keptHome.evaluate(() => window.halfWritten), "a question not yet sent");
+  // Asked to close twice in a row, the person is asked once.
+  await app.evaluate(({ BrowserWindow }) => {
+    const [window] = BrowserWindow.getAllWindows();
+    window.close();
+    window.close();
+  });
+  for (let attempt = 0; attempt < 50 && (await unsavedAsked()).length < 2; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal((await unsavedAsked()).length, 2);
+  assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1);
 
   // Closing the last tab closes the window.
   await answerUnsaved(0);

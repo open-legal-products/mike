@@ -538,6 +538,7 @@ function confirmLeave(title) {
 // pages have all agreed to go.
 let quitAfterClose = false;
 let leaving = false;
+let asking = false;
 
 function createWindow() {
   const settings = loadSettings();
@@ -597,7 +598,12 @@ function createWindow() {
     // The pages are asked first, as a browser asks them: one with work that
     // is not saved can keep the window open.
     event.preventDefault();
+    // Asked to close again while the pages are still answering: one round
+    // of questions is enough.
+    if (asking) return;
+    asking = true;
     void host.leaveAll().then((left) => {
+      asking = false;
       const quit = quitAfterClose;
       quitAfterClose = false;
       if (!left || created.isDestroyed()) return;
@@ -609,6 +615,7 @@ function createWindow() {
   win.on("closed", () => {
     if (win !== created) return;
     leaving = false;
+    asking = false;
     tabs?.closeAll();
     win = null;
     tabs = null;
