@@ -33,6 +33,7 @@ import {
   safeName,
   setMikeFolder,
 } from "./localFiles.paths";
+import { listenForChosenFolders, stopListeningForChosenFolders } from "./localFiles.chosen";
 import { reconcileFolder, type ReconcileResult } from "./localFiles.reconcile";
 import { isDirectory } from "./localFiles.scan";
 import { createFolderStore, type FolderScope } from "./localFiles.store";
@@ -421,6 +422,7 @@ export function startLocalFiles(connect: () => Db): void {
   };
   state.timer = setInterval(() => void syncLocalFiles(), TICK_MS);
   state.timer.unref();
+  listenForChosenFolders();
   void syncLocalFiles({ everything: true });
 }
 
@@ -428,6 +430,7 @@ export async function stopLocalFiles(): Promise<void> {
   const current = state;
   if (!current) return;
   state = null;
+  stopListeningForChosenFolders();
   if (current.timer) clearInterval(current.timer);
   if (current.settle) clearTimeout(current.settle);
   for (const root of current.roots.values()) root.watcher?.close();
@@ -459,7 +462,8 @@ export type MoveResult =
 /**
  * Move the Mike folder, documents and all, to `parent/Mike`. Nothing is
  * watched while it moves, so the move is not mistaken for every document
- * being deleted.
+ * being deleted. `parent` is a folder the person chose (see
+ * localFiles.chosen.ts), never a path out of a request.
  */
 export async function moveMikeFolder(parent: string): Promise<MoveResult> {
   const current = state;
@@ -468,7 +472,10 @@ export async function moveMikeFolder(parent: string): Promise<MoveResult> {
   const to = path.join(path.resolve(parent), path.basename(from));
   if (nameKey(to) === nameKey(from)) return { ok: false, reason: "same" };
   if (isInside(to, from)) return { ok: false, reason: "inside" };
-  if (await isDirectory(to)) {
+  // Something is there already: only an empty folder gives way to the move.
+  const there = await fs.lstat(to).catch(() => null);
+  if (there && !there.isDirectory()) return { ok: false, reason: "not_empty" };
+  if (there) {
     const entries = await fs.readdir(to).catch(() => ["?"]);
     if (entries.length > 0) return { ok: false, reason: "not_empty" };
   }
@@ -482,7 +489,11 @@ export async function moveMikeFolder(parent: string): Promise<MoveResult> {
   const moved = (async () => {
     try {
       await fs.mkdir(path.dirname(to), { recursive: true });
-      await fs.rm(to, { recursive: true, force: true });
+      // Remove the empty folder, and nothing else: one filled since the
+      // check above stops the move.
+      await fs.rmdir(to).catch((error: NodeJS.ErrnoException) => {
+        if (error?.code !== "ENOENT") throw error;
+      });
       try {
         await fs.rename(from, to);
       } catch (error) {
