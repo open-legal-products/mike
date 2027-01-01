@@ -248,7 +248,24 @@ try {
   await expectTabs(row, ["Home", "Library", "Projects", "Chat 8", "Home"], "Chat 8");
   assert.equal(await chat.getByRole("heading", { name: "Chat 8" }).isVisible(), true);
 
-  // Closing a tab, and bringing it back with its history.
+  // A page that has stopped responding cannot say whether its work is
+  // saved, so the person is asked about that too, and Cancel keeps the tab.
+  await chat.evaluate(() => {
+    setTimeout(() => {
+      const until = Date.now() + 10_000;
+      while (Date.now() < until);
+    }, 50);
+  });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await row.getByRole("button", { name: "Close Chat 8" }).click();
+  for (let attempt = 0; attempt < 80 && (await unsavedAsked()).length < 2; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.equal((await unsavedAsked())[1], "“Chat 8” is not responding.");
+  await expectTabs(row, ["Home", "Library", "Projects", "Chat 8", "Home"], "Chat 8");
+
+  // Closing a tab, whatever its page says, and bringing it back with its
+  // history.
   await answerUnsaved(0);
   await row.getByRole("button", { name: "Close Chat 8" }).click();
   await expectTabs(row, ["Home", "Library", "Projects", "Home"], "Home");
@@ -304,20 +321,29 @@ try {
   assert.equal((await unsavedAsked()).length, 2);
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1);
 
-  // Closing the last tab closes the window.
+  // Closing the last tab closes the window. On macOS the app stays open
+  // without one; elsewhere it quits with its last window, and must quit
+  // cleanly.
   await answerUnsaved(0);
+  const quit = new Promise((resolve) => {
+    app.process().once("exit", (code, signal) => resolve({ code, signal }));
+  });
   for (let remaining = 5; remaining > 0; remaining -= 1) await menu("close-tab");
-  await assert.doesNotReject(app.evaluate(async ({ BrowserWindow }) => {
-    for (let attempt = 0; attempt < 50 && BrowserWindow.getAllWindows().length > 0; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    if (BrowserWindow.getAllWindows().length > 0) throw new Error("the window stayed open");
-  }).catch((error) => {
-    // Outside macOS the app quits with its last window, and the question
-    // is cut off with it.
-    if (!/closed|destroyed|Target/i.test(String(error))) throw error;
-  }));
-  await app.close().catch(() => {});
+  if (process.platform === "darwin") {
+    await app.evaluate(async ({ BrowserWindow }) => {
+      for (let attempt = 0; attempt < 50 && BrowserWindow.getAllWindows().length > 0; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      if (BrowserWindow.getAllWindows().length > 0) throw new Error("the window stayed open");
+    });
+    await app.close();
+  } else {
+    const ended = await Promise.race([
+      quit,
+      new Promise((resolve) => setTimeout(resolve, 15_000, "the app was still running")),
+    ]);
+    assert.deepEqual(ended, { code: 0, signal: null });
+  }
 
   // Tabs saved against another server are not brought back against this one.
   const elsewhere = path.join(root, "elsewhere");

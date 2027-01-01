@@ -521,13 +521,16 @@ function tabsChanged() {
   pushState();
 }
 
-// A page says it has work that is not saved, and is about to be unloaded.
-function confirmLeave(title) {
+// A page is about to be closed and says it has work that is not saved, or
+// has stopped responding and cannot say.
+function confirmLeave(title, { responding }) {
   if (!win) return true;
+  const tab = title ? `“${title}”` : "This tab";
   const choice = dialog.showMessageBoxSync(win, {
     type: "warning",
-    message: title ? `“${title}” has changes that are not saved yet.` : "This tab has changes that are not saved yet.",
-    buttons: ["Discard Changes", "Cancel"],
+    message: responding ? `${tab} has changes that are not saved yet.` : `${tab} is not responding.`,
+    ...(responding ? {} : { detail: "Closing it loses any changes that are not saved yet." }),
+    buttons: [responding ? "Discard Changes" : "Close Anyway", "Cancel"],
     defaultId: 1,
     cancelId: 1,
   });

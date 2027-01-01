@@ -24,12 +24,12 @@ const { pageBounds } = require("./layout");
  * @param {() => void} options.onChange called whenever the row would look different
  * @param {() => void} options.onEmpty  the last tab was closed
  * @param {(id: number) => void} options.onLoadFailed a tab's page could not be loaded
- * @param {(title: string) => boolean} options.confirmLeave
- *   a page has work that is not saved; true when the person lets it go
+ * @param {(title: string, page: { responding: boolean }) => boolean} options.confirmLeave
+ *   a page has work that is not saved, or does not answer; true when the
+ *   person lets it go
  */
-// How long a page is given to say whether it has unsaved work: one that has
-// stopped responding would otherwise keep its tab, and the window, open for
-// good.
+// How long a page is given to say whether it has unsaved work. One that
+// has not answered by then has stopped responding, and the person decides.
 const UNSAVED_WAIT_MS = 3_000;
 
 // Asks a page whether it has work that is not saved, without unloading it:
@@ -155,7 +155,7 @@ function createTabHost({ win, preload, origin, homePath, configure, onChange, on
     // closing asks through mayLeave, before any page is unloaded.)
     contents.on("will-prevent-unload", (event) => {
       const tab = state.tabs.find((candidate) => candidate.id === id);
-      if (confirmLeave(tab?.title ?? "")) event.preventDefault();
+      if (confirmLeave(tab?.title ?? "", { responding: true })) event.preventDefault();
     });
     win.contentView.addChildView(view);
   }
@@ -173,38 +173,55 @@ function createTabHost({ win, preload, origin, homePath, configure, onChange, on
     });
   }
 
-  async function hasUnsavedWork(contents) {
-    // A page that has crashed, or has yet to load, holds nothing.
-    if (contents.isDestroyed() || contents.isCrashed() || contents.isLoadingMainFrame()) return false;
+  /**
+   * What a page says of its work: "saved", "unsaved", or "silent" when it
+   * gave no answer in time. A page that has crashed holds nothing. The
+   * question goes to the document the tab holds now, also while its next
+   * one is on the way.
+   */
+  async function workOf(contents) {
+    if (contents.isDestroyed() || contents.isCrashed()) return "saved";
     let timer;
     try {
       return await Promise.race([
-        contents.executeJavaScript(HAS_UNSAVED_WORK).then(Boolean),
+        contents.mainFrame.executeJavaScript(HAS_UNSAVED_WORK).then((unsaved) => (unsaved ? "unsaved" : "saved")),
         new Promise((resolve) => {
-          timer = setTimeout(resolve, UNSAVED_WAIT_MS, false);
+          timer = setTimeout(resolve, UNSAVED_WAIT_MS, "silent");
         }),
       ]);
     } catch {
-      return false;
+      // The page went while it was being asked.
+      return "saved";
     } finally {
       clearTimeout(timer);
     }
   }
 
+  /** The work of a tab's page; a tab with no page loaded holds nothing. */
+  function workOfTab(id) {
+    const contents = records.get(id)?.view?.webContents;
+    return contents ? workOf(contents) : Promise.resolve("saved");
+  }
+
   /**
-   * Whether a tab's page may be closed: yes, unless it has work that is not
-   * saved and the person keeps it. Nothing is unloaded here. The tab is
-   * brought forward before the person is asked, so they see what about.
+   * Asks the person about a tab whose page has unsaved work, or gave no
+   * answer: true when they let it go. The tab is brought forward first, so
+   * they see what about.
    */
-  async function mayLeave(id) {
-    const record = records.get(id);
-    const contents = record?.view?.webContents;
-    if (!contents) return true;
-    if (!(await hasUnsavedWork(contents))) return true;
-    if (records.get(id) !== record || win.isDestroyed()) return true;
+  function letGo(id, work) {
+    if (!records.has(id) || win.isDestroyed()) return true;
     activate(id);
     const tab = state.tabs.find((candidate) => candidate.id === id);
-    return confirmLeave(tab?.title ?? "");
+    return confirmLeave(tab?.title ?? "", { responding: work !== "silent" });
+  }
+
+  /**
+   * Whether a tab's page may be closed: yes, unless it has work that is not
+   * saved, or cannot say, and the person keeps it. Nothing is unloaded here.
+   */
+  async function mayLeave(id) {
+    const work = await workOfTab(id);
+    return work === "saved" || letGo(id, work);
   }
 
   function open({ url = new URL(homePath, origin()).href, title, icon, history = null, beside = null, background = false } = {}) {
@@ -406,16 +423,26 @@ function createTabHost({ win, preload, origin, homePath, configure, onChange, on
   /**
    * Before the window goes, every page is asked whether it may: false as
    * soon as the person keeps one. No page is unloaded until all of them may
-   * go, so keeping the window keeps every page as it was. A tab opened
-   * while the others were being asked is asked too.
+   * go, so keeping the window keeps every page as it was.
+   *
+   * The pages are asked together, and asked again until a round finds
+   * nothing new: a tab opened meanwhile, or a page that was edited after it
+   * had answered, is asked before the window goes. A tab the person has let
+   * go is not asked about twice.
    */
   async function leaveAll() {
-    const asked = new Set();
+    const letGoOf = new Set();
     for (;;) {
-      const next = state.tabs.find((tab) => !asked.has(tab.id));
-      if (!next) return true;
-      asked.add(next.id);
-      if (!(await mayLeave(next.id))) return false;
+      const ids = state.tabs.map((tab) => tab.id).filter((id) => !letGoOf.has(id));
+      const works = await Promise.all(ids.map(workOfTab));
+      let quiet = state.tabs.every((tab) => letGoOf.has(tab.id) || ids.includes(tab.id));
+      for (const [index, id] of ids.entries()) {
+        if (works[index] === "saved") continue;
+        if (!letGo(id, works[index])) return false;
+        letGoOf.add(id);
+        quiet = false;
+      }
+      if (quiet) return true;
     }
   }
 
