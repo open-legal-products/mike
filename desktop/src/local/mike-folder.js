@@ -14,7 +14,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const FOLDER_NAME = "Mike";
-const PARTS = ["Library", "Projects", "Exports"];
+// The parts the shell makes. The Library is the backend's to make.
+const PARTS = ["Projects", "Exports"];
 
 // Where the folder is: where it was moved to, else ~/Mike. MIKE_FOLDER_DIR
 // is a test seam, honoured only alongside the relocated user data directory
@@ -28,16 +29,16 @@ function mikeFolderPath({ settings = {}, home, env = process.env }) {
   return path.join(home, FOLDER_NAME);
 }
 
-// Make the folder and its three parts. Existing folders, and whatever is in
-// them, are left as they are.
+// Make the folder, with its Projects and Exports. Existing folders, and
+// whatever is in them, are left as they are.
 //
-// The Library is made only together with the folder itself. In a Mike folder
-// that is already there, a Library that is not was renamed or moved by the
-// person, and an empty one made in its place would read as every document in
-// it deleted. The backend makes it again once nothing is recorded in it.
+// The Library is not made here. A Library that is not there may have been
+// renamed or moved by the person, alone or with the whole Mike folder, and an
+// empty one made in its place would read as every document in it deleted.
+// Only the backend knows whether any document is recorded in it, so the
+// backend makes it: on a first start, and whenever nothing is recorded there.
 function ensureMikeFolder(folder) {
-  const parts = fs.existsSync(folder) ? PARTS.filter((part) => part !== "Library") : PARTS;
-  for (const part of parts) fs.mkdirSync(path.join(folder, part), { recursive: true });
+  for (const part of PARTS) fs.mkdirSync(path.join(folder, part), { recursive: true });
   return folder;
 }
 

@@ -99,6 +99,27 @@ describe("copying the Mike folder to another disk", () => {
     expect(await fs.readFile(path.join(to, "Library", "Theirs.pdf"), "utf8")).toBe("someone else's");
   });
 
+  // The copy was taken before the save, and the original is removed once
+  // the copy is made: the save would be lost. The move is given up instead.
+  it("gives up, keeping the original, when a file was saved in it while it was copied", async () => {
+    const from = await tree();
+    const to = path.join(base, "disk", "Mike");
+    await fs.mkdir(path.dirname(to));
+    const lease = path.join(from, "Library", "Leases", "Lease.pdf");
+    const cp = fs.cp.bind(fs);
+    const spy = vi.spyOn(fs, "cp").mockImplementation(async (source, target, options) => {
+      await cp(source, target, options);
+      await fs.writeFile(lease, "the lease, as amended today");
+    });
+    try {
+      await expect(copyAcross(from, to)).rejects.toThrow("changed while it was copied");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await fs.readFile(lease, "utf8")).toBe("the lease, as amended today");
+    expect(await fs.readdir(path.dirname(to))).toEqual([]);
+  });
+
   it("clears away half a copy, which is its own", async () => {
     const from = await tree();
     const to = path.join(base, "disk", "Mike");

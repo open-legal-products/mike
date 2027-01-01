@@ -24,11 +24,15 @@ test("tests can put the folder elsewhere, and nothing else can", () => {
   assert.equal(mikeFolderPath({ home, env: { MIKE_FOLDER_DIR: elsewhere } }), path.join(home, "Mike"));
 });
 
-test("a new Mike folder is made with its three parts", () => {
+// The Mike folder may be new, or the person may have moved the one they had
+// while the app was shut. The shell cannot tell, and an empty Library in a
+// folder made in its place would read as every document in it deleted: the
+// Library is left to the backend, which knows what is recorded in it.
+test("a Mike folder that is not there is made without a Library", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mike-folder-"));
   try {
     const folder = ensureMikeFolder(path.join(dir, "Mike"));
-    assert.deepEqual(fs.readdirSync(folder).sort(), ["Exports", "Library", "Projects"]);
+    assert.deepEqual(fs.readdirSync(folder).sort(), ["Exports", "Projects"]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

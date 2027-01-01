@@ -356,16 +356,27 @@ describe("what is on disk shows in the app", () => {
       .map((letter) => (letter === letter.toLowerCase() ? letter.toUpperCase() : letter.toLowerCase()))
       .join("");
     const beside = path.join(path.dirname(root), flipped);
-    if ((await fs.readdir(path.dirname(root))).includes(flipped) || flipped === path.basename(root)) return;
+    // Something answers to that name already: another entry, or the folder
+    // itself on a disk that folds case, where there is nothing to stand in for.
+    if (flipped === path.basename(root) || (await fs.lstat(beside).catch(() => null))) return;
     await fs.symlink(root, beside, "dir");
     try {
-      if (!(await fs.lstat(beside)).isSymbolicLink()) return; // The disk folds case itself.
       expect(await foldsCase(root)).toBe(true); // Nothing inside to ask with: the parent's answer.
       await write("Lease.pdf", "one");
       expect(await foldsCase(root)).toBe(false);
     } finally {
       await fs.rm(beside, { force: true });
     }
+  });
+
+  // Two names of one file (a hard link) are two entries, not one file that
+  // answers to both spellings.
+  it("does not take two names of one file for a disk that folds capitals", async () => {
+    await write("0Probe.pdf", "one");
+    const twin = path.join(root, "0pROBE.PDF");
+    if (await fs.lstat(twin).catch(() => null)) return; // The disk folds case itself.
+    await fs.link(path.join(root, "0Probe.pdf"), twin);
+    expect(await foldsCase(root)).toBe(false);
   });
 
   it("says when a folder was made or removed on disk and nothing else changed", async () => {

@@ -150,12 +150,23 @@ export async function presence(target: string): Promise<"file" | "folder" | "oth
  */
 export async function foldsCase(dir: string): Promise<boolean> {
   const names = await fs.readdir(dir).catch(() => [] as string[]);
+  const listed = new Set(names);
   for (const name of names) {
+    // Both spellings listed are two entries, whatever else they share (two
+    // names of one file, by a hard link): a folder that folds case lists one.
+    if (otherCase(name) !== name && listed.has(otherCase(name))) return false;
     const inside = await oneUnderEitherCase(dir, name, fs.lstat);
     if (inside !== null) return inside;
   }
   const usual = process.platform === "darwin" || process.platform === "win32";
   return (await oneUnderEitherCase(path.dirname(dir), path.basename(dir), fs.stat)) ?? usual;
+}
+
+/** A name with its capitals made small letters and its small letters capitals. */
+function otherCase(name: string): string {
+  return [...name]
+    .map((letter) => (letter === letter.toLowerCase() ? letter.toUpperCase() : letter.toLowerCase()))
+    .join("");
 }
 
 /**
@@ -168,9 +179,7 @@ async function oneUnderEitherCase(
   name: string,
   look: (target: string) => Promise<{ dev: number; ino: number }>,
 ): Promise<boolean | null> {
-  const flipped = [...name]
-    .map((letter) => (letter === letter.toLowerCase() ? letter.toUpperCase() : letter.toLowerCase()))
-    .join("");
+  const flipped = otherCase(name);
   if (flipped === name) return null;
   try {
     const [own, other] = await Promise.all([look(path.join(parent, name)), look(path.join(parent, flipped))]);

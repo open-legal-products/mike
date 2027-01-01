@@ -18,6 +18,7 @@ import {
   updateDocumentVersion,
 } from "../documents/documents.service";
 import type { DocumentRow, FilePlace, FolderRow, Store } from "./localFiles.reconcile";
+import { documentTypeOf } from "./localFiles.paths";
 import { fileStamp } from "./localFiles.scan";
 
 export type FolderScope =
@@ -314,9 +315,14 @@ export function createFolderStore(db: Db, scope: FolderScope): Store {
     async contentsChanged(document, place) {
       const info = held.get(document.id);
       if (info?.fileVersionId) {
+        // A PDF made of the file for showing it (kept for .doc and .ppt)
+        // was made of what the file said before: without it the preview is
+        // made again of what the file says now. A PDF is its own.
+        const ownPdf = documentTypeOf(place.localPath) === "pdf";
         const { error } = await updateDocumentVersion(db, document.id, info.fileVersionId, {
           content_sha256: place.sha256,
           size_bytes: place.size <= 2_147_483_647 ? place.size : null,
+          ...(ownPdf ? {} : { pdf_storage_path: null }),
         });
         if (error) throw new StoreError("record new contents", error);
       }
