@@ -7,8 +7,14 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "@/app/components/shared/types";
+import { reportError } from "@/app/lib/errorReporting";
 import { listProjectIds, listProjectsPage } from "@/app/lib/mikeApi";
 import { usePaginatedProjects } from "./usePaginatedProjects";
+
+vi.mock("@/app/lib/errorReporting", async (original) => ({
+    ...(await original<typeof import("@/app/lib/errorReporting")>()),
+    reportError: vi.fn(),
+}));
 
 vi.mock("@/app/lib/mikeApi", () => ({
     listProjectsPage: vi.fn(),
@@ -148,6 +154,88 @@ describe("usePaginatedProjects and the app's other tabs", () => {
         expect(result.current.projects).toHaveLength(30);
         expect(result.current.error).toBeNull();
         expect(result.current.hasMore).toBe(true);
+    });
+
+    it("reports a fault from that read, which nothing on screen shows", async () => {
+        const { result } = renderList();
+        await waitFor(() => expect(result.current.projects).toHaveLength(30));
+
+        // An answer that could not be read: nobody else has reported it.
+        const unreadable = new SyntaxError("Unexpected token < in JSON");
+        listProjectsPageMock.mockRejectedValueOnce(unreadable);
+        announceFromAnotherTab();
+
+        await waitFor(() =>
+            expect(vi.mocked(reportError)).toHaveBeenCalledWith(
+                unreadable,
+                expect.objectContaining({
+                    tags: expect.objectContaining({ operation: "projects.list" }),
+                }),
+            ),
+        );
+        expect(result.current.projects).toHaveLength(30);
+        expect(result.current.error).toBeNull();
+    });
+
+    /** The next read of the list waits until the test answers it. */
+    function holdNextRead() {
+        let answer!: (rows: Project[]) => void;
+        listProjectsPageMock.mockImplementationOnce(
+            () => new Promise((resolve) => { answer = resolve; }),
+        );
+        return (rows: Project[]) => answer(rows);
+    }
+
+    it("does not bring back a project deleted here while that read was on its way", async () => {
+        const { result } = renderList();
+        await waitFor(() => expect(result.current.projects).toHaveLength(30));
+        const beforeDelete = rows.slice(0, 31);
+
+        // The read starts, the project is deleted here, and then the read
+        // answers with the list as it was before the delete.
+        listProjectsPageMock.mockClear();
+        const answer = holdNextRead();
+        announceFromAnotherTab();
+        await waitFor(() => expect(listProjectsPageMock).toHaveBeenCalledTimes(1));
+        act(() => {
+            result.current.setProjects((current) =>
+                current.filter((candidate) => candidate.id !== "row-3"),
+            );
+        });
+        expect(result.current.projects).toHaveLength(29);
+        await act(async () => answer(beforeDelete));
+
+        expect(result.current.projects).toHaveLength(29);
+        expect(result.current.projects.map((row) => row.id)).not.toContain("row-3");
+
+        // Put back by the screen (its delete failed), it counts again.
+        act(() => {
+            result.current.setProjects((current) => [project("row-3"), ...current]);
+        });
+        announceFromAnotherTab();
+        await waitFor(() => expect(listProjectsPageMock).toHaveBeenCalledTimes(2));
+        await act(async () => {});
+        expect(result.current.projects.map((row) => row.id)).toContain("row-3");
+    });
+
+    it("holds the next page until that read has landed", async () => {
+        const { result } = renderList();
+        await waitFor(() => expect(result.current.projects).toHaveLength(30));
+
+        listProjectsPageMock.mockClear();
+        const answer = holdNextRead();
+        announceFromAnotherTab();
+        await waitFor(() => expect(listProjectsPageMock).toHaveBeenCalledTimes(1));
+
+        // Asked for while the first page is being read again: a page added
+        // now would be replaced by that read, and leave a hole behind it.
+        await act(() => result.current.loadMore());
+        expect(listProjectsPageMock).toHaveBeenCalledTimes(1);
+
+        await act(async () => answer(rows.slice(0, 31)));
+        await act(() => result.current.loadMore());
+        expect(listProjectsPageMock).toHaveBeenCalledTimes(2);
+        expect(result.current.projects).toHaveLength(45);
     });
 
     it("starts over, not in place, when the query changed since the rows were read", async () => {

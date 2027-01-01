@@ -7,6 +7,12 @@ const { createChat, listChats } = vi.hoisted(() => ({
     listChats: vi.fn(),
 }));
 
+const { reportError } = vi.hoisted(() => ({ reportError: vi.fn() }));
+vi.mock("@/app/lib/errorReporting", async (original) => ({
+    ...(await original<typeof import("@/app/lib/errorReporting")>()),
+    reportError: (...args: unknown[]) => reportError(...args),
+}));
+
 vi.mock("@/app/lib/mikeApi", () => ({
     createChat: (...args: unknown[]) => createChat(...args),
     listChats: (...args: unknown[]) => listChats(...args),
@@ -221,6 +227,58 @@ describe("ChatHistoryProvider and the app's other tabs", () => {
         await waitFor(() => expect(listChats.mock.settledResults[0].type).toBe("rejected"));
         expect(ids()).toHaveLength(5);
         expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("reports a fault from that read, which nothing on screen shows", async () => {
+        listChats.mockResolvedValueOnce(Array.from({ length: 5 }, (_, index) => chat(index)));
+        render(<ChatHistoryProvider><ListProbe /></ChatHistoryProvider>);
+        await waitFor(() => expect(ids()).toHaveLength(5));
+
+        // An answer that could not be read: nobody else has reported it.
+        const unreadable = new SyntaxError("Unexpected token < in JSON");
+        listChats.mockRejectedValueOnce(unreadable);
+        announceFromAnotherTab();
+
+        await waitFor(() =>
+            expect(reportError).toHaveBeenCalledWith(
+                unreadable,
+                expect.objectContaining({
+                    tags: expect.objectContaining({ operation: "chat.history" }),
+                }),
+            ),
+        );
+        expect(ids()).toHaveLength(5);
+    });
+
+    it("reads the list again when a change arrived before the first read did", async () => {
+        // The first read was answered before the other tab's change, and
+        // arrives after the announcement of it.
+        let answerFirst!: (rows: unknown[]) => void;
+        listChats.mockImplementationOnce(
+            () => new Promise((resolve) => { answerFirst = resolve; }),
+        );
+        listChats.mockResolvedValueOnce([chat(0), chat(1), chat(2)]);
+        render(<ChatHistoryProvider><ListProbe /></ChatHistoryProvider>);
+        await waitFor(() => expect(listChats).toHaveBeenCalledTimes(1));
+        // A listener of the test's own says when the announcement has
+        // been delivered.
+        const delivered = new Promise<void>((resolve) => {
+            const listening = new BroadcastChannel("mike:changes");
+            listening.onmessage = () => {
+                listening.close();
+                resolve();
+            };
+        });
+        announceFromAnotherTab();
+        await delivered;
+        // Longer than the pause in which announcements are gathered.
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        expect(listChats).toHaveBeenCalledTimes(1);
+
+        answerFirst([chat(1), chat(2)]);
+
+        await waitFor(() => expect(ids()).toEqual(["c0", "c1", "c2"]));
+        expect(listChats).toHaveBeenCalledTimes(2);
     });
 
     it("does not bring back a chat deleted while the read was on its way", async () => {

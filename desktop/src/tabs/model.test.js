@@ -80,6 +80,15 @@ test("the tab closed last reopens where it was, in front, with its history", () 
   assert.equal(reopenTab(reopened.state).id, null, "nothing more to reopen");
 });
 
+test("at the limit a closed tab is not reopened, and is kept for later", () => {
+  const { state, ids } = three();
+  const closed = closeTab(state, ids[0]);
+  const full = reopenTab(closed, 2);
+  assert.equal(full.id, null);
+  assert.equal(full.state, closed, "the closed tab is still there to reopen");
+  assert.deepEqual(urls(reopenTab(full.state, 3).state), ["/a", "/b", "/c"]);
+});
+
 test("only the most recent closed tabs are remembered", () => {
   let state = createTabs();
   for (let n = 0; n < MAX_CLOSED + 5; n++) {
