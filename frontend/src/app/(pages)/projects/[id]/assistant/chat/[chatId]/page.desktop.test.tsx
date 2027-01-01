@@ -127,16 +127,25 @@ vi.mock("@/app/components/projects/ProjectExplorer", () => ({
     ProjectExplorer: ({
         documents,
         onDocClick,
+        onDeleteDoc,
     }: {
         documents: Document[];
         onDocClick: (doc: Document) => void;
+        onDeleteDoc?: (id: string) => void;
     }) => (
-        <button
-            data-folder={documents[0]?.folder_id ?? "root"}
-            onClick={() => onDocClick(documents[0])}
-        >
-            Open draft
-        </button>
+        <>
+            <button
+                data-folder={documents[0]?.folder_id ?? "root"}
+                onClick={() => onDocClick(documents[0])}
+            >
+                Open draft
+            </button>
+            {documents.map((document) => (
+                <button key={document.id} onClick={() => onDeleteDoc?.(document.id)}>
+                    Delete {document.filename} from the list
+                </button>
+            ))}
+        </>
     ),
 }));
 vi.mock("@/app/components/assistant/ChatInput", () => ({
@@ -326,15 +335,15 @@ describe("the project's chat page in the desktop app", () => {
         });
         expect(within(dialog).queryByText(/cannot be undone/)).toBeNull();
         // It has only the one version, so there is nothing more to say.
-        expect(within(dialog).queryByText(/earlier versions/)).toBeNull();
+        expect(within(dialog).queryByText(/other versions/)).toBeNull();
         expect(state.deleteDocument).not.toHaveBeenCalled();
         fireEvent.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
         await waitFor(() => expect(state.deleteDocument).toHaveBeenCalledWith("doc1"));
     });
 
-    // The file can be put back from the Trash; the earlier versions Mike
+    // The file can be put back from the Trash; the other versions Mike
     // kept of it cannot.
-    it("says that earlier versions are deleted when the document has some", async () => {
+    it("says that other versions are deleted when the document has some", async () => {
         vi.mocked(getProject).mockResolvedValueOnce({
             id: "p1",
             name: "Matter",
@@ -357,7 +366,7 @@ describe("the project's chat page in the desktop app", () => {
         const dialog = await screen.findByRole("dialog", {
             name: "Move Draft.docx to the Trash?",
         });
-        expect(within(dialog).getByText("Its earlier versions are deleted.")).toBeVisible();
+        expect(within(dialog).getByText("Its other versions are deleted.")).toBeVisible();
     });
 
     // An edit that was not finished leaves a later version behind the one
@@ -375,7 +384,7 @@ describe("the project's chat page in the desktop app", () => {
             "the versions cannot be counted",
             () => vi.mocked(listDocumentVersions).mockRejectedValueOnce(new Error("offline")),
         ],
-    ])("says that earlier versions are deleted when %s", async (_, arrange) => {
+    ])("says that other versions are deleted when %s", async (_, arrange) => {
         state.getDocument.mockResolvedValue({
             id: "doc1",
             filename: "Draft.docx",
@@ -395,7 +404,88 @@ describe("the project's chat page in the desktop app", () => {
             name: "Move Draft.docx to the Trash?",
         });
         expect(listDocumentVersions).toHaveBeenCalledWith("doc1");
-        expect(within(dialog).getByText("Its earlier versions are deleted.")).toBeVisible();
+        expect(within(dialog).getByText("Its other versions are deleted.")).toBeVisible();
+    });
+
+    // The versions are looked up before the question is asked, so an
+    // earlier request can answer after a later one.
+    it("asks about the document asked for last, whichever lookup answers last", async () => {
+        vi.mocked(getProject).mockResolvedValueOnce({
+            id: "p1",
+            name: "Matter",
+            access_role: "owner",
+            documents: [
+                { id: "doc1", filename: "Draft.docx" },
+                { id: "doc2", filename: "Note.docx" },
+            ],
+            folders: [],
+        } as never);
+        await renderWorkspace();
+        let answerDraft: (list: unknown) => void = () => {};
+        vi.mocked(listDocumentVersions).mockReturnValueOnce(
+            new Promise((resolve) => {
+                answerDraft = resolve;
+            }) as never,
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Delete Draft.docx from the list" }));
+        fireEvent.click(screen.getByRole("button", { name: "Delete Note.docx from the list" }));
+        await screen.findByRole("dialog", { name: "Move Note.docx to the Trash?" });
+
+        await act(async () => {
+            answerDraft({ current_version_id: "v1", versions: [{ id: "v1" }] });
+        });
+
+        expect(screen.getByRole("dialog", { name: "Move Note.docx to the Trash?" })).toBeVisible();
+        expect(screen.queryByRole("dialog", { name: "Move Draft.docx to the Trash?" })).toBeNull();
+    });
+
+    // A reload asked for before an upload finished does not know of the
+    // uploaded document, and must not take it off the list.
+    it("keeps an uploaded document when a reload asked for earlier answers after it", async () => {
+        const listed = {
+            id: "p1",
+            name: "Matter",
+            access_role: "owner",
+            folders: [],
+        };
+        const draft = { id: "doc1", filename: "Draft.docx" };
+        const budget = { id: "uploaded-excel", filename: "Budget.xlsx", file_type: "xlsx", status: "ready" };
+        await renderWorkspace();
+        const loads = vi.mocked(getProject).mock.calls.length;
+        let answerEarlier: (project: unknown) => void = () => {};
+        vi.mocked(getProject)
+            .mockReturnValueOnce(
+                new Promise((resolve) => {
+                    answerEarlier = resolve;
+                }) as never,
+            )
+            .mockResolvedValueOnce({ ...listed, documents: [draft, budget] } as never);
+        state.uploadProjectDocuments.mockResolvedValueOnce([
+            { status: "completed", result: budget },
+        ]);
+        await act(async () => watch.changed());
+
+        fireEvent.drop(screen.getByRole("region", { name: "Document viewer" }), {
+            dataTransfer: {
+                types: ["Files"],
+                files: [new File(["data"], "Budget.xlsx")],
+                items: [],
+                getData: () => "",
+            },
+        });
+        expect(
+            await screen.findByRole("button", { name: "Delete Budget.xlsx from the list" }),
+        ).toBeVisible();
+        // The earlier reload is asked again, now that it is out of date.
+        await waitFor(() => expect(getProject).toHaveBeenCalledTimes(loads + 2));
+
+        await act(async () => {
+            answerEarlier({ ...listed, documents: [draft] });
+        });
+
+        expect(
+            screen.getByRole("button", { name: "Delete Budget.xlsx from the list" }),
+        ).toBeVisible();
     });
 
     it("offers Show in Finder for the open document, not Download", async () => {

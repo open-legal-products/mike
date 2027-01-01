@@ -69,15 +69,16 @@ export function moveDocumentsToTrashQuestion(filenames: readonly string[]): stri
 }
 
 /**
- * Desktop: what the Trash does not keep. A document's file can be put back
- * from the Trash; the earlier versions Mike kept of it cannot. Said only
- * where there are, or may be, earlier versions to lose.
+ * Desktop: what the Trash does not keep. The file that was in the folder
+ * can be put back from the Trash; the other versions Mike kept of the
+ * document cannot. "Other", not "earlier": the file is not always the
+ * newest version. Said only where there are, or may be, versions to lose.
  */
-export const EARLIER_VERSIONS_DELETED = {
-    document: "Its earlier versions are deleted.",
-    documents: "Their earlier versions are deleted.",
-    folder: "Earlier versions of its documents are deleted.",
-    folders: "The documents in the folders go with them, and their earlier versions are deleted.",
+export const OTHER_VERSIONS_DELETED = {
+    document: "Its other versions are deleted.",
+    documents: "Their other versions are deleted.",
+    folder: "Other versions of its documents are deleted.",
+    folders: "The documents in the folders go with them, and their other versions are deleted.",
 } as const;
 
 /**

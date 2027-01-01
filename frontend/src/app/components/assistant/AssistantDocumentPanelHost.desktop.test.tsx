@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PanelDocument } from "../shared/types";
@@ -18,6 +18,7 @@ const { deleteDocument, getDocument, listDocumentVersions } = vi.hoisted(() => (
     listDocumentVersions: vi.fn(),
 }));
 vi.mock("@/app/lib/mikeApi", () => ({
+    MikeApiError: class MikeApiError extends Error {},
     deleteDocument,
     getDocument,
     listDocumentVersions,
@@ -35,6 +36,13 @@ const lease = {
     metadata: [],
 } as unknown as PanelDocument;
 
+const note = {
+    document_id: "doc-2",
+    title: "Note.docx",
+    type: "docx",
+    metadata: [],
+} as unknown as PanelDocument;
+
 // The panel itself is not under test: only the Delete its tab actions ask for.
 vi.mock("./AssistantSidePanel", () => ({
     AssistantSidePanel: ({
@@ -42,9 +50,14 @@ vi.mock("./AssistantSidePanel", () => ({
     }: {
         documentActions: (document: PanelDocument) => { onDelete?: () => void };
     }) => (
-        <button type="button" onClick={() => documentActions(lease).onDelete?.()}>
-            Delete file
-        </button>
+        <>
+            <button type="button" onClick={() => documentActions(lease).onDelete?.()}>
+                Delete file
+            </button>
+            <button type="button" onClick={() => documentActions(note).onDelete?.()}>
+                Delete the note
+            </button>
+        </>
     ),
 }));
 
@@ -92,9 +105,9 @@ describe("AssistantDocumentPanelHost in the desktop app", () => {
         await waitFor(() => expect(setTabs).toHaveBeenCalled());
     });
 
-    // The file can be put back from the Trash. The earlier versions Mike
+    // The file can be put back from the Trash. The other versions Mike
     // kept of it cannot, and the question says so when there are any.
-    it("says that the document's earlier versions are deleted, when it has some", async () => {
+    it("says that the document's other versions are deleted, when it has some", async () => {
         const user = userEvent.setup();
         getDocument.mockResolvedValue({
             id: "doc-1",
@@ -108,7 +121,7 @@ describe("AssistantDocumentPanelHost in the desktop app", () => {
         const dialog = await screen.findByRole("dialog", {
             name: "Move Lease.pdf to the Trash?",
         });
-        expect(within(dialog).getByText("Its earlier versions are deleted.")).toBeVisible();
+        expect(within(dialog).getByText("Its other versions are deleted.")).toBeVisible();
     });
 
     it("says nothing of versions for a document that has only the one", async () => {
@@ -125,7 +138,7 @@ describe("AssistantDocumentPanelHost in the desktop app", () => {
         const dialog = await screen.findByRole("dialog", {
             name: "Move Lease.pdf to the Trash?",
         });
-        expect(within(dialog).queryByText(/earlier versions/)).toBeNull();
+        expect(within(dialog).queryByText(/other versions/)).toBeNull();
     });
 
     // An edit that was not finished leaves a later version behind the one
@@ -149,7 +162,7 @@ describe("AssistantDocumentPanelHost in the desktop app", () => {
             name: "Move Lease.pdf to the Trash?",
         });
         expect(listDocumentVersions).toHaveBeenCalledWith("doc-1");
-        expect(within(dialog).getByText("Its earlier versions are deleted.")).toBeVisible();
+        expect(within(dialog).getByText("Its other versions are deleted.")).toBeVisible();
     });
 
     it("says so when the versions cannot be counted", async () => {
@@ -162,7 +175,56 @@ describe("AssistantDocumentPanelHost in the desktop app", () => {
         const dialog = await screen.findByRole("dialog", {
             name: "Move Lease.pdf to the Trash?",
         });
-        expect(within(dialog).getByText("Its earlier versions are deleted.")).toBeVisible();
+        expect(within(dialog).getByText("Its other versions are deleted.")).toBeVisible();
+    });
+
+    // The document is looked up before the question is asked, so an
+    // earlier request can answer after a later one.
+    it("asks about the document asked for last, whichever lookup answers last", async () => {
+        const user = userEvent.setup();
+        let answerLease: (file: unknown) => void = () => {};
+        getDocument.mockImplementation((id: string) =>
+            id === "doc-1"
+                ? new Promise((resolve) => {
+                      answerLease = resolve;
+                  })
+                : Promise.resolve({ id, project_id: "p1", can_delete: true }),
+        );
+        renderHost();
+        await user.click(screen.getByRole("button", { name: "Delete file" }));
+        await user.click(screen.getByRole("button", { name: "Delete the note" }));
+        await screen.findByRole("dialog", { name: "Move Note.docx to the Trash?" });
+
+        await act(async () => {
+            answerLease({ id: "doc-1", library_kind: "template", can_delete: true });
+        });
+
+        // Neither the name nor the kind of question is the earlier one's.
+        expect(
+            screen.getByRole("dialog", { name: "Move Note.docx to the Trash?" }),
+        ).toBeVisible();
+    });
+
+    it("says nothing of an earlier request that fails after a later one is asked", async () => {
+        const user = userEvent.setup();
+        let failLease: (cause: unknown) => void = () => {};
+        getDocument.mockImplementation((id: string) =>
+            id === "doc-1"
+                ? new Promise((_, reject) => {
+                      failLease = reject;
+                  })
+                : Promise.resolve({ id, project_id: "p1", can_delete: true }),
+        );
+        renderHost();
+        await user.click(screen.getByRole("button", { name: "Delete file" }));
+        await user.click(screen.getByRole("button", { name: "Delete the note" }));
+        await screen.findByRole("dialog", { name: "Move Note.docx to the Trash?" });
+
+        await act(async () => {
+            failLease(new Error("offline"));
+        });
+
+        expect(screen.queryByText("Delete failed")).toBeNull();
     });
 
     it("keeps the plain question for a template, which is not a file in the folder", async () => {

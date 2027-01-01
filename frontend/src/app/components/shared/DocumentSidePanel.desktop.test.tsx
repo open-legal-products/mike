@@ -76,18 +76,18 @@ describe("DocumentSidePanel in the desktop app", () => {
         await user.click(screen.getByRole("button", { name: "Delete" }));
 
         const dialog = screen.getByRole("dialog", { name: "Move Lease.docx to the Trash?" });
-        expect(within(dialog).queryByText(/earlier versions/)).toBeNull();
+        expect(within(dialog).queryByText(/other versions/)).toBeNull();
         expect(onDelete).not.toHaveBeenCalled();
         await user.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
         await waitFor(() => expect(onDelete).toHaveBeenCalledTimes(1));
     });
 
-    it("says what happens to earlier versions, which the Trash does not hold", async () => {
+    it("says what happens to other versions, which the Trash does not hold", async () => {
         const user = userEvent.setup();
         renderPanel({ fileOnDisk: true, versions: [version(1), version(2)] });
         await user.click(screen.getByRole("button", { name: "Delete" }));
         const dialog = screen.getByRole("dialog", { name: "Move Lease.docx to the Trash?" });
-        expect(within(dialog).getByText("Its earlier versions are deleted.")).toBeVisible();
+        expect(within(dialog).getByText("Its other versions are deleted.")).toBeVisible();
     });
 
     it("says Add for a new version", () => {
