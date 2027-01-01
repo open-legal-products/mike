@@ -63,4 +63,20 @@ describe("changes announced between tabs", () => {
         expect(listener).not.toHaveBeenCalled();
         unsubscribe();
     });
+
+    it("does nothing where tabs cannot talk to each other", async () => {
+        vi.resetModules();
+        vi.stubGlobal("BroadcastChannel", undefined);
+        try {
+            const quiet = await import("./crossTab");
+            const listener = vi.fn();
+            const unsubscribe = quiet.subscribeOtherTabChanges("chat", listener);
+            expect(() => quiet.announceChange("chat")).not.toThrow();
+            unsubscribe();
+            expect(listener).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+            vi.resetModules();
+        }
+    });
 });
