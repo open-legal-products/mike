@@ -7,6 +7,7 @@ import {
   getAssistantTurn,
   hasAnyAssistantTurn,
   hasAssistantTurn,
+  subscribeAnyAssistantTurn,
   loadAssistantChat,
   resumeAssistantTurn,
   withLiveTurn,
@@ -35,6 +36,26 @@ describe("whether any answer is being written", () => {
       expect(hasAnyAssistantTurn()).toBe(true);
     } finally { turn.finish(); }
     expect(hasAnyAssistantTurn()).toBe(false);
+  });
+
+  it("counts a new chat's first answer before the chat has an id", () => {
+    const heard = vi.fn(() => hasAnyAssistantTurn());
+    const unsubscribe = subscribeAnyAssistantTurn(heard);
+    const first = begin(undefined);
+    expect(hasAnyAssistantTurn()).toBe(true);
+    expect(hasAssistantTurn("new")).toBe(false);
+    // Told once when writing starts, not again for a second answer or for
+    // the chat being named.
+    const second = begin("b");
+    first.identify("new");
+    expect(heard.mock.results.map((result) => result.value)).toEqual([true]);
+    first.finish();
+    expect(hasAnyAssistantTurn()).toBe(true);
+    second.finish();
+    expect(heard.mock.results.map((result) => result.value)).toEqual([true, false]);
+    unsubscribe();
+    begin("c").finish();
+    expect(heard).toHaveBeenCalledTimes(2);
   });
 });
 

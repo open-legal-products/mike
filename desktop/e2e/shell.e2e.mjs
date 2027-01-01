@@ -7,7 +7,7 @@
 // at that path, and MIKE_E2E_PACKAGED=1 the one `npm run dist:shell` built.
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -32,6 +32,7 @@ const page = (url) => {
     <a id="chat-link" href="/assistant/chat/7">Chat seven</a>
     <a id="blank-link" target="_blank" href="/library">Library in a tab</a>
     <button id="ask">Ask</button>
+    <button id="draft">Draft</button>
     <p id="heard"></p>
     <script>
       const report = (patch) => window.mikeDesktop && window.mikeDesktop.updateTab(patch);
@@ -40,10 +41,16 @@ const page = (url) => {
       channel.onmessage = (event) => { document.getElementById("heard").textContent = event.data; };
       window.tell = (text) => channel.postMessage(text);
       window.answer = (ms) => { report({ busy: true }); setTimeout(() => report({ busy: false }), ms); };
+      // Work that is not saved, the way a page tells its browser of it.
+      document.getElementById("draft").addEventListener("click", () => {
+        window.onbeforeunload = (event) => { event.preventDefault(); event.returnValue = ""; };
+      });
     </script>`;
 };
 
 const server = createServer((request, response) => {
+  // A page that cannot be loaded.
+  if (request.url === "/broken") return void request.socket.destroy();
   response.writeHead(200, { "content-type": "text/html" });
   response.end(page(request.url));
 });
@@ -53,17 +60,23 @@ const profile = path.join(root, "profile");
 let app;
 
 const packaged = process.env.MIKE_E2E_BINARY || (process.env.MIKE_E2E_PACKAGED === "1" ? packagedAppBinary(desktopDir) : null);
-const launch = async (args, userData = profile) => electron.launch({
-  executablePath: packaged ?? require("electron"),
-  args: [
-    ...(packaged ? [] : [desktopDir]),
-    ...args,
-    // Chromium refuses to run sandboxed as root, which CI containers are.
-    ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []),
-    ...LAUNCH_ARGS,
-  ],
-  env: { ...process.env, MIKE_USER_DATA_DIR: userData, MIKE_FOLDER_DIR: path.join(root, "Mike"), MIKE_SERVER_URL: "" },
-});
+const launch = async (args, userData = profile) => {
+  const launched = await electron.launch({
+    executablePath: packaged ?? require("electron"),
+    args: [
+      ...(packaged ? [] : [desktopDir]),
+      ...args,
+      // Chromium refuses to run sandboxed as root, which CI containers are.
+      ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []),
+      ...LAUNCH_ARGS,
+    ],
+    env: { ...process.env, MIKE_USER_DATA_DIR: userData, MIKE_FOLDER_DIR: path.join(root, "Mike"), MIKE_SERVER_URL: "" },
+  });
+  // The app itself answers a page that asks about unsaved work. Playwright
+  // hears the question too and would answer it unasked, finding none open.
+  launched.context().on("dialog", (dialog) => void dialog.dismiss().catch(() => {}));
+  return launched;
+};
 
 // The row is the window's own page; every other page is a tab's.
 const rowPage = async () => {
@@ -109,6 +122,20 @@ const expectTabs = async (row, names, selected) => {
     assert.fail(`expected tabs ${JSON.stringify(names)} with ${selected} in front, got ${JSON.stringify(await tabNames(row))} with ${await selectedTab(row).catch(() => "none")}; pages: ${JSON.stringify(await pagesNow())}`);
   }
 };
+// What the person answers when asked about work that is not saved (0 to
+// discard it, 1 to keep the page), and what they were asked.
+const answerUnsaved = (choice) => app.evaluate(({ dialog }, choice) => {
+  globalThis.unsavedAsked ??= [];
+  dialog.showMessageBoxSync = (_window, options) => {
+    globalThis.unsavedAsked.push(options.message);
+    return choice;
+  };
+}, choice);
+const unsavedAsked = () => app.evaluate(() => globalThis.unsavedAsked ?? []);
+// The pages the window is showing: the one in front, or none under a notice.
+const shownPages = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].contentView.children
+  .filter((view) => view.getVisible())
+  .map((view) => new URL(view.webContents.getURL()).pathname));
 const menu = (id) => app.evaluate(({ Menu }, id) => Menu.getApplicationMenu().getMenuItemById(id).click(), id);
 
 try {
@@ -175,6 +202,24 @@ try {
   await home.waitForFunction(() => document.getElementById("heard").textContent === "renamed to Lease review");
   await library.waitForFunction(() => document.getElementById("heard").textContent === "renamed to Lease review");
 
+  // A page that fails to load says so in its own tab only: the notice goes
+  // when another tab comes forward, and is there again with its tab.
+  const stopped = row.getByRole("heading", { name: "Mike stopped responding" });
+  await chat.evaluate(() => window.mikeDesktop.openTab("/broken"));
+  await stopped.waitFor();
+  assert.equal(await row.getByRole("tab").count(), 6);
+  assert.deepEqual(await shownPages(), []);
+  await row.getByRole("tab").first().click();
+  await stopped.waitFor({ state: "hidden" });
+  assert.deepEqual(await shownPages(), ["/assistant"]);
+  await row.getByRole("tab").nth(4).click();
+  await stopped.waitFor();
+  await row.locator(".tab").nth(4).getByRole("button").click();
+  await stopped.waitFor({ state: "hidden" });
+  await chatTab.getByRole("tab").click();
+  await expectTabs(row, ["Home", "Library", "Projects", "Chat 7", "Home"], "Chat 7");
+  assert.deepEqual(await shownPages(), ["/assistant/chat/7"]);
+
   // Back and Forward belong to the tab in front.
   await chat.evaluate(() => { location.href = "/assistant/chat/8"; });
   await expectTabs(row, ["Home", "Library", "Projects", "Chat 8", "Home"], "Chat 8");
@@ -194,7 +239,20 @@ try {
   await menu("previous-tab");
   await expectTabs(row, ["Home", "Library", "Projects", "Chat 8", "Home"], "Chat 8");
 
+  // A tab whose page has work that is not saved asks before it closes, and
+  // stays when the person keeps it.
+  await chat.locator("#draft").click();
+  await answerUnsaved(1);
+  await row.getByRole("button", { name: "Close Chat 8" }).click();
+  for (let attempt = 0; attempt < 50 && (await unsavedAsked()).length < 1; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.deepEqual(await unsavedAsked(), ["“Chat 8” has changes that are not saved yet."]);
+  await expectTabs(row, ["Home", "Library", "Projects", "Chat 8", "Home"], "Chat 8");
+  assert.equal(await chat.getByRole("heading", { name: "Chat 8" }).isVisible(), true);
+
   // Closing a tab, and bringing it back with its history.
+  await answerUnsaved(0);
   await row.getByRole("button", { name: "Close Chat 8" }).click();
   await expectTabs(row, ["Home", "Library", "Projects", "Home"], "Home");
   await menu("reopen-tab");
@@ -207,6 +265,7 @@ try {
   const saved = JSON.parse(await readFile(path.join(profile, "settings.json"), "utf8")).session;
   assert.deepEqual(saved.tabs.map((tab) => tab.path), ["/assistant", "/library", "/projects", "/assistant/chat/7", "/assistant"]);
   assert.equal(saved.active, 3);
+  assert.equal(saved.server, origin);
   app = await launch([`--server-url=${origin}`]);
   row = await rowPage();
   await expectTabs(row, ["Home", "Library", "Projects", "Chat 7", "Home"], "Chat 7");
@@ -216,7 +275,28 @@ try {
   await row.getByRole("tab").nth(2).click();
   await (await tabPage("/projects", origin)).getByRole("heading", { name: "Projects" }).waitFor();
 
+  // Closing the window asks the same of every page, and a page that is kept
+  // keeps the window and its tabs. A page that had already gone comes back
+  // when its tab is opened.
+  await row.getByRole("tab").first().click();
+  await (await tabPage("/assistant", origin)).getByRole("heading", { name: "Home" }).waitFor();
+  await row.getByRole("tab").nth(2).click();
+  await (await tabPage("/projects", origin)).locator("#draft").click();
+  await answerUnsaved(1);
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+  for (let attempt = 0; attempt < 50 && (await unsavedAsked()).length < 1; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.deepEqual(await unsavedAsked(), ["“Projects” has changes that are not saved yet."]);
+  assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1);
+  await expectTabs(row, ["Home", "Library", "Projects", "Chat 8", "Home"], "Projects");
+  assert.deepEqual(await shownPages(), ["/projects"]);
+  await row.getByRole("tab").first().click();
+  await (await tabPage("/assistant", origin)).getByRole("heading", { name: "Home" }).waitFor();
+  assert.deepEqual(await shownPages(), ["/assistant"]);
+
   // Closing the last tab closes the window.
+  await answerUnsaved(0);
   for (let remaining = 5; remaining > 0; remaining -= 1) await menu("close-tab");
   await assert.doesNotReject(app.evaluate(async ({ BrowserWindow }) => {
     for (let attempt = 0; attempt < 50 && BrowserWindow.getAllWindows().length > 0; attempt += 1) {
@@ -224,10 +304,22 @@ try {
     }
     if (BrowserWindow.getAllWindows().length > 0) throw new Error("the window stayed open");
   }).catch((error) => {
-    // Outside macOS the app quits with its last window.
-    if (!/closed|crashed|destroyed|Target/i.test(String(error))) throw error;
+    // Outside macOS the app quits with its last window, and the question
+    // is cut off with it.
+    if (!/closed|destroyed|Target/i.test(String(error))) throw error;
   }));
   await app.close().catch(() => {});
+
+  // Tabs saved against another server are not brought back against this one.
+  const elsewhere = path.join(root, "elsewhere");
+  await mkdir(elsewhere);
+  await writeFile(path.join(elsewhere, "settings.json"), JSON.stringify({
+    session: { tabs: [{ path: "/library", title: "Library" }, { path: "/projects", title: "Projects" }], active: 1, server: "http://127.0.0.1:9" },
+  }));
+  app = await launch([`--server-url=${origin}`], elsewhere);
+  row = await rowPage();
+  await expectTabs(row, ["Home"], "Home");
+  await app.close();
 
   // When Mike cannot be reached the window says so and offers to try again.
   app = await launch(["--server-url=http://127.0.0.1:9"], path.join(root, "unreachable"));
@@ -235,7 +327,7 @@ try {
   await row.getByRole("heading", { name: "Mike could not be reached" }).waitFor({ timeout: 30_000 });
   assert.equal(await row.getByRole("button", { name: "Try again" }).isVisible(), true);
   assert.equal(await row.getByRole("tab").count(), 0);
-  console.log("Desktop window: tabs opened, closed, reopened and restored; background answer, messages between tabs, history and the unreachable notice passed.");
+  console.log("Desktop window: tabs opened, closed, reopened and restored; background answer, messages between tabs, history, unsaved work, a failed page and the unreachable notice passed.");
 } finally {
   await app?.close().catch(() => {});
   server.close();

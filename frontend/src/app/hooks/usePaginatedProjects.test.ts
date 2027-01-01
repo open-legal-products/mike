@@ -78,3 +78,97 @@ describe("usePaginatedProjects select-all", () => {
         expect(result.current.selectedProjectIds).toEqual([]);
     });
 });
+
+describe("usePaginatedProjects and the app's other tabs", () => {
+    let rows: Project[] = [];
+    // A second channel of the same name stands in for another tab.
+    const announceFromAnotherTab = () => {
+        const otherTab = new BroadcastChannel("mike:changes");
+        otherTab.postMessage({ topic: "projects" });
+        otherTab.close();
+    };
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        rows = Array.from({ length: 45 }, (_, index) => project(`row-${index}`));
+        listProjectsPageMock.mockImplementation(async (query) => {
+            const from = query?.offset ?? 0;
+            return rows.slice(from, from + (query?.limit ?? rows.length));
+        });
+    });
+
+    function renderList() {
+        const seen: { loading: boolean; count: number }[] = [];
+        const view = renderHook(() => {
+            const value = usePaginatedProjects({});
+            seen.push({ loading: value.loading, count: value.projects.length });
+            return value;
+        });
+        return { ...view, seen };
+    }
+
+    it("reads the loaded pages again in place when another tab changes a project", async () => {
+        const { result, seen } = renderList();
+        await waitFor(() => expect(result.current.projects).toHaveLength(30));
+        await act(() => result.current.loadMore());
+        expect(result.current.projects).toHaveLength(45);
+        expect(result.current.hasMore).toBe(false);
+
+        rows = [project("made-elsewhere"), ...rows];
+        const before = seen.length;
+        listProjectsPageMock.mockClear();
+        announceFromAnotherTab();
+
+        await waitFor(() =>
+            expect(result.current.projects[0]?.id).toBe("made-elsewhere"),
+        );
+        // Both pages that were on screen, and neither an empty table nor its
+        // loading state on the way.
+        expect(result.current.projects).toHaveLength(46);
+        expect(listProjectsPageMock.mock.calls.map(([query]) => query?.offset)).toEqual([
+            undefined,
+            30,
+        ]);
+        for (const state of seen.slice(before)) {
+            expect(state.loading).toBe(false);
+            expect(state.count).toBeGreaterThanOrEqual(45);
+        }
+    });
+
+    it("keeps the rows on screen when that read fails", async () => {
+        const { result } = renderList();
+        await waitFor(() => expect(result.current.projects).toHaveLength(30));
+
+        listProjectsPageMock.mockClear();
+        listProjectsPageMock.mockRejectedValueOnce(new Error("offline"));
+        announceFromAnotherTab();
+
+        await waitFor(() => expect(listProjectsPageMock).toHaveBeenCalledTimes(1));
+        await act(async () => {});
+        expect(result.current.projects).toHaveLength(30);
+        expect(result.current.error).toBeNull();
+        expect(result.current.hasMore).toBe(true);
+    });
+
+    it("starts over, not in place, when the query changed since the rows were read", async () => {
+        const seen: number[] = [];
+        const { result, rerender } = renderHook(
+            ({ search }) => {
+                const value = usePaginatedProjects({ search });
+                seen.push(value.projects.length);
+                return value;
+            },
+            { initialProps: { search: "" } },
+        );
+        await waitFor(() => expect(result.current.projects).toHaveLength(30));
+
+        // The announcement and a new search arrive together: the rows of
+        // the old search are not kept for the new one.
+        const before = seen.length;
+        announceFromAnotherTab();
+        rerender({ search: "lease" });
+        await waitFor(() => expect(seen.slice(before)).toContain(0));
+        await waitFor(() => expect(result.current.loading).toBe(false));
+        expect(result.current.projects).toHaveLength(30);
+    });
+});
