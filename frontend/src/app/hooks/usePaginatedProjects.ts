@@ -8,7 +8,9 @@ import {
 } from "react";
 import type { Project } from "@/app/components/shared/types";
 import { listProjectIds, listProjectsPage } from "@/app/lib/mikeApi";
-import { appendUniqueRows, paginationError, splitOverfetchedPage } from "@/app/lib/paginatedRows";
+import { appendUniqueRows, createLocalChanges, paginationError, splitOverfetchedPage } from "@/app/lib/paginatedRows";
+import { reportFault } from "@/app/lib/userFacingError";
+import { subscribeOtherTabChanges } from "@/app/lib/crossTab";
 import { useWorkspaceParam } from "@/app/contexts/WorkspaceContext";
 
 export type ProjectSortKey =
@@ -51,7 +53,20 @@ export function usePaginatedProjects(options: {
         direction: ProjectSortDirection;
     } | null;
 }) {
-    const [projects, setProjects] = useState<Project[]>([]);
+    const [projects, setLoadedProjects] = useState<Project[]>([]);
+    // What the screen does to the rows itself, such as deleting or renaming
+    // a project: a read already on its way then must not undo it.
+    const [localChanges] = useState(() => createLocalChanges<Project>());
+    const setProjects = useCallback<Dispatch<SetStateAction<Project[]>>>(
+        (update) =>
+            setLoadedProjects((current) => {
+                const next =
+                    typeof update === "function" ? update(current) : update;
+                localChanges.track(current, next);
+                return next;
+            }),
+        [localChanges],
+    );
     const [loading, setLoading] = useState(true);
     const [loadingMore, setLoadingMore] = useState(false);
     const [hasMore, setHasMore] = useState(true);
@@ -67,6 +82,22 @@ export function usePaginatedProjects(options: {
     const selectAllRequestRef = useRef(0);
     const loadingMoreRef = useRef(false);
     const loadMoreControllerRef = useRef<AbortController | null>(null);
+    // A change made in another tab of the app reads the rows on screen again
+    // in place: same query, same pages, nothing emptied meanwhile.
+    const quietRefreshRef = useRef(false);
+    const loadedQueryRef = useRef<string | null>(null);
+    const loadedPagesRef = useRef(1);
+    // True while that read is on its way: the next page waits for it, as it
+    // would be added to rows the read is about to replace.
+    const refreshingRef = useRef(false);
+    useEffect(
+        () =>
+            subscribeOtherTabChanges("projects", () => {
+                quietRefreshRef.current = true;
+                setRetryVersion((current) => current + 1);
+            }),
+        [],
+    );
 
     // The active workspace narrows the list like any other filter: a change
     // resets the pages and the selection through the query key below.
@@ -129,41 +160,74 @@ export function usePaginatedProjects(options: {
     );
 
     useEffect(() => {
+        const requestKey = JSON.stringify([
+            search, workspace, scope, practiceFilter, ownerUserIdFilter, sortKey, sortDirection,
+        ]);
+        const retainRows =
+            quietRefreshRef.current && loadedQueryRef.current === requestKey;
+        quietRefreshRef.current = false;
+        const pageCount = retainRows ? loadedPagesRef.current : 1;
         const requestVersion = ++requestVersionRef.current;
+        refreshingRef.current = true;
+        localChanges.readBegins();
         const controller = new AbortController();
         loadMoreControllerRef.current?.abort();
         loadMoreControllerRef.current = null;
         loadingMoreRef.current = false;
-        setProjects([]);
-        setHasMore(true);
+        if (!retainRows) {
+            loadedQueryRef.current = null;
+            loadedPagesRef.current = 1;
+            localChanges.clear();
+            setLoadedProjects([]);
+            setHasMore(true);
+            setError(null);
+            setLoading(true);
+        }
         setLoadingMore(false);
-        setError(null);
         setLoadMoreError(null);
-        setLoading(true);
 
-        void listProjectsPage({
-            limit: PAGE_SIZE + 1,
-            search: search || undefined,
-            workspace,
-            scope,
-            practice: practiceFilter || undefined,
-            ownerUserId: ownerUserIdFilter || undefined,
-            sortKey,
-            sortDirection,
-            signal: controller.signal,
-        })
-            .then((rows) => {
+        void (async () => {
+            let refreshed: Project[] = [];
+            let more = false;
+            let pages = 0;
+            for (; pages < pageCount; ) {
+                const rows = await listProjectsPage({
+                    limit: PAGE_SIZE + 1,
+                    offset: pages ? pages * PAGE_SIZE : undefined,
+                    search: search || undefined,
+                    workspace,
+                    scope,
+                    practice: practiceFilter || undefined,
+                    ownerUserId: ownerUserIdFilter || undefined,
+                    sortKey,
+                    sortDirection,
+                    signal: controller.signal,
+                });
                 if (requestVersion !== requestVersionRef.current) return;
-        const firstPage = splitOverfetchedPage(rows, PAGE_SIZE);
-                setProjects(firstPage.rows);
-                setHasMore(firstPage.hasMore);
-            })
+                const page = splitOverfetchedPage(rows, PAGE_SIZE);
+                refreshed = appendUniqueRows(refreshed, page.rows);
+                more = page.hasMore;
+                pages += 1;
+                if (!more) break;
+            }
+            loadedQueryRef.current = requestKey;
+            loadedPagesRef.current = pages;
+            setLoadedProjects(localChanges.apply(refreshed));
+            setHasMore(more);
+        })()
             .catch((error) => {
                 if (
                     controller.signal.aborted ||
                     requestVersion !== requestVersionRef.current
                 )
                     return;
+                // The rows on screen stay as they were: the other tab's
+                // change shows at the next read that succeeds. Nothing is
+                // shown, so a fault nobody else reported is reported here.
+                if (retainRows) {
+                    reportFault(error, { operation: "projects.list" });
+                    return;
+                }
                 console.error("[projects] failed to load", error);
         setError(paginationError(error, "Unable to load projects"));
                 setHasMore(false);
@@ -172,14 +236,17 @@ export function usePaginatedProjects(options: {
                 if (
                     !controller.signal.aborted &&
                     requestVersion === requestVersionRef.current
-                )
+                ) {
+                    refreshingRef.current = false;
                     setLoading(false);
+                }
             });
         return () => {
             controller.abort();
             loadMoreControllerRef.current?.abort();
         };
     }, [
+        localChanges,
         retryVersion,
         scope,
         practiceFilter,
@@ -191,7 +258,7 @@ export function usePaginatedProjects(options: {
     ]);
 
     const loadMore = useCallback(async () => {
-        if (loading || loadingMoreRef.current || !hasMore) return;
+        if (loading || refreshingRef.current || loadingMoreRef.current || !hasMore) return;
 
         const requestVersion = requestVersionRef.current;
         const offset = projects.length;
@@ -218,7 +285,8 @@ export function usePaginatedProjects(options: {
             if (requestVersion !== requestVersionRef.current) return;
 
       const nextPage = splitOverfetchedPage(rows, PAGE_SIZE);
-      setProjects((current) => appendUniqueRows(current, nextPage.rows));
+            loadedPagesRef.current += 1;
+      setLoadedProjects((current) => appendUniqueRows(current, localChanges.apply(nextPage.rows)));
             setHasMore(nextPage.hasMore);
         } catch (error) {
             if (
@@ -239,6 +307,7 @@ export function usePaginatedProjects(options: {
             }
         }
     }, [
+        localChanges,
         hasMore,
         loading,
         projects.length,

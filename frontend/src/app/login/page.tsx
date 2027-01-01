@@ -101,13 +101,6 @@ function describeLoginError(error: unknown, emailLinks: boolean): UserFacingErro
 // gating the guest button on the answer keeps this page byte-identical in
 // behavior everywhere else.
 type GuestCredentials = { email: string; password: string };
-declare global {
-    interface Window {
-        mikeDesktop?: {
-            guestCredentials?: () => Promise<GuestCredentials | null>;
-        };
-    }
-}
 
 export default function LoginPage() {
     const router = useRouter();

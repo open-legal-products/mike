@@ -265,3 +265,94 @@ describe("usePaginatedTabularReviews", () => {
         expect(result.current.selectedReviewIds).toEqual(["one", "two"]);
     });
 });
+
+describe("usePaginatedTabularReviews and the app's other tabs", () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+    });
+
+    it("reads a review table's rows again in place when another tab changes a review", async () => {
+        let rows = Array.from({ length: 12 }, (_, index) => review(`row-${index}`));
+        listTabularReviewsMock.mockImplementation(async () => rows);
+        const seen: { loading: boolean; count: number }[] = [];
+        // A table, not the sidebar: it does not retain its rows on its own
+        // refreshes, and still must not empty for another tab's change.
+        const { result } = renderHook(() => {
+            const value = usePaginatedTabularReviews({});
+            seen.push({ loading: value.loading, count: value.reviews.length });
+            return value;
+        });
+        await waitFor(() => expect(result.current.reviews).toHaveLength(12));
+
+        rows = [review("made-elsewhere"), ...rows];
+        const before = seen.length;
+        // A second channel of the same name stands in for another tab.
+        const otherTab = new BroadcastChannel("mike:changes");
+        otherTab.postMessage({ topic: "tabular-review" });
+        otherTab.close();
+
+        await waitFor(() =>
+            expect(result.current.reviews[0]?.id).toBe("made-elsewhere"),
+        );
+        for (const state of seen.slice(before)) {
+            expect(state.loading).toBe(false);
+            expect(state.count).toBeGreaterThanOrEqual(12);
+        }
+    });
+
+    it("does not bring back a review deleted here while that read was on its way", async () => {
+        const rows = Array.from({ length: 12 }, (_, index) => review(`row-${index}`));
+        listTabularReviewsMock.mockResolvedValueOnce(rows);
+        const { result } = renderHook(() => usePaginatedTabularReviews({}));
+        await waitFor(() => expect(result.current.reviews).toHaveLength(12));
+
+        // The read starts, the review is deleted here, and then the read
+        // answers with the list as it was before the delete.
+        let answer!: (rows: ReturnType<typeof review>[]) => void;
+        listTabularReviewsMock.mockImplementationOnce(
+            () => new Promise((resolve) => { answer = resolve; }),
+        );
+        const otherTab = new BroadcastChannel("mike:changes");
+        otherTab.postMessage({ topic: "tabular-review" });
+        otherTab.close();
+        await waitFor(() => expect(listTabularReviewsMock).toHaveBeenCalledTimes(2));
+        act(() => {
+            result.current.setReviews((current) =>
+                current.filter((candidate) => candidate.id !== "row-3"),
+            );
+        });
+        await act(async () => answer(rows));
+
+        expect(result.current.reviews).toHaveLength(11);
+        expect(result.current.reviews.map((row) => row.id)).not.toContain("row-3");
+    });
+
+    it("keeps a review renamed here while that read was on its way", async () => {
+        const rows = Array.from({ length: 12 }, (_, index) => review(`row-${index}`));
+        listTabularReviewsMock.mockResolvedValueOnce(rows);
+        const { result } = renderHook(() => usePaginatedTabularReviews({}));
+        await waitFor(() => expect(result.current.reviews).toHaveLength(12));
+
+        // The read starts, the review is renamed here and saved, and then
+        // the read answers with the list as it was before.
+        let answer!: (rows: ReturnType<typeof review>[]) => void;
+        listTabularReviewsMock.mockImplementationOnce(
+            () => new Promise((resolve) => { answer = resolve; }),
+        );
+        const otherTab = new BroadcastChannel("mike:changes");
+        otherTab.postMessage({ topic: "tabular-review" });
+        otherTab.close();
+        await waitFor(() => expect(listTabularReviewsMock).toHaveBeenCalledTimes(2));
+        act(() => {
+            result.current.setReviews((current) =>
+                current.map((candidate) =>
+                    candidate.id === "row-3" ? { ...candidate, title: "Renamed here" } : candidate,
+                ),
+            );
+        });
+        await act(async () => answer(rows));
+
+        expect(result.current.reviews).toHaveLength(12);
+        expect(result.current.reviews[3]).toMatchObject({ id: "row-3", title: "Renamed here" });
+    });
+});

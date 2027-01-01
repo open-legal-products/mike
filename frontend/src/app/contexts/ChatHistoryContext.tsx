@@ -24,10 +24,11 @@ import {
     listChats,
     renameChat,
 } from "@/app/lib/mikeApi";
-import { notifyError } from "@/app/lib/userFacingError";
+import { notifyError, reportFault } from "@/app/lib/userFacingError";
 import type { Chat, Message } from "@/app/components/shared/types";
 import type { ProjectRole } from "@/app/lib/permissions";
 import { subscribeAssistantTurns } from "@/app/lib/assistantTurns";
+import { subscribeOtherTabChanges } from "@/app/lib/crossTab";
 import { sortChatsByActivity, touchChatActivity } from "@/app/lib/chatActivity";
 
 interface ChatHistoryContextType {
@@ -69,6 +70,9 @@ const ChatHistoryContext = createContext<ChatHistoryContextType | undefined>(
 );
 
 const INITIAL_CHAT_LIMIT = 20;
+// The most chats one read returns (the server's own limit is 100, and one
+// more row is asked for to learn whether there are more).
+const MAX_CHATS_PER_READ = 99;
 const CHAT_PAGE_SIZE = 10;
 
 type ChatCursor = { updatedAt: string; id: string };
@@ -130,6 +134,38 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
         ++scopeVersionRef.current;
     }, []);
 
+    // Chats deleted here. A read of the list that was already on its way
+    // when one was deleted still names it, and must not bring it back.
+    const deletedChatIdsRef = useRef(new Set<string>());
+    const withoutDeleted = useCallback(
+        (rows: Chat[]) =>
+            rows.filter((chat) => !deletedChatIdsRef.current.has(chat.id)),
+        [],
+    );
+    // Titles given here. A read of the list that began before a rename was
+    // saved may still carry the old title, and must not put it back. An
+    // entry is dropped at the first read that begins after its save.
+    const renamedChatsRef = useRef(new Map<string, { title: string; saved: boolean }>());
+    const withRenamed = useCallback(
+        (rows: Chat[]) =>
+            rows.map((chat) => {
+                const renamed = renamedChatsRef.current.get(chat.id);
+                return renamed && renamed.title !== chat.title
+                    ? { ...chat, title: renamed.title }
+                    : chat;
+            }),
+        [],
+    );
+    // The refresh now on its way, by its request. "More" waits for it: the
+    // refresh replaces the list, and would drop a page added meanwhile.
+    const refreshingChatsRef = useRef<number | null>(null);
+    const loadedChatCountRef = useRef<number | null>(null);
+    // Another tab's change arrived before the first read of the list did.
+    const refreshPendingRef = useRef(false);
+    useEffect(() => {
+        loadedChatCountRef.current = chats ? chats.length : null;
+    }, [chats]);
+
     const loadChats = useCallback(async () => {
         // A detached turn may invoke the callback captured before navigation.
         if (loadedScopeRef.current !== scopeKey || activeIdentity.current !== identity) return;
@@ -149,7 +185,7 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
             });
             if (request !== chatsRequestRef.current || activeIdentity.current !== identity) return;
             const page = data.slice(0, INITIAL_CHAT_LIMIT);
-            setChats(sortChatsByActivity(page));
+            setChats(sortChatsByActivity(withoutDeleted(page)));
             nextChatCursorRef.current = cursorFor(page.at(-1));
             setHasMoreChats(data.length > INITIAL_CHAT_LIMIT);
         } catch (error) {
@@ -165,12 +201,13 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
                 onRetry: () => retryRef.current.loadChats(),
             });
         }
-    }, [user, workspace, scopeKey, identity]);
+    }, [user, workspace, scopeKey, identity, withoutDeleted]);
 
     useEffect(() => {
         if (loadedScopeRef.current !== scopeKey) {
             loadedScopeRef.current = scopeKey;
             ++scopeVersionRef.current;
+            refreshPendingRef.current = false;
             setChats(null);
             setHasMoreChats(false);
             nextChatCursorRef.current = null;
@@ -182,6 +219,70 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
         return invalidateScope;
     }, [user, loadChats, scopeKey, invalidateScope]);
 
+    // A chat renamed, deleted or started in another tab of the app: the
+    // chats on screen are read again in place, as many as were loaded, so
+    // older chats brought in with "more" do not drop off the list.
+    const refreshChats = useCallback(async () => {
+        if (loadedScopeRef.current !== scopeKey || activeIdentity.current !== identity) return;
+        const loaded = loadedChatCountRef.current;
+        if (!user) return;
+        // The first read is still on its way and may have been answered
+        // before the change was made: the list is read again once it lands.
+        if (loaded === null) {
+            refreshPendingRef.current = true;
+            return;
+        }
+        const request = ++chatsRequestRef.current;
+        loadingMoreChatsRef.current = false;
+        setLoadingMoreChats(false);
+        const wanted = Math.max(loaded, INITIAL_CHAT_LIMIT);
+        refreshingChatsRef.current = request;
+        for (const [id, renamed] of renamedChatsRef.current) {
+            if (renamed.saved) renamedChatsRef.current.delete(id);
+        }
+        try {
+            // A list longer than one read returns is read in pieces, each
+            // from the last chat of the one before, and shown once whole.
+            const read = new Map<string, Chat>();
+            let last: Chat | undefined;
+            let more = true;
+            while (more && read.size < wanted) {
+                const size = Math.min(wanted - read.size, MAX_CHATS_PER_READ);
+                const cursor = cursorFor(last);
+                const data = await listChats({
+                    limit: size + 1,
+                    ...(cursor ? { beforeUpdatedAt: cursor.updatedAt, beforeId: cursor.id } : {}),
+                    workspace,
+                });
+                if (request !== chatsRequestRef.current || activeIdentity.current !== identity) return;
+                const page = data.slice(0, size);
+                for (const chat of page) read.set(chat.id, chat);
+                last = page.at(-1);
+                more = data.length > size;
+            }
+            setChats(sortChatsByActivity(withRenamed(withoutDeleted([...read.values()]))));
+            nextChatCursorRef.current = cursorFor(last);
+            setHasMoreChats(more);
+        } catch (error) {
+            if (request !== chatsRequestRef.current || activeIdentity.current !== identity) return;
+            // The list on screen stays as it is; the other tab's change
+            // shows at the next read that succeeds. Nothing is shown, so a
+            // fault nobody else reported is reported here.
+            reportFault(error, { operation: "chat.history" });
+        } finally {
+            if (refreshingChatsRef.current === request) refreshingChatsRef.current = null;
+        }
+    }, [user, workspace, scopeKey, identity, withoutDeleted, withRenamed]);
+    useEffect(() => {
+        if (chats === null || !refreshPendingRef.current) return;
+        refreshPendingRef.current = false;
+        void refreshChats();
+    }, [chats, refreshChats]);
+    useEffect(
+        () => subscribeOtherTabChanges("chat", () => void refreshChats()),
+        [refreshChats],
+    );
+
     const loadMoreChats = useCallback(async () => {
         if (
             loadedScopeRef.current !== scopeKey ||
@@ -189,6 +290,7 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
             !user ||
             !hasMoreChats ||
             loadingMoreChatsRef.current ||
+            refreshingChatsRef.current !== null ||
             chats === null
         ) {
             return;
@@ -218,9 +320,11 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
                 const existing = new Set(
                     (current ?? []).map((chat) => chat.id),
                 );
+                // A chat deleted here while this page was on its way is
+                // not brought back by it.
                 return sortChatsByActivity([
                     ...(current ?? []),
-                    ...page.filter((chat) => !existing.has(chat.id)),
+                    ...withoutDeleted(page).filter((chat) => !existing.has(chat.id)),
                 ]);
             });
             setHasMoreChats(data.length > CHAT_PAGE_SIZE);
@@ -238,7 +342,7 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
                 setLoadingMoreChats(false);
             }
         }
-    }, [chats, hasMoreChats, user, workspace, scopeKey, identity]);
+    }, [chats, hasMoreChats, user, workspace, scopeKey, identity, withoutDeleted]);
 
     useEffect(
         () =>
@@ -364,9 +468,15 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
                     chatId,
                 ),
             );
+            const renamed = { title, saved: false };
+            renamedChatsRef.current.set(chatId, renamed);
             try {
                 await renameChat(chatId, title);
+                renamed.saved = true;
             } catch (error) {
+                if (renamedChatsRef.current.get(chatId) === renamed) {
+                    renamedChatsRef.current.delete(chatId);
+                }
                 // Same contract as delete below: the optimistic write must
                 // not become a silent success. The old bare catch let a
                 // refused rename show the new title and then quietly revert
@@ -393,12 +503,14 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
     const deleteChatFn = useCallback(
         async (chatId: string) => {
             const scopeVersion = scopeVersionRef.current;
+            deletedChatIdsRef.current.add(chatId);
             setChats((prev) => (prev ?? []).filter((c) => c.id !== chatId));
             if (currentChatId === chatId) setCurrentChatId(null);
             setSideChatId((current) => current === chatId ? null : current);
             try {
                 await deleteChat(chatId);
             } catch (error) {
+                deletedChatIdsRef.current.delete(chatId);
                 // Optimistic removal must not become a silent success: put
                 // the row back and let the caller tell the user why. The old
                 // bare catch here was the client-side twin of the

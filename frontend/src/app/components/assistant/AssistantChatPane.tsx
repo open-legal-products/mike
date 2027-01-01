@@ -7,6 +7,7 @@ import { useChatHistoryContext } from "@/app/contexts/ChatHistoryContext";
 import { AssistantChatColumn } from "@/app/components/assistant/ChatView";
 import type { AssistantDocumentPanel } from "@/app/components/assistant/useAssistantDocumentPanel";
 import { loadAssistantChat } from "@/app/lib/assistantTurns";
+import { useDesktopTabName } from "@/app/hooks/useDesktopTabName";
 import { can, roleFrom } from "@/app/lib/permissions";
 import type { Chat } from "@/app/components/shared/types";
 import type { MessageExcerpt } from "@mike/client";
@@ -119,6 +120,10 @@ export function AssistantChatPane({
     // history is fetched at once and the live answer is laid over it.
     const [chatLoading, setChatLoading] = useState<boolean>(!startsFresh);
     const [chat, setChat] = useState<Chat | null>(null);
+    // The chat list names a chat's tab, but holds only its newest chats:
+    // an older chat opened directly is named from the chat itself. A chat
+    // beside a document names nothing: the tab is the document's.
+    useDesktopTabName(isSideChat ? null : chat?.title);
     const [chatModel, setChatModel] = useState<string | null | undefined>(
         initialMessages.length > 0
             ? (initialMessages[0]?.model ?? null)

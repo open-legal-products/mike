@@ -55,6 +55,7 @@ import {
 import { listProjectsPage } from "@/app/lib/mikeApi";
 import { notifyError } from "@/app/lib/userFacingError";
 import { subscribeProjectChanges } from "@/app/lib/projectChanges";
+import { openedInNewTab } from "@/app/lib/desktopTab";
 import { useAssignLatest } from "@/app/hooks/useLatestRef";
 import type { Project } from "@/app/components/shared/types";
 import { cn } from "@/app/lib/utils";
@@ -663,7 +664,10 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
                             return (
                                 <button
                                     key={href}
-                                    onClick={() => router.push(href)}
+                                    onClick={(event) => {
+                                        if (!openedInNewTab(event, href)) router.push(href);
+                                    }}
+                                    onAuxClick={(event) => openedInNewTab(event, href)}
                                     title={!isOpen ? label : ""}
                                     className={cn(
                                         "w-full h-7 flex items-center gap-2 px-1.5 rounded-md transition-colors text-left",
@@ -777,11 +781,10 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
                                                                     expanded,
                                                                 )
                                                             }
-                                                            onOpenProject={() =>
-                                                                router.push(
-                                                                    `/projects/${project.id}`,
-                                                                )
-                                                            }
+                                                            onOpenProject={(event) => {
+                                                                const href = `/projects/${project.id}`;
+                                                                if (!openedInNewTab(event, href)) router.push(href);
+                                                            }}
                                                         />
                                                     ),
                                                 )}
@@ -950,18 +953,18 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
                                                                           chat.id,
                                                                       )
                                                         }
-                                                        onSelect={() => {
+                                                        onSelect={(event) => {
+                                                            const href = chat.project_id
+                                                                ? `/projects/${chat.project_id}/assistant/chat/${chat.id}`
+                                                                : `/assistant/chat/${chat.id}`;
+                                                            if (openedInNewTab(event, href)) return;
                                                             clearAssistantHistoryStatus(
                                                                 chat.id,
                                                             );
                                                             setCurrentChatId(
                                                                 chat.id,
                                                             );
-                                                            router.push(
-                                                                chat.project_id
-                                                                    ? `/projects/${chat.project_id}/assistant/chat/${chat.id}`
-                                                                    : `/assistant/chat/${chat.id}`,
-                                                            );
+                                                            router.push(href);
                                                         }}
                                                     />
                                                     );

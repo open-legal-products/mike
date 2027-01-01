@@ -117,6 +117,29 @@ describe("SidebarProjectItem", () => {
     expect(listProjectChats).not.toHaveBeenCalled();
   });
 
+  it("answers a middle click only where the page can open tabs", () => {
+    const { onOpenProject } = renderItem(project(), { expanded: false });
+    const row = screen.getByTitle("Atlas");
+    const middleClick = () =>
+      fireEvent(
+        row,
+        new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+      );
+
+    // In a browser the row is not a link: a middle click must not open the
+    // project in place of the page being read.
+    middleClick();
+    expect(onOpenProject).not.toHaveBeenCalled();
+
+    window.mikeDesktop = { platform: "darwin", openTab: vi.fn() };
+    try {
+      middleClick();
+      expect(onOpenProject).toHaveBeenCalledTimes(1);
+    } finally {
+      delete window.mikeDesktop;
+    }
+  });
+
   it("lists the project's chats and reviews newest first when expanded", async () => {
     const current = project();
     renderItem(current);

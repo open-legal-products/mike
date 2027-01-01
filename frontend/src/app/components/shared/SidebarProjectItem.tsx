@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import {
@@ -14,6 +14,7 @@ import type {
     TabularReview,
 } from "@/app/components/shared/types";
 import { listProjectChats, listTabularReviews } from "@/app/lib/mikeApi";
+import { opensTabs } from "@/app/lib/desktopTab";
 import { cn } from "@/app/lib/utils";
 import {
     LIQUID_GLASS_HOVER_CLASS,
@@ -126,7 +127,7 @@ interface Props {
     pathname: string;
     expanded: boolean;
     onExpandedChange: (expanded: boolean) => void;
-    onOpenProject: () => void;
+    onOpenProject: (event: MouseEvent<HTMLButtonElement>) => void;
 }
 
 export function SidebarProjectItem({
@@ -269,6 +270,10 @@ export function SidebarProjectItem({
                 <button
                     type="button"
                     onClick={onOpenProject}
+                    onAuxClick={(event) => {
+                        if (event.button === 1 && opensTabs())
+                            onOpenProject(event);
+                    }}
                     title={project.name}
                     // The row owns the hover fill, so it draws the ring.
                     data-focus-fill

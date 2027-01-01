@@ -5,7 +5,9 @@ import {
   beginAssistantTurn,
   cancelAssistantTurn,
   getAssistantTurn,
+  hasAnyAssistantTurn,
   hasAssistantTurn,
+  subscribeAnyAssistantTurn,
   loadAssistantChat,
   resumeAssistantTurn,
   withLiveTurn,
@@ -25,6 +27,37 @@ const assistant = (text: string, id?: string): Message => ({
 });
 const begin = (chatId: string | undefined, cancel = vi.fn()) =>
   beginAssistantTurn(chatId, { userMessage: user(), assistant: assistant(""), cancel });
+
+describe("whether any answer is being written", () => {
+  it("is true while a turn is open in any chat", () => {
+    expect(hasAnyAssistantTurn()).toBe(false);
+    const turn = begin("a");
+    try {
+      expect(hasAnyAssistantTurn()).toBe(true);
+    } finally { turn.finish(); }
+    expect(hasAnyAssistantTurn()).toBe(false);
+  });
+
+  it("counts a new chat's first answer before the chat has an id", () => {
+    const heard = vi.fn(() => hasAnyAssistantTurn());
+    const unsubscribe = subscribeAnyAssistantTurn(heard);
+    const first = begin(undefined);
+    expect(hasAnyAssistantTurn()).toBe(true);
+    expect(hasAssistantTurn("new")).toBe(false);
+    // Told once when writing starts, not again for a second answer or for
+    // the chat being named.
+    const second = begin("b");
+    first.identify("new");
+    expect(heard.mock.results.map((result) => result.value)).toEqual([true]);
+    first.finish();
+    expect(hasAnyAssistantTurn()).toBe(true);
+    second.finish();
+    expect(heard.mock.results.map((result) => result.value)).toEqual([true, false]);
+    unsubscribe();
+    begin("c").finish();
+    expect(heard).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("assistant turn history loading", () => {
   it("returns the current history while a turn is still streaming into the chat", async () => {

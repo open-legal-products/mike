@@ -8,8 +8,9 @@ import {
 } from "react";
 import type { TabularReview } from "@/app/components/shared/types";
 import { listTabularReviewIds, listTabularReviews } from "@/app/lib/mikeApi";
-import { appendUniqueRows, paginationError, splitOverfetchedPage } from "@/app/lib/paginatedRows";
+import { appendUniqueRows, createLocalChanges, paginationError, splitOverfetchedPage } from "@/app/lib/paginatedRows";
 import { useWorkspaceParam } from "@/app/contexts/WorkspaceContext";
+import { subscribeOtherTabChanges } from "@/app/lib/crossTab";
 
 export type TabularReviewSortKey = "name" | "columns" | "documents" | "created" | "updated";
 export type TabularReviewSortDirection = "asc" | "desc";
@@ -34,7 +35,20 @@ export function usePaginatedTabularReviews(options: {
         direction: TabularReviewSortDirection;
     } | null;
 }) {
-    const [reviews, setReviews] = useState<TabularReview[]>([]);
+    const [reviews, setLoadedReviews] = useState<TabularReview[]>([]);
+    // What the screen does to the rows itself, such as deleting or renaming
+    // a review: a read already on its way then must not undo it.
+    const [localChanges] = useState(() => createLocalChanges<TabularReview>());
+    const setReviews = useCallback<Dispatch<SetStateAction<TabularReview[]>>>(
+        (update) =>
+            setLoadedReviews((current) => {
+                const next =
+                    typeof update === "function" ? update(current) : update;
+                localChanges.track(current, next);
+                return next;
+            }),
+        [localChanges],
+    );
     const [loading, setLoading] = useState(true);
     const [loadingMore, setLoadingMore] = useState(false);
     const [hasMore, setHasMore] = useState(true);
@@ -53,6 +67,17 @@ export function usePaginatedTabularReviews(options: {
     const loadedQueryRef = useRef<string | null>(null);
     const loadedPagesRef = useRef(1);
     const refreshingRef = useRef(false);
+    // A change made in another tab of the app reads the rows on screen again
+    // in place, whether or not this list retains its rows on other refreshes.
+    const quietRefreshRef = useRef(false);
+    useEffect(
+        () =>
+            subscribeOtherTabChanges("tabular-review", () => {
+                quietRefreshRef.current = true;
+                setRetryVersion((current) => current + 1);
+            }),
+        [],
+    );
 
     const { projectId, search, selectionKey, scope = "all", sort, includeStatus, retainOnRefresh = false } = options;
     const ownerUserId = options.ownerUserId ?? undefined;
@@ -113,10 +138,14 @@ export function usePaginatedTabularReviews(options: {
         const requestKey = JSON.stringify([
             projectId, search, workspace, scope, ownerUserId, sortKey, sortDirection, includeStatus,
         ]);
-        const retainRows = retainOnRefresh && loadedQueryRef.current === requestKey;
+        const retainRows =
+            (retainOnRefresh || quietRefreshRef.current) &&
+            loadedQueryRef.current === requestKey;
+        quietRefreshRef.current = false;
         const pageCount = retainRows ? loadedPagesRef.current : 1;
         const requestVersion = ++requestVersionRef.current;
         refreshingRef.current = true;
+        localChanges.readBegins();
         const controller = new AbortController();
         loadMoreControllerRef.current?.abort();
         loadMoreControllerRef.current = null;
@@ -124,7 +153,8 @@ export function usePaginatedTabularReviews(options: {
         if (!retainRows) {
             loadedQueryRef.current = null;
             loadedPagesRef.current = 1;
-            setReviews([]);
+            localChanges.clear();
+            setLoadedReviews([]);
             setHasMore(true);
         }
         setLoadingMore(false);
@@ -160,7 +190,7 @@ export function usePaginatedTabularReviews(options: {
             }
             loadedQueryRef.current = requestKey;
             loadedPagesRef.current = pages;
-            setReviews(refreshed);
+            setLoadedReviews(localChanges.apply(refreshed));
             setHasMore(more);
         })()
             .catch((error) => {
@@ -187,6 +217,7 @@ export function usePaginatedTabularReviews(options: {
             loadMoreControllerRef.current?.abort();
         };
     }, [
+        localChanges,
         projectId,
         retryVersion,
         retainOnRefresh,
@@ -228,7 +259,7 @@ export function usePaginatedTabularReviews(options: {
 
       const nextPage = splitOverfetchedPage(rows, PAGE_SIZE);
       loadedPagesRef.current += 1;
-      setReviews((current) => appendUniqueRows(current, nextPage.rows));
+      setLoadedReviews((current) => appendUniqueRows(current, localChanges.apply(nextPage.rows)));
             setHasMore(nextPage.hasMore);
         } catch (error) {
             if (
@@ -251,6 +282,7 @@ export function usePaginatedTabularReviews(options: {
             }
         }
     }, [
+        localChanges,
         hasMore,
         includeStatus,
         loading,

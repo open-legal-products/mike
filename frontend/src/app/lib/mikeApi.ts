@@ -33,6 +33,7 @@ import { notifyTabularReviewsChanged } from "@/app/lib/tabularReviewChanges";
 import { notifyProjectsChanged } from "@/app/lib/projectChanges";
 import type { RouterProfileLists } from "@mike/client";
 import { reportedUpstreamMessage, workspaceOrgId } from "@mike/client";
+import { announceChange, topicsOfApiPath } from "./crossTab";
 import {
     reportApiFailure,
     reportGatewayLimit,
@@ -213,6 +214,12 @@ async function apiRequest<T>(operation: Operation, path: string, init?: RequestI
 
     if (!response.ok) {
         throw await toApiError(response, path, restInit.method ?? "GET", operation);
+    }
+    // This tab refreshes its own lists where the change is made; the app's
+    // other tabs are told here, once, for every kind of change.
+    const method = (restInit.method ?? "GET").toUpperCase();
+    if (method !== "GET" && method !== "HEAD") {
+        for (const topic of topicsOfApiPath(path)) announceChange(topic);
     }
 
     if (
@@ -3640,12 +3647,17 @@ export async function streamTabularGeneration(
     expectedUpdatedAt: string,
     signal?: AbortSignal,
 ): Promise<Response> {
-    return apiFetch(`${API_BASE}/tabular-review/${reviewId}/generate`, {
+    const response = await apiFetch(`${API_BASE}/tabular-review/${reviewId}/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ expected_updated_at: expectedUpdatedAt }),
         signal,
     }, "tabular.run");
+    // A streamed answer does not pass through apiRequest, which tells the
+    // app's other tabs of a change: a tab listing this review learns here
+    // that it is now running.
+    if (response.ok) announceChange("tabular-review");
+    return response;
 }
 
 /**

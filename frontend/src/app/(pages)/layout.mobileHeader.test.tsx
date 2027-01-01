@@ -20,6 +20,10 @@ vi.mock("@/app/contexts/AuthContext", () => ({
         authLoading: false,
     }),
 }));
+// The desktop tab reporter has its own test.
+vi.mock("@/app/components/shared/DesktopTabReporter", () => ({
+    DesktopTabReporter: () => null,
+}));
 vi.mock("@/app/contexts/ChatHistoryContext", () => ({
     ChatHistoryProvider: ({ children }: { children: React.ReactNode }) =>
         children,

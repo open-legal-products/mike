@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' http://localhost:* http://127.0.0.1:*"
+    />
+    <title>Mike</title>
+    <link rel="stylesheet" href="shell.css" />
+  </head>
+  <body>
+    <header id="row">
+      <button id="menu" class="icon-button" type="button" aria-label="Menu" title="Menu" hidden>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" /></svg>
+      </button>
+      <div id="history">
+        <button id="back" class="icon-button" type="button" aria-label="Back" title="Back" disabled>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" /></svg>
+        </button>
+        <button id="forward" class="icon-button" type="button" aria-label="Forward" title="Forward" disabled>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+        </button>
+      </div>
+      <div id="tab-area">
+        <div id="tabs" role="tablist" aria-label="Open tabs"></div>
+        <button id="new-tab" class="icon-button" type="button" aria-label="New tab" title="New tab" hidden>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
+        </button>
+      </div>
+    </header>
+    <main id="stage" hidden>
+      <div id="stage-spinner" class="spinner"></div>
+      <h1 id="stage-heading"></h1>
+      <p id="stage-detail" role="status"></p>
+      <button id="stage-retry" type="button" hidden>Try again</button>
+    </main>
+    <script src="shell.js"></script>
+  </body>
+</html>

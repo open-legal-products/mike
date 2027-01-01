@@ -1,4 +1,5 @@
-// Electron host for Mike workspaces.
+// Electron host for Mike: one window whose top row holds the tabs, and one
+// page view per tab below it.
 
 const {
   app,
@@ -10,37 +11,26 @@ const {
   session,
   net,
   clipboard,
+  nativeTheme,
 } = require("electron");
 const fs = require("fs");
 const path = require("path");
-const { pathToFileURL } = require("url");
 
 const LOCAL_FRONTEND_URL = require("./local/config").FRONTEND_URL;
-const CONNECT_PAGE = path.join(__dirname, "pages", "connect.html");
-const LOCAL_BOOT_PAGE = path.join(__dirname, "pages", "local-boot.html");
-const FILE_ACCESS_PAGE = path.join(__dirname, "pages", "file-access.html");
-const FILE_ACCESS_URL = pathToFileURL(FILE_ACCESS_PAGE).href;
+const SHELL_PAGE = path.join(__dirname, "pages", "shell.html");
 const isMac = process.platform === "darwin";
-const { selfHostedServerUrl, workspaceMode } = require("./workspace");
-const fileAccess = require("./file-access");
-const loginItems = require("./login-item");
-// Exact bundled file URLs: sibling paths and subframes receive no privileges.
-const shellPageUrls = new Set([CONNECT_PAGE, LOCAL_BOOT_PAGE, FILE_ACCESS_PAGE].map((page) => pathToFileURL(page).href));
-function isShellPage(url) {
-  try {
-    const parsed = new URL(url);
-    parsed.search = "";
-    parsed.hash = "";
-    return shellPageUrls.has(parsed.href);
-  } catch { return false; }
-}
+const isWindows = process.platform === "win32";
+const { developmentServerUrl } = require("./workspace");
+const { createTabHost } = require("./tabs/host");
+const layout = require("./tabs/layout");
+// Home: a new chat, with the message box ready.
+const HOME_PATH = "/assistant";
 const PING_TIMEOUT_MS = 3_000;
 const PROBE_TIMEOUT_MS = 5_000;
 
 // ---------------------------------------------------------------------------
-// Settings — a plain JSON file in userData. Deliberately no dependency: the
-// shell stores two things (server URL, window bounds) and a schema-less file
-// keeps the prototype inspectable (~/Library/Application Support/Mike/).
+// Settings: a plain JSON file in userData holding the window's size and the
+// tabs to bring back.
 // ---------------------------------------------------------------------------
 
 const settingsPath = () => path.join(app.getPath("userData"), "settings.json");
@@ -64,34 +54,16 @@ function saveSettings(patch) {
   return next;
 }
 
-// Precedence: --server-url= argv, then MIKE_SERVER_URL, then settings.json.
-// There is no default server. The two overrides exist so automation (e2e
-// against a shifted compose stack) can retarget the packaged app without
-// touching the user's real settings file.
+// Mike runs on this computer. --server-url= and MIKE_SERVER_URL point the
+// window at a web app that is already running instead, which is how the app is
+// developed (`npm run dev` in frontend/) and how its tests drive it. Neither
+// is offered anywhere in the app.
 const serverUrlOverride = () => {
   const argv = process.argv.find((a) => a.startsWith("--server-url="));
-  return selfHostedServerUrl(argv?.slice("--server-url=".length) ?? process.env.MIKE_SERVER_URL);
+  return developmentServerUrl(argv?.slice("--server-url=".length) ?? process.env.MIKE_SERVER_URL);
 };
-
-let launchFlags = process.argv;
-const currentMode = () => workspaceMode(loadSettings(), launchFlags, serverUrlOverride(), localStackAvailable());
-
-function chooseWorkspace(settings) {
-  // An explicit choice in the app supersedes the launcher's --local.
-  launchFlags = [];
-  saveSettings(settings);
-}
-
-const serverUrl = () => {
-  const override = serverUrlOverride();
-  if (override) return override;
-  // In local mode the product's origin is the supervised local frontend —
-  // returning it here keeps the origin fence and menu navigation pointed at
-  // the right place with no special cases downstream. With no server saved
-  // there is none: "" matches no origin.
-  if (currentMode() === "local") return LOCAL_FRONTEND_URL;
-  return selfHostedServerUrl(loadSettings().serverUrl) ?? "";
-};
+const runsLocally = () => !serverUrlOverride();
+const serverUrl = () => serverUrlOverride() ?? LOCAL_FRONTEND_URL;
 
 // ---------------------------------------------------------------------------
 // External links — one funnel for every hand-off to the default browser.
@@ -114,15 +86,15 @@ function openExternalOrCapture(url) {
 }
 
 // ---------------------------------------------------------------------------
-// Navigation policy — who may show what, where.
+// Navigation policy: who may show what, where.
 //
-// The main window hosts exactly one origin: the configured Mike server (plus
-// the shell's own bundled pages). Popups exist for one reason: the MCP
-// connector OAuth flow opens `about:blank` first to keep a synchronous window
-// handle, then steers it through third-party consent pages and back to an
-// API-origin callback that reports success via `window.opener.postMessage`.
-// That whole chain must stay INSIDE the popup — bouncing any hop to the
-// system browser severs `window.opener` and strands the flow.
+// A tab shows exactly one origin: the Mike web app. Popups exist for one
+// reason: the MCP connector OAuth flow opens `about:blank` first to keep a
+// synchronous window handle, then steers it through third-party consent pages
+// and back to an API-origin callback that reports success via
+// `window.opener.postMessage`. That whole chain must stay INSIDE the popup:
+// bouncing any hop to the system browser severs `window.opener` and strands
+// the flow.
 // ---------------------------------------------------------------------------
 
 const isHttp = (url) => /^https?:\/\//i.test(url);
@@ -138,13 +110,10 @@ const isAppOrigin = (url) => {
   }
 };
 
-// Child windows must NOT inherit the shell preload: a third-party consent
-// page could otherwise call mikeDesktop.setServerUrl and repoint the shell at
-// a hostile origin. `preload: undefined` here does defeat Electron's default
-// preload inheritance (verified live: the popup has no window.mikeDesktop
-// while window.opener/postMessage back to the app keep working — stripping
-// the preload does not touch the opener wiring, which lives in Chromium's
-// window-proxy plumbing, not in any script we inject).
+// Child windows must NOT inherit a tab's preload: a third-party consent page
+// would otherwise get the tab bridge. `preload: undefined` here does defeat
+// Electron's default preload inheritance, and it leaves the opener wiring
+// alone, which lives in Chromium's window-proxy plumbing.
 const POPUP_WINDOW_OPTIONS = {
   autoHideMenuBar: true,
   webPreferences: {
@@ -154,7 +123,7 @@ const POPUP_WINDOW_OPTIONS = {
   },
 };
 
-// Shared window.open policy for the main window and every child: blank and
+// Shared window.open policy for every tab and every child window: blank and
 // app-origin targets become real (fenced, preload-less) windows; external
 // http(s) goes to the default browser; anything else (file:, custom schemes)
 // is dropped outright.
@@ -165,7 +134,7 @@ function windowOpenPolicy({ url }) {
       overrideBrowserWindowOptions: POPUP_WINDOW_OPTIONS,
     };
   }
-  // mailto: matters even though the frontend has none of its own — the
+  // mailto: matters even though the frontend has none of its own: the
   // markdown renderer gives every LLM-authored link target=_blank, and a
   // model can perfectly well emit a mailto link in an answer.
   if (isHttp(url) || url.startsWith("mailto:")) {
@@ -174,9 +143,23 @@ function windowOpenPolicy({ url }) {
   return { action: "deny" };
 }
 
+// What a tab adds to that policy: a link into the app that asks for a tab
+// (Command-click, middle-click, target=_blank) gets one. Command-click and
+// middle-click open it beside the current tab without switching to it.
+function tabWindowOpenPolicy(contents) {
+  return (details) => {
+    const { url, disposition } = details;
+    const wantsTab = disposition === "background-tab" || disposition === "foreground-tab";
+    if (wantsTab && isAppOrigin(url) && tabs) {
+      tabs.open({ url, beside: tabs.idOf(contents), background: disposition === "background-tab" });
+      return { action: "deny" };
+    }
+    return windowOpenPolicy(details);
+  };
+}
+
 // Fence applied to every allowed child window (and, recursively, to popups a
-// popup opens). Deliberately NOT attached: the connect-screen did-fail-load
-// bounce — a consent page failing to load must not hijack the main session.
+// popup opens).
 function fenceChildWindow(child) {
   const contents = child.webContents;
   contents.on("will-navigate", (event, url) => {
@@ -191,41 +174,51 @@ function fenceChildWindow(child) {
   attachContextMenu(contents);
 }
 
-// Navigation policy for the main window, shared by will-navigate and
-// will-redirect. App-origin and the shell's own pages pass; everything else is
-// prevented, then — only if the MAIN WINDOW ITSELF initiated it — resolved to
-// a download or the browser.
+// Navigation policy for a tab, shared by will-navigate and will-redirect.
+// The app's own origin passes; everything else is prevented, then — only if
+// THE TAB ITSELF initiated it — resolved to a download or the browser.
 //
 // The initiator gate closes an opener-tabnabbing hole the popup design opens
 // up: every fenced popup holds a live window.opener handle, and the HTML spec
 // lets a cross-origin auxiliary context navigate its opener. Without this
 // check, a hostile consent page could run `opener.location = evil.dmg`, whose
-// foreign navigation the main window would silently probe and download with no
-// prompt. A navigation whose initiator is anything but the main window's own
-// main frame (a popup, a subframe, or unknown) is dropped outright.
-function handleMainWindowNavigation(event, url) {
+// foreign navigation the tab would silently probe and download with no
+// prompt. A navigation whose initiator is anything but the tab's own main
+// frame (a popup, a subframe, or unknown) is dropped outright.
+function handleTabNavigation(contents, event, url) {
   if (isAppOrigin(url)) return;
-  // Bundled pages are opened by the main process via loadFile. Renderer
-  // navigation (including redirects and dropped files) cannot open them.
   event.preventDefault();
-
-  const selfInitiated =
-    win &&
-    !win.webContents.isDestroyed() &&
-    event.initiator === win.webContents.mainFrame;
-  if (!selfInitiated) return;
+  if (contents.isDestroyed() || event.initiator !== contents.mainFrame) return;
 
   if (isHttp(url)) {
     // Foreign-origin same-window navigation: probe whether it's really a
     // download (presigned doc URL) or a page for the browser — see the
     // Downloads section for why this can't be decided synchronously.
-    void resolveForeignNavigation(url, win.webContents);
+    void resolveForeignNavigation(url, contents);
   } else if (url.startsWith("mailto:")) {
-    // Same rationale as in windowOpenPolicy: model-authored markdown can emit
-    // mailto links, and those belong to the OS mail client.
     openExternalOrCapture(url);
   }
   // Other schemes: swallowed. Nothing legitimate reaches here.
+}
+
+// Everything a new tab's page needs before it loads anything.
+function configureTab(contents) {
+  contents.setWindowOpenHandler(tabWindowOpenPolicy(contents));
+  contents.on("did-create-window", fenceChildWindow);
+  attachContextMenu(contents);
+  // will-redirect shares the handler: a 30x off-origin does NOT fire
+  // will-navigate, and letting it through would render a foreign page in a
+  // view that carries the tab bridge.
+  contents.on("will-navigate", (event, url) => handleTabNavigation(contents, event, url));
+  contents.on("will-redirect", (event, url) => handleTabNavigation(contents, event, url));
+  // The row already separates the page from the window's edge, so the page
+  // gives up the space it keeps clear at the top in a browser. Inserted CSS
+  // does not outlive its document.
+  contents.on("did-navigate", () => {
+    void contents.insertCSS(`:root { --desktop-shell-lift: ${layout.PAGE_LIFT}px !important; }`).catch(() => {});
+  });
+  contents.on("before-input-event", (_event, input) => watchForMenuKey(input));
+  contents.on("focus", () => buildMenu());
 }
 
 // ---------------------------------------------------------------------------
@@ -303,62 +296,39 @@ function collisionFreeSavePath(dir, filename) {
   return candidate;
 }
 
-// Where downloads go when no folder was chosen on the set-up screen.
 // MIKE_DOWNLOAD_DIR exists for e2e artifact capture.
-const fallbackDownloadDir = () => process.env.MIKE_DOWNLOAD_DIR || app.getPath("downloads");
-const proposedSaveFolder = () => fileAccess.defaultSaveFolder({ home: app.getPath("home") });
+const downloadDir = () => process.env.MIKE_DOWNLOAD_DIR || app.getPath("downloads");
 
 function setupDownloads() {
   session.defaultSession.on("will-download", (_event, item) => {
     // No save dialog: the flow starts from an in-app "download" affordance,
     // and a native prompt would be a worse experience than the browser it
-    // replaces. The exception is a chosen folder Mike cannot write to (see
-    // file-access.js): then the person picks where this download goes.
-    const settings = loadSettings();
-    const folder = fileAccess.recordedSaveFolder(settings);
-    const decision = fileAccess.decideDownload({
-      folder,
-      fallback: fallbackDownloadDir(),
-      writeProblem: (dir) => fileAccess.folderWriteProblem(dir),
-    });
-    if (folder && (decision.problem ?? null) !== fileAccess.saveFolderProblem(settings)) {
-      saveSettings(fileAccess.problemPatch(folder, decision.problem));
+    // replaces.
+    const dir = downloadDir();
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch {
+      /* setSavePath will surface the failure via "interrupted" below */
     }
-    const dir = decision.dir;
-    let savePath = null;
-    if (decision.saveTo === "dialog") {
-      // Leaving the save path unset makes Electron show the save dialog.
-      item.setSaveDialogOptions({ defaultPath: path.join(dir, item.getFilename()) });
-    } else {
-      try {
-        fs.mkdirSync(dir, { recursive: true });
-      } catch {
-        /* setSavePath will surface the failure via "interrupted" below */
-      }
-      savePath = collisionFreeSavePath(dir, item.getFilename());
-      item.setSavePath(savePath);
-    }
+    const savePath = collisionFreeSavePath(dir, item.getFilename());
+    item.setSavePath(savePath);
     item.once("done", (_e, state) => {
-      const savedTo = savePath ?? item.getSavePath();
       // Seam twin of MIKE_E2E_CAPTURE_EXTERNAL: an attached automation client
       // (Playwright over CDP) installs its own browser-level download
       // behavior, diverting the bytes away from setSavePath — so e2e can't
-      // watch the directory. This log records that the handler ran, which
-      // way it went, and where it saved (or would have, under automation).
+      // watch the directory. This log records that the handler ran and where
+      // it saved (or would have, under automation).
       const logFile = process.env.MIKE_E2E_DOWNLOAD_LOG;
       if (logFile) {
         try {
-          fs.appendFileSync(
-            logFile,
-            JSON.stringify({ state, savePath: savedTo, via: decision.saveTo, url: item.getURL() }) + "\n",
-          );
+          fs.appendFileSync(logFile, JSON.stringify({ state, savePath, url: item.getURL() }) + "\n");
         } catch (err) {
           console.error("[mike-desktop] failed to log download", err);
         }
       }
-      if (savePath) reservedSavePaths.delete(savePath);
+      reservedSavePaths.delete(savePath);
       if (state === "completed") {
-        app.dock?.downloadFinished(savedTo);
+        app.dock?.downloadFinished(savePath);
       } else {
         console.error("[mike-desktop] download", state, item.getURL());
       }
@@ -369,7 +339,7 @@ function setupDownloads() {
 // ---------------------------------------------------------------------------
 // Context menu — right-click copy/paste/spellcheck, the absence of which is
 // the fastest way for a web-in-a-window app to feel broken. Shared by the
-// main window and every child.
+// tabs and every child window.
 // ---------------------------------------------------------------------------
 
 function attachContextMenu(contents) {
@@ -411,6 +381,14 @@ function attachContextMenu(contents) {
     // navigation policy keeps shut. Copy Link stays available for any scheme.
     if (params.linkURL) {
       if (template.length > 0) template.push({ type: "separator" });
+      // Offered in a tab's own page only, never in a popup.
+      const tabId = tabs?.idOf(contents) ?? null;
+      if (tabId !== null && isAppOrigin(params.linkURL)) {
+        template.push({
+          label: "Open in New Tab",
+          click: () => tabs?.open({ url: params.linkURL, beside: tabId, background: true }),
+        });
+      }
       if (isHttp(params.linkURL) || params.linkURL.startsWith("mailto:")) {
         template.push({
           label: "Open Link in Browser",
@@ -430,69 +408,130 @@ function attachContextMenu(contents) {
 }
 
 // ---------------------------------------------------------------------------
-// Window
+// Window: the top row (pages/shell.html) is the window's own page, and each
+// tab's page is a view below it (tabs/host.js).
 // ---------------------------------------------------------------------------
 
 let win = null;
-let navigationId = 0;
+let tabs = null;
+// What the window shows in place of the tabs' pages while Mike starts, or
+// when it cannot: { kind: "starting" | "error", heading, detail, retry }.
+let stage = null;
+let shellReady = false;
+// The saved tabs are only replaced once they have been brought back.
+let sessionLive = false;
+// Whether the page in front is dark, remembered so the row is drawn in the
+// right colours before any page has loaded.
+let lastDark = false;
 
-function loadShellPage(page, options) {
-  navigationId++;
-  return win?.loadFile(page, options);
-}
+const windowBackground = (dark) => (dark ? layout.ROW_COLOURS.dark : layout.ROW_COLOURS.light);
+// Windows draws its three window buttons over the right end of the row.
+const windowsButtons = (dark) => ({
+  color: windowBackground(dark),
+  symbolColor: dark ? layout.ROW_COLOURS.darkText : layout.ROW_COLOURS.lightText,
+  height: layout.ROW_HEIGHT,
+});
 
-// hiddenInset draws the traffic lights over the top-left of the page, where
-// the web app has its sidebar. The web app's shell keeps a strip of
-// --desktop-titlebar-inset clear at the top (0 in a browser). Setting it here
-// moves the sidebar below the lights, makes the strip the window's drag
-// handle, and shows the strip's Back and Forward buttons to the right of the
-// lights. Only macOS draws controls over the page. The values are !important
-// because the web app's own defaults would otherwise win the cascade.
-const TITLEBAR_HEIGHT = 32;
-// Centres the 12px lights in the strip.
-const TRAFFIC_LIGHTS = { x: 20, y: (TITLEBAR_HEIGHT - 12) / 2 };
-// Full screen hides the lights, so the buttons move to the window's edge.
-const titlebarCss = (fullScreen) => `
-  :root {
-    --desktop-titlebar-inset: ${TITLEBAR_HEIGHT}px !important;
-    --desktop-titlebar-controls-inset: ${fullScreen ? 12 : 84}px !important;
-  }
-  [data-slot="desktop-titlebar"] { -webkit-app-region: drag; }
-  [data-slot="desktop-history"] { display: flex !important; -webkit-app-region: no-drag; }
-`;
-// The CSS inserted into the current document, or null when it has none.
-let titlebarInset = null;
-
-function applyTitlebarInset() {
-  if (process.platform !== "darwin" || !win) return;
-  const contents = win.webContents;
-  if (!isHttp(contents.getURL())) return;
+function shellState() {
   const fullScreen = win.isFullScreen();
-  if (titlebarInset?.fullScreen === fullScreen) return;
-  const previous = titlebarInset;
-  titlebarInset = {
+  const row = tabs.row();
+  return {
+    platform: process.platform,
     fullScreen,
-    key: contents.insertCSS(titlebarCss(fullScreen)).catch(() => null),
+    origin: new URL(serverUrl()).origin,
+    controlsStart: layout.controlsStart({ platform: process.platform, fullScreen }),
+    rightReserve: isWindows ? layout.WINDOWS_BUTTONS_WIDTH : layout.EDGE_INSET,
+    ...row,
+    dark: lastDark,
+    stage,
   };
-  void previous?.key
-    .then((key) => key && contents.removeInsertedCSS(key))
-    .catch(() => {});
 }
 
-// Back and Forward stay inside the workspace: older entries can be the
-// shell's own pages, which would restart the connection flow.
-function goHistory(offset) {
-  const contents = win?.webContents;
-  if (!contents || !isHttp(contents.getURL())) return;
-  const history = contents.navigationHistory;
-  const target = history.getEntryAtIndex(history.getActiveIndex() + offset);
-  if (!target || !isHttp(target.url)) return;
-  if (new URL(target.url).origin !== new URL(contents.getURL()).origin) return;
-  history.goToOffset(offset);
+let statePushPending = false;
+function pushState() {
+  if (statePushPending) return;
+  statePushPending = true;
+  setImmediate(() => {
+    statePushPending = false;
+    if (!win || !tabs) return;
+    const row = tabs.row();
+    if (typeof row.dark === "boolean" && row.dark !== lastDark) {
+      lastDark = row.dark;
+      saveSettings({ dark: lastDark });
+      win.setBackgroundColor(windowBackground(lastDark));
+      if (isWindows) win.setTitleBarOverlay(windowsButtons(lastDark));
+    }
+    const front = row.tabs.find((tab) => tab.id === row.activeId);
+    win.setTitle(front ? `${front.title} - Mike` : "Mike");
+    if (shellReady) win.webContents.send("mike:shell-state", shellState());
+    buildMenu();
+    scheduleSessionSave();
+  });
 }
+
+let sessionSaveTimer = null;
+function saveSession() {
+  clearTimeout(sessionSaveTimer);
+  sessionSaveTimer = null;
+  if (sessionLive && tabs) saveSettings({ session: { ...tabs.snapshot(), server: sessionServer() } });
+}
+// Whose tabs a saved session holds: a development server's, by its address,
+// or (null) those of Mike running on this computer. Tabs saved against one
+// are not brought back against another, whose pages they do not name.
+function sessionServer() {
+  return runsLocally() ? null : serverUrl();
+}
+function savedSession() {
+  const saved = loadSettings().session;
+  return saved && (saved.server ?? null) === sessionServer() ? saved : null;
+}
+function scheduleSessionSave() {
+  if (!sessionLive || sessionSaveTimer) return;
+  sessionSaveTimer = setTimeout(saveSession, 1_000);
+}
+
+function showStage(next) {
+  stage = next;
+  tabs?.setHidden(true);
+  pushState();
+}
+
+// One tab's page failing to load is that tab's trouble: the notice goes when
+// another tab comes to the front, so a page that did load is not kept hidden.
+function tabsChanged() {
+  if (stage && stage.tab !== undefined && tabs && tabs.activeId() !== stage.tab) {
+    stage = null;
+    tabs.setHidden(false);
+  }
+  pushState();
+}
+
+// A page is about to be closed and says it has work that is not saved, or
+// has stopped responding and cannot say.
+function confirmLeave(title, { responding }) {
+  if (!win) return true;
+  const tab = title ? `“${title}”` : "This tab";
+  const choice = dialog.showMessageBoxSync(win, {
+    type: "warning",
+    message: responding ? `${tab} has changes that are not saved yet.` : `${tab} is not responding.`,
+    ...(responding ? {} : { detail: "Closing it loses any changes that are not saved yet." }),
+    buttons: [responding ? "Discard Changes" : "Close Anyway", "Cancel"],
+    defaultId: 1,
+    cancelId: 1,
+  });
+  return choice === 0;
+}
+
+// Set by a quit that is waiting on the window's pages, and by a window whose
+// pages have all agreed to go.
+let quitAfterClose = false;
+let leaving = false;
+let asking = false;
 
 function createWindow() {
-  const { bounds } = loadSettings();
+  const settings = loadSettings();
+  const { bounds } = settings;
+  lastDark = typeof settings.dark === "boolean" ? settings.dark : nativeTheme.shouldUseDarkColors;
   win = new BrowserWindow({
     width: bounds?.width ?? 1280,
     height: bounds?.height ?? 860,
@@ -503,88 +542,96 @@ function createWindow() {
     minWidth: 800,
     minHeight: 600,
     show: false,
-    // Content draws up to the top edge behind inset traffic lights — the
-    // standard "modern mac app" look. The web app leaves a strip clear for
-    // them; see applyProductChrome.
-    titleBarStyle: isMac ? "hiddenInset" : "default",
-    ...(isMac ? { trafficLightPosition: TRAFFIC_LIGHTS } : {}),
+    backgroundColor: windowBackground(lastDark),
+    // The row takes the place of the title bar. On a Mac the traffic lights
+    // sit at its left end; on Windows the window buttons sit at its right.
+    ...(isMac ? { titleBarStyle: "hiddenInset", trafficLightPosition: layout.TRAFFIC_LIGHTS } : {}),
+    ...(isWindows ? { titleBarStyle: "hidden", titleBarOverlay: windowsButtons(lastDark) } : {}),
     webPreferences: {
-      preload: path.join(__dirname, "preload.js"),
+      preload: path.join(__dirname, "shell-preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
-      spellcheck: true,
+    },
+  });
+  const created = win;
+
+  tabs = createTabHost({
+    win,
+    preload: path.join(__dirname, "preload.js"),
+    origin: () => new URL(serverUrl()).origin,
+    homePath: HOME_PATH,
+    configure: configureTab,
+    confirmLeave,
+    onChange: tabsChanged,
+    // Closing the last tab closes the window.
+    onEmpty: () => created.close(),
+    onLoadFailed: (id) => {
+      // A tab behind the one in front loads again when it is opened.
+      if (!tabs || id !== tabs.activeId()) return;
+      showStage({ kind: "error", heading: "Mike stopped responding", detail: "", retry: true, tab: id });
     },
   });
 
-  win.once("ready-to-show", () => win.show());
-  win.on("close", () => {
-    saveSettings({ bounds: win.getBounds() });
+  win.once("ready-to-show", () => win?.show());
+  // The area below the title bar, which is not always the size the window
+  // reports before it is shown.
+  win.contentView.on("bounds-changed", () => tabs?.layout());
+  win.on("enter-full-screen", pushState);
+  win.on("leave-full-screen", pushState);
+  win.on("close", (event) => {
+    saveSettings({ bounds: created.getBounds() });
+    saveSession();
+    const host = tabs;
+    if (leaving || win !== created || !host) return;
+    // The pages are asked first, as a browser asks them: one with work that
+    // is not saved can keep the window open.
+    event.preventDefault();
+    // Asked to close again while the pages are still answering: one round
+    // of questions is enough.
+    if (asking) return;
+    asking = true;
+    void host.leaveAll().then((left) => {
+      asking = false;
+      const quit = quitAfterClose;
+      quitAfterClose = false;
+      if (!left || created.isDestroyed()) return;
+      leaving = true;
+      created.close();
+      if (quit) app.quit();
+    });
   });
   win.on("closed", () => {
+    if (win !== created) return;
+    leaving = false;
+    asking = false;
+    tabs?.closeAll();
     win = null;
-    navigationId++;
+    tabs = null;
+    stage = null;
+    shellReady = false;
+    sessionLive = false;
+    openAttempt++;
+    buildMenu();
   });
 
-  win.webContents.setWindowOpenHandler(windowOpenPolicy);
-  win.webContents.on("did-create-window", fenceChildWindow);
-  attachContextMenu(win.webContents);
-
-  // will-redirect shares the handler: a 30x off-origin does NOT fire
-  // will-navigate, and letting it through would render a foreign page in the
-  // main window — the one window that carries the preload bridge. Same policy
-  // for both.
-  win.webContents.on("will-navigate", handleMainWindowNavigation);
-  win.webContents.on("will-redirect", handleMainWindowNavigation);
-
-  // Server died mid-session (laptop closed, docker stopped): show the
-  // connection screen instead of Chromium's error page. Subframes and
-  // subresources fail all the time (ad-blocked iframes, dead embeds) and
-  // must not kick a healthy session to the connect screen.
-  win.webContents.on(
-    "did-fail-load",
-    (_e, code, _desc, failedUrl, isMainFrame) => {
-      if (!isMainFrame) return;
-      if (code === -3 /* aborted, e.g. our own redirect */) return;
-      if (failedUrl && failedUrl.startsWith("file:")) return;
-      void showConnectPage();
-    },
-  );
-
-  // The shell's own pages mark `-webkit-app-region: drag` regions (their
-  // body doubles as a titlebar under hiddenInset), and Chromium only
-  // replaces a window's native drag regions when the NEXT document reports
-  // regions of its own. The web app declares no app-region at all, so
-  // navigating shell page → product leaves the shell page's regions in
-  // force — and after local-boot.html (whole body draggable) that is the
-  // entire window: a drag region swallows every mouse event
-  // (electron/electron#1354), so nothing in the product is clickable.
-  // Force every http(s) document to report an explicit no-drag region,
-  // which resets the native regions to none.
-  win.webContents.on("did-navigate", (_e, url) => {
-    buildMenu(url);
-    // Inserted CSS does not outlive its document.
-    titlebarInset = null;
-    if (!isHttp(url)) return;
-    void win.webContents
-      .insertCSS("html, body { -webkit-app-region: no-drag; }")
-      .catch(() => {});
-    applyTitlebarInset();
-  });
+  // The row is a bundled page and stays one: it goes nowhere and opens
+  // nothing. A file dropped on it would otherwise replace it.
+  win.webContents.on("will-navigate", (event) => event.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("before-input-event", (_event, input) => watchForMenuKey(input));
 
   // The three-finger form of the trackpad's "swipe between pages" gesture;
   // preload.js handles the two-finger form. Electron emits this on macOS
   // only, and the platform check keeps it that way if that ever changes.
   if (isMac) {
     win.on("swipe", (_e, direction) => {
-      if (direction === "left") goHistory(-1);
-      else if (direction === "right") goHistory(1);
+      if (direction === "left") tabs?.goHistory(-1);
+      else if (direction === "right") tabs?.goHistory(1);
     });
   }
 
-  win.on("enter-full-screen", applyTitlebarInset);
-  win.on("leave-full-screen", applyTitlebarInset);
-
-  void connectOrExplain();
+  void win.loadFile(SHELL_PAGE);
+  void openWorkspace();
 }
 
 async function serverReachable(url) {
@@ -603,233 +650,197 @@ async function serverReachable(url) {
 }
 
 function localStackAvailable() {
-  if (!isMac || process.arch !== "arm64") return false;
   try {
-    const { stackPaths } = require("./local/config");
-    return fs.existsSync(stackPaths(app).gotrue);
+    const { stackAvailable } = require("./local/config");
+    return stackAvailable(app);
   } catch {
     return false;
   }
 }
 
-async function connectOrExplain() {
+// Starts Mike's services on this computer if they are not running, then
+// brings back the tabs. The window shows progress in the meantime, and what
+// went wrong if they cannot start.
+let openAttempt = 0;
+let localBoot = null;
+let lastLocalStatus = "";
+async function openWorkspace() {
   if (!win) return;
-  const mode = currentMode();
-  if (mode === "connect") return showConnectPage();
-  if (mode === "local") return startLocalAndLoad();
-  const request = ++navigationId;
-  const target = serverUrl();
-  const reachable = isHttp(target) && await serverReachable(target);
-  if (!win || request !== navigationId) return;
-  if (reachable) {
-    await win.loadURL(target);
-  } else {
-    await showConnectPage("The server could not be reached.");
-  }
-}
-
-async function showConnectPage(error) {
-  if (!win) return;
-  await loadShellPage(CONNECT_PAGE, {
-    query: { server: serverUrl(), ...(error ? { error } : {}) },
-  });
-}
-
-// Boot the supervised local stack behind a progress page, then load the
-// local frontend. Loaded lazily: remote-mode users never pay for the
-// supervisor module.
-//
-// Until the person has seen the file access screen once, it stands in for the
-// progress page. The stack boots behind it, so reading it costs no time; the
-// person's answer then continues here, to the workspace if it is ready or to
-// the progress page if not.
-let localBootInFlight = null;
-let lastLocalStatus = null;
-async function startLocalAndLoad() {
-  if (!win) return;
-  const { startLocalStack, localStackRunning } = require("./local/supervisor");
-  const askFirst = fileAccess.fileAccessScreenDue(loadSettings(), process.platform);
-  if (localStackRunning() && !askFirst) return void (await win.loadURL(LOCAL_FRONTEND_URL));
-  if (askFirst) {
-    await showFileAccessPage({ revisit: false });
-    if (localStackRunning()) return;
-  } else {
-    await loadShellPage(LOCAL_BOOT_PAGE);
-    if (localBootInFlight && lastLocalStatus) win?.webContents.send("mike:local-status", lastLocalStatus);
-  }
-  if (localBootInFlight) return localBootInFlight;
-  lastLocalStatus = null;
-  localBootInFlight = (async () => {
-    try {
-      await startLocalStack(app, (msg) => {
-        lastLocalStatus = msg;
-        win?.webContents.send("mike:local-status", msg);
+  const attempt = ++openAttempt;
+  const current = () => Boolean(win) && attempt === openAttempt;
+  if (runsLocally()) {
+    if (!localStackAvailable()) {
+      showStage({
+        kind: "error",
+        heading: "This copy of Mike is incomplete",
+        detail: "Download Mike again to repair it.",
+        retry: false,
       });
-      if (win && win.webContents.getURL() === pathToFileURL(LOCAL_BOOT_PAGE).href) {
-        await win.loadURL(LOCAL_FRONTEND_URL);
-      }
-    } catch (err) {
-      console.error("[mike-desktop] local stack failed", err);
-      if (win && win.webContents.getURL() === pathToFileURL(LOCAL_BOOT_PAGE).href) {
-        await showConnectPage("The local workspace could not start. See the local service logs for details.");
-      }
-    } finally {
-      localBootInFlight = null;
+      return;
     }
-  })();
-  await localBootInFlight;
-}
-
-// The set-up screen (file-access.html): first run of the local workspace
-// (revisit false), or opened again from the Mike menu, which returns to the
-// page it left.
-let loginItem = null;
-const currentLoginItem = () => (loginItem ??= loginItems.loginItem({ app }));
-let fileAccessReturnUrl = null;
-async function showFileAccessPage({ revisit }) {
-  if (!win) return;
-  const { dataPaths } = require("./local/config");
-  const current = win.webContents.getURL();
-  fileAccessReturnUrl = revisit && isHttp(current) ? current : null;
-  const settings = loadSettings();
-  const item = currentLoginItem();
-  // On revisit the login item shows what macOS reports, since it can be
-  // removed in System Settings; on first run it starts on.
-  const login = revisit ? item.get() : { openAtLogin: loginItems.recordedLoginChoice(settings) ?? true, status: "" };
-  const saveFolder = fileAccess.recordedSaveFolder(settings) ?? proposedSaveFolder();
-  await loadShellPage(FILE_ACCESS_PAGE, {
-    query: {
-      dataFolder: dataPaths(app).root,
-      saveFolder,
-      saveFolderExists: fs.existsSync(saveFolder) ? "1" : "0",
-      saveFolderProblem: fileAccess.saveFolderProblem(settings) ?? "",
-      ...(item.supported ? { openAtLogin: login.openAtLogin ? "1" : "0", loginStatus: login.status ?? "" } : {}),
-      ...(revisit ? { revisit: "1" } : {}),
-    },
-  });
-}
-
-// ---------------------------------------------------------------------------
-// IPC for the connection screen
-// ---------------------------------------------------------------------------
-
-// These channels change where the shell points and reload it — power the
-// hosted web app must never wield. The preload bridge is attached to the main
-// window too, so gate every handler on the sender actually being one of the
-// shell's own bundled pages (the connect screen); a request from the loaded
-// product (or an XSS within it) is ignored.
-const fromMainFrame = (event) => Boolean(win && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame);
-const fromShellPage = (event) =>
-  fromMainFrame(event) && isShellPage(event.senderFrame?.url ?? "");
-
-// Sent by the preload for a two-finger swipe; see preload.js.
-ipcMain.on("mike:history-swipe", (event, offset) => {
-  if (!isMac || event.sender !== win?.webContents) return;
-  if (event.senderFrame !== event.sender.mainFrame) return;
-  if (offset === -1 || offset === 1) goHistory(offset);
-});
-// The connect screen starts empty unless a self-hosted server is in use.
-ipcMain.handle("mike:get-server-url", () => (currentMode() === "remote" ? serverUrl() : ""));
-ipcMain.handle("mike:set-server-url", (event, url) => {
-  if (fromShellPage(event)) {
-    const server = selfHostedServerUrl(url);
-    if (!server) throw new Error("Enter the HTTP or HTTPS address of a self-hosted Mike server.");
-    // Choosing a URL is choosing remote mode — the two are one decision on
-    // the connect screen, so flipping them together can't strand the app
-    // pointed at a URL while local mode still owns the window.
-    chooseWorkspace({ serverUrl: server, mode: "remote" });
-  }
-  return serverUrl();
-});
-ipcMain.handle("mike:retry", (event) => {
-  if (fromShellPage(event)) return connectOrExplain();
-});
-ipcMain.handle("mike:start-local", (event) => {
-  if (!fromShellPage(event) || !localStackAvailable()) return;
-  chooseWorkspace({ mode: "local" });
-  return startLocalAndLoad();
-});
-ipcMain.handle("mike:local-available", () => {
-  // The connect screen only offers "Run locally" when this build actually
-  // carries the stack (binaries fetched / resources staged).
-  return localStackAvailable();
-});
-// The file access screen's own channels: only that page may use them.
-const fromFileAccessPage = (event) => {
-  if (!fromShellPage(event)) return false;
-  const url = new URL(event.senderFrame.url);
-  url.search = "";
-  url.hash = "";
-  return url.href === FILE_ACCESS_URL;
-};
-// The system folder picker. Picking a folder there also grants Mike access
-// to it, so macOS asks nothing more for the rest of this session.
-ipcMain.handle("mike:pick-save-folder", async (event, current) => {
-  if (!fromFileAccessPage(event)) return null;
-  return fileAccess.pickFolder({
-    current: typeof current === "string" ? current : proposedSaveFolder(),
-    showOpenDialog: (options) => dialog.showOpenDialog(win, options),
-  });
-});
-// Records the folder (taking effect for the next download) and reports
-// whether Mike can write to it, creating it if needed.
-ipcMain.handle("mike:set-save-folder", async (event, folder) => {
-  if (!fromFileAccessPage(event)) return null;
-  if (typeof folder !== "string" || !path.isAbsolute(folder)) throw new Error("Choose a folder.");
-  const problem = await fileAccess.folderWriteProblemAsync(folder);
-  saveSettings({ ...fileAccess.saveFolderPatch(folder), ...fileAccess.problemPatch(folder, problem) });
-  return { path: folder, problem, exists: fs.existsSync(folder) };
-});
-ipcMain.handle("mike:set-open-at-login", (event, openAtLogin) => {
-  if (!fromFileAccessPage(event)) return null;
-  if (typeof openAtLogin !== "boolean") throw new Error("Open at login must be true or false.");
-  saveSettings(loginItems.loginChoicePatch(openAtLogin));
-  try {
-    return loginItems.applyLoginChoice(currentLoginItem(), openAtLogin);
-  } catch (err) {
-    console.error("[mike-desktop] failed to change the login item", err);
-    return currentLoginItem().get();
-  }
-});
-ipcMain.handle("mike:file-access-continue", (event) => {
-  if (!fromFileAccessPage(event)) return;
-  const back = fileAccessReturnUrl;
-  fileAccessReturnUrl = null;
-  if (back && isAppOrigin(back)) return win?.loadURL(back);
-  return connectOrExplain();
-});
-// "data" is the workspace folder, created if missing; "save" is the folder
-// for saved files, recorded or proposed, shown only once it exists.
-ipcMain.handle("mike:show-folder", (event, which) => {
-  if (!fromFileAccessPage(event)) return;
-  let folder;
-  if (which === "data") {
-    const { dataPaths } = require("./local/config");
-    folder = dataPaths(app).root;
-    fs.mkdirSync(folder, { recursive: true });
-  } else if (which === "save") {
-    folder = fileAccess.recordedSaveFolder(loadSettings()) ?? proposedSaveFolder();
-    if (!fs.existsSync(folder)) return;
-  } else {
+    const supervisor = require("./local/supervisor");
+    if (!supervisor.localStackRunning()) {
+      showStage({ kind: "starting", heading: "Starting Mike", detail: localBoot ? lastLocalStatus : "" });
+      localBoot ??= supervisor
+        .startLocalStack(app, (message) => {
+          lastLocalStatus = String(message);
+          if (stage?.kind === "starting") showStage({ ...stage, detail: lastLocalStatus });
+        })
+        .finally(() => {
+          localBoot = null;
+        });
+      try {
+        await localBoot;
+      } catch (err) {
+        console.error("[mike-desktop] local services failed to start", err);
+        if (current()) {
+          const { dataPaths } = require("./local/config");
+          showStage({
+            kind: "error",
+            heading: "Mike could not start",
+            detail: `Logs are kept in ${dataPaths(app).logs}`,
+            retry: true,
+          });
+        }
+        return;
+      }
+    }
+  } else if (!(await serverReachable(serverUrl()))) {
+    if (current()) {
+      showStage({ kind: "error", heading: "Mike could not be reached", detail: serverUrl(), retry: true });
+    }
     return;
   }
-  openExternalOrCapture(pathToFileURL(folder).href);
+  if (!current() || !tabs) return;
+  stage = null;
+  tabs.setHidden(false);
+  if (tabs.count() === 0) {
+    tabs.restore(savedSession());
+    sessionLive = true;
+  } else {
+    tabs.reloadFailed();
+  }
+  pushState();
+}
+
+function newTab() {
+  if (!win) return createWindow();
+  if (stage || !tabs) return;
+  tabs.open();
+}
+
+// ---------------------------------------------------------------------------
+// Messages from the top row. Only the row's own page may send them.
+// ---------------------------------------------------------------------------
+
+function fromShell(event) {
+  try {
+    return Boolean(win && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame);
+  } catch {
+    return false;
+  }
+}
+const tabId = (value) => (Number.isInteger(value) ? value : null);
+
+ipcMain.handle("mike:shell-ready", (event) => {
+  if (!fromShell(event) || !tabs) return null;
+  shellReady = true;
+  return shellState();
+});
+ipcMain.on("mike:shell-activate-tab", (event, id, options) => {
+  if (!fromShell(event) || tabId(id) === null) return;
+  tabs?.activate(id, { keepRowFocus: options?.keepRowFocus === true });
+});
+ipcMain.on("mike:shell-close-tab", (event, id) => {
+  if (fromShell(event) && tabId(id) !== null) tabs?.close(id);
+});
+ipcMain.on("mike:shell-move-tab", (event, id, index) => {
+  if (fromShell(event) && tabId(id) !== null && Number.isInteger(index)) tabs?.move(id, index);
+});
+ipcMain.on("mike:shell-new-tab", (event) => {
+  if (fromShell(event)) newTab();
+});
+ipcMain.on("mike:shell-history", (event, offset) => {
+  if (fromShell(event) && (offset === -1 || offset === 1)) tabs?.goHistory(offset);
+});
+ipcMain.on("mike:shell-retry", (event) => {
+  if (fromShell(event)) void openWorkspace();
+});
+ipcMain.on("mike:shell-tab-menu", (event, id) => {
+  if (!fromShell(event) || tabId(id) === null || !tabs) return;
+  Menu.buildFromTemplate([
+    { label: "New Tab", click: () => newTab() },
+    { type: "separator" },
+    { label: "Close Tab", click: () => tabs?.close(id) },
+    { label: "Close Other Tabs", enabled: tabs.count() > 1, click: () => tabs?.closeOthers(id) },
+    { type: "separator" },
+    { label: "Reopen Closed Tab", enabled: tabs.canReopen(), click: () => tabs?.reopen() },
+  ]).popup({ window: win });
+});
+ipcMain.on("mike:shell-app-menu", (event, position) => {
+  if (!fromShell(event)) return;
+  popUpAppMenu({ x: Math.round(Number(position?.x) || 0), y: Math.round(Number(position?.y) || layout.ROW_HEIGHT) });
+});
+
+// Windows has no menu bar in this window: the row's menu button opens the
+// menu, and so does pressing and letting go of Alt on its own.
+function popUpAppMenu({ x, y }) {
+  if (win) Menu.getApplicationMenu()?.popup({ window: win, x, y });
+}
+let altOnItsOwn = false;
+function watchForMenuKey(input) {
+  if (!isWindows) return;
+  if (input.type === "keyDown") {
+    altOnItsOwn = input.key === "Alt";
+  } else if (input.type === "keyUp" && input.key === "Alt" && altOnItsOwn) {
+    altOnItsOwn = false;
+    popUpAppMenu({ x: layout.EDGE_INSET, y: layout.ROW_HEIGHT });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Messages from a tab's page (see preload.js). They are accepted only from
+// the main frame of a tab that is showing the Mike web app.
+// ---------------------------------------------------------------------------
+
+function fromTab(event) {
+  try {
+    if (!tabs || tabs.idOf(event.sender) === null) return false;
+    if (event.senderFrame !== event.sender.mainFrame) return false;
+    return isAppOrigin(event.senderFrame.url);
+  } catch {
+    return false;
+  }
+}
+
+// The page says what it is showing: its name and icon, whether an answer is
+// being written, where its content starts beside the sidebar and whether it
+// is dark.
+ipcMain.on("mike:tab-update", (event, patch) => {
+  if (fromTab(event)) tabs.report(event.sender, patch);
+});
+// The page asks for another tab, for a Command-click on something that is
+// not a link.
+ipcMain.on("mike:tab-open", (event, target, options) => {
+  if (!fromTab(event) || typeof target !== "string") return;
+  let url;
+  try {
+    url = new URL(target, serverUrl()).href;
+  } catch {
+    return;
+  }
+  tabs.open({ url, beside: tabs.idOf(event.sender), background: options?.background === true });
+});
+// Sent by the preload for a two-finger swipe; see preload.js.
+ipcMain.on("mike:history-swipe", (event, offset) => {
+  if (!isMac || !fromTab(event)) return;
+  if (offset === -1 || offset === 1) tabs.goHistory(offset, event.sender);
 });
 ipcMain.handle("mike:guest-credentials", (event) => {
-  // The one bridge call the PRODUCT may make (everything above is
-  // shell-pages-only): the login page asks for the local guest account and
-  // shows "Continue as guest" when it gets one. Answer only in local mode
-  // and only to the local frontend itself — a hosted page, or anything a
-  // hosted page manages to load in this window, must never be able to pull
-  // credentials out of the shell.
-  if (currentMode() !== "local" || !fromMainFrame(event)) return null;
-  let senderOrigin;
-  try {
-    senderOrigin = new URL(event.senderFrame?.url ?? "").origin;
-  } catch {
-    return null;
-  }
-  if (senderOrigin !== new URL(LOCAL_FRONTEND_URL).origin) return null;
+  // The login page asks for the local guest account and shows "Continue on
+  // this Mac" when it gets one. Answer only when Mike runs on this computer
+  // and only to the local web app itself.
+  if (!runsLocally() || !fromTab(event)) return null;
   const { dataPaths } = require("./local/config");
   const { loadOrCreateSecrets } = require("./local/secrets");
   const secrets = loadOrCreateSecrets(dataPaths(app).secretsFile);
@@ -840,17 +851,27 @@ ipcMain.handle("mike:guest-credentials", (event) => {
 // Menu — the part a browser tab can never give the product. ⌘1–⌘5 mirror the
 // sidebar's NAV_ITEMS order (AppSidebar.tsx), ⌘6 the History entry from its
 // footer menu, so muscle memory transfers between the sidebar and the keys.
+// They change the page in the current tab.
 // ---------------------------------------------------------------------------
 
 function navigate(pathname) {
-  if (!win) return;
-  navigationId++;
-  const target = new URL(pathname, serverUrl()).toString();
-  void win.loadURL(target);
+  if (!tabs || stage) return;
+  tabs.navigate(new URL(pathname, serverUrl()).toString());
 }
 
-function buildMenu(url = "") {
-  const inWebWorkspace = isHttp(url);
+function zoom(step) {
+  const contents = tabs?.activeContents();
+  if (!contents) return;
+  contents.setZoomLevel(step === 0 ? 0 : contents.getZoomLevel() + step);
+}
+
+let builtMenu = null;
+function buildMenu() {
+  const inWorkspace = Boolean(tabs && !stage && tabs.count() > 0);
+  const canReopen = Boolean(tabs && !stage && tabs.canReopen());
+  const key = `${inWorkspace}:${canReopen}:${Boolean(win)}`;
+  if (builtMenu === key) return;
+  builtMenu = key;
   const template = [
     {
       label: isMac ? app.name : "Mike",
@@ -858,22 +879,10 @@ function buildMenu(url = "") {
         { role: "about" },
         { type: "separator" },
         {
-          // mac convention: ⌘, is the app's settings, so it goes to the
-          // product's settings page; the shell's own (rarer) server picker
-          // moves to the shifted variant.
           label: "Settings…",
-          enabled: inWebWorkspace,
+          enabled: inWorkspace,
           accelerator: "CmdOrCtrl+,",
           click: () => navigate("/settings"),
-        },
-        ...(isMac && currentMode() === "local" ? [{
-          label: "Files and Startup…",
-          click: () => void showFileAccessPage({ revisit: true }),
-        }] : []),
-        {
-          label: "Change Server…",
-          accelerator: "CmdOrCtrl+Shift+,",
-          click: () => void showConnectPage(),
         },
         { type: "separator" },
         ...(isMac ? [
@@ -891,50 +900,76 @@ function buildMenu(url = "") {
       label: "File",
       submenu: [
         {
+          id: "new-tab",
+          label: "New Tab",
+          enabled: !stage,
+          accelerator: "CmdOrCtrl+T",
+          click: () => newTab(),
+        },
+        {
           label: "New Chat",
-          enabled: inWebWorkspace,
+          enabled: inWorkspace,
           accelerator: "CmdOrCtrl+N",
           click: () => navigate("/assistant"),
         },
         { type: "separator" },
         {
           label: "Assistant",
-          enabled: inWebWorkspace,
+          enabled: inWorkspace,
           accelerator: "CmdOrCtrl+1",
           click: () => navigate("/assistant"),
         },
         {
           label: "Projects",
-          enabled: inWebWorkspace,
+          enabled: inWorkspace,
           accelerator: "CmdOrCtrl+2",
           click: () => navigate("/projects"),
         },
         {
           label: "Library",
-          enabled: inWebWorkspace,
+          enabled: inWorkspace,
           accelerator: "CmdOrCtrl+3",
           click: () => navigate("/library"),
         },
         {
           label: "Tabular Review",
-          enabled: inWebWorkspace,
+          enabled: inWorkspace,
           accelerator: "CmdOrCtrl+4",
           click: () => navigate("/tabular-reviews"),
         },
         {
           label: "Skills",
-          enabled: inWebWorkspace,
+          enabled: inWorkspace,
           accelerator: "CmdOrCtrl+5",
           click: () => navigate("/skills"),
         },
         {
           label: "History",
-          enabled: inWebWorkspace,
+          enabled: inWorkspace,
           accelerator: "CmdOrCtrl+6",
           click: () => navigate("/history"),
         },
         { type: "separator" },
-        { role: "close" },
+        {
+          // In a window Mike opened for a connector's sign-in this closes
+          // that window; in the main window, the tab in front.
+          id: "close-tab",
+          label: "Close Tab",
+          enabled: Boolean(win),
+          accelerator: "CmdOrCtrl+W",
+          click: (_item, focused) => {
+            if (focused && focused !== win) return focused.close();
+            if (tabs && tabs.count() > 0) return tabs.closeFront();
+            win?.close();
+          },
+        },
+        {
+          id: "reopen-tab",
+          label: "Reopen Closed Tab",
+          enabled: canReopen,
+          accelerator: "CmdOrCtrl+Shift+T",
+          click: () => tabs?.reopen(),
+        },
       ],
     },
     { role: "editMenu" },
@@ -943,35 +978,74 @@ function buildMenu(url = "") {
       submenu: [
         {
           label: "Home",
-          enabled: inWebWorkspace,
+          enabled: inWorkspace,
           accelerator: "CmdOrCtrl+Shift+H",
-          click: () => navigate("/"),
+          click: () => navigate(HOME_PATH),
         },
         {
           label: "Back",
-          enabled: inWebWorkspace,
+          enabled: inWorkspace,
           accelerator: "CmdOrCtrl+[",
-          click: () => goHistory(-1),
+          click: () => tabs?.goHistory(-1),
         },
         {
           label: "Forward",
-          enabled: inWebWorkspace,
+          enabled: inWorkspace,
           accelerator: "CmdOrCtrl+]",
-          click: () => goHistory(1),
+          click: () => tabs?.goHistory(1),
         },
         { type: "separator" },
-        { role: "reload" },
-        { role: "forceReload" },
+        // These act on the tab in front; the roles of the same names would
+        // act on the row.
+        {
+          label: "Reload",
+          enabled: inWorkspace,
+          accelerator: "CmdOrCtrl+R",
+          click: () => tabs?.activeContents()?.reload(),
+        },
+        {
+          label: "Force Reload",
+          enabled: inWorkspace,
+          accelerator: "CmdOrCtrl+Shift+R",
+          click: () => tabs?.activeContents()?.reloadIgnoringCache(),
+        },
         { type: "separator" },
-        { role: "resetZoom" },
-        { role: "zoomIn" },
-        { role: "zoomOut" },
+        { label: "Actual Size", enabled: inWorkspace, accelerator: "CmdOrCtrl+0", click: () => zoom(0) },
+        { label: "Zoom In", enabled: inWorkspace, accelerator: "CmdOrCtrl+Plus", click: () => zoom(0.5) },
+        { label: "Zoom Out", enabled: inWorkspace, accelerator: "CmdOrCtrl+-", click: () => zoom(-0.5) },
         { type: "separator" },
         { role: "togglefullscreen" },
-        { role: "toggleDevTools" },
+        {
+          label: "Toggle Developer Tools",
+          enabled: inWorkspace,
+          accelerator: isMac ? "Alt+Command+I" : "Ctrl+Shift+I",
+          click: () => tabs?.activeContents()?.toggleDevTools(),
+        },
       ],
     },
-    { role: "windowMenu" },
+    {
+      role: "windowMenu",
+      submenu: [
+        { role: "minimize" },
+        { role: "zoom" },
+        { type: "separator" },
+        {
+          id: "next-tab",
+          label: "Show Next Tab",
+          enabled: inWorkspace,
+          accelerator: "Ctrl+Tab",
+          click: () => tabs?.cycle(1),
+        },
+        {
+          id: "previous-tab",
+          label: "Show Previous Tab",
+          enabled: inWorkspace,
+          accelerator: "Ctrl+Shift+Tab",
+          click: () => tabs?.cycle(-1),
+        },
+        ...(isMac ? [{ type: "separator" }, { role: "front" }] : []),
+      ],
+    },
     {
       role: "help",
       submenu: [
@@ -995,8 +1069,7 @@ function buildMenu(url = "") {
 // own running Mike.app for the instance lock (and lose, quitting instantly)
 // and would read/write their real window bounds. Must precede requestSingle-
 // InstanceLock — the lock lives in userData.
-// The app is named MikeOSS, but its data stays in the "Mike" folder that
-// existing installations already use.
+// The app is named MikeOSS, but its data is kept in a folder named "Mike".
 app.setPath(
   "userData",
   process.env.MIKE_USER_DATA_DIR || path.join(app.getPath("appData"), "Mike"),
@@ -1033,7 +1106,16 @@ if (!app.requestSingleInstanceLock()) {
   let quitting = false;
   let stopped = false;
   app.on("before-quit", (event) => {
+    saveSession();
     if (stopped) return;
+    // The window's pages are asked before anything is stopped: a page that
+    // is kept needs the services it was using.
+    if (win && tabs && !leaving) {
+      event.preventDefault();
+      quitAfterClose = true;
+      win.close();
+      return;
+    }
     const supervisor = require("./local/supervisor");
     if (quitting) {
       event.preventDefault();

@@ -14,15 +14,14 @@
    primitives in @mike/ui live outside it and are registered here. */
 @source "../../../packages/ui/src";
 
-/* The desktop app draws its window controls over the top of the page. It sets
-   --desktop-titlebar-inset to the height of the strip it wants kept clear and
-   --desktop-titlebar-controls-inset to the width of those controls, and it
-   shows the strip's Back and Forward buttons. Anything sized to the window
-   uses --app-viewport-height. */
+/* The desktop app shows each page below its own row of tabs, which already
+   separates the page from the window's edge. It sets --desktop-shell-lift to
+   the space the app shell keeps clear at its top in a browser, and the shell
+   moves up by that much. Anything sized to the window uses
+   --app-viewport-height. */
 :root {
-    --desktop-titlebar-inset: 0px;
-    --desktop-titlebar-controls-inset: 0px;
-    --app-viewport-height: calc(100dvh - var(--desktop-titlebar-inset));
+    --desktop-shell-lift: 0px;
+    --app-viewport-height: calc(100dvh + var(--desktop-shell-lift));
 }
 
 /* Table surfaces are transparent. Sticky layers retain an opaque page-color

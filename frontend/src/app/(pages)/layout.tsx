@@ -9,7 +9,7 @@ import { WorkspaceProvider } from "@/app/contexts/WorkspaceContext";
 import { SidebarContext } from "@/app/contexts/SidebarContext";
 import { PageChromeContext } from "@/app/contexts/PageChromeContext";
 import { AppSidebar } from "@/app/components/shared/AppSidebar";
-import { DesktopTitlebar } from "@/app/components/shared/DesktopTitlebar";
+import { DesktopTabReporter } from "@/app/components/shared/DesktopTabReporter";
 import { useResponsiveSidebar } from "@/app/hooks/useResponsiveSidebar";
 import { useContentAreaInsets } from "@/app/hooks/useContentAreaInsets";
 import { preloadSidebarIcons } from "@/app/components/shared/AppSidebarSkeuoIcons";
@@ -102,8 +102,8 @@ export default function MikeLayout({
             <ChatHistoryProvider>
                 <PageChromeContext.Provider value={pageChromeValue}>
                     <SidebarContext.Provider value={sidebarValue}>
-                        <div className="h-dvh flex flex-col bg-app-background">
-                            <DesktopTitlebar />
+                        <DesktopTabReporter />
+                        <div className="-mt-(--desktop-shell-lift) flex h-(--app-viewport-height) flex-col bg-app-background">
                             <div className="flex-1 flex min-h-0 min-w-0 overflow-visible">
                                 <AppSidebar
                                     isOpen={isSidebarOpen}
