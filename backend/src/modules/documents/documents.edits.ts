@@ -10,12 +10,16 @@ import { can, DOCUMENT_EDIT_FORBIDDEN } from "../../lib/permissions";
 import { downloadFilenameForVersion, type Db } from "./documents.shared";
 import { updateDocumentVersion } from "./documents.lifecycle";
 import {
+    carryAcceptedChangeIntoFile,
+    closeProposalIfDecided,
     FILE_CHANGED_ON_DISK,
     FILE_IN_USE,
+    isHeldFileError,
+    isLocalFileVersion,
     localFileChangedSinceProposal,
     localFileInUse,
     saveProposalAsCopy,
-    settleLocalFileAfterResolution,
+    withLocalDocumentLock,
 } from "./documents.localFile";
 // devLog comes from lib/chat/types (a leaf file — importing the whole chat
 // barrel here just for a logger would be a heavy dependency edge).
@@ -40,8 +44,35 @@ const VERSION_CONFLICT = {
     status: 409,
     detail: "This document changed. Reopen the latest version and try again.",
 } as const;
+const CHANGED_ON_DISK = {
+    ok: false,
+    status: 409,
+    code: FILE_CHANGED_ON_DISK,
+    detail: "This document was changed outside Mike after the edit was proposed.",
+} as const;
+const IN_USE = {
+    ok: false,
+    status: 409,
+    code: FILE_IN_USE,
+    detail: "This document cannot be changed while it is open in another program.",
+} as const;
 
-export async function resolveEdit(
+export function resolveEdit(
+    mode: "accept" | "reject",
+    documentId: string,
+    editId: string,
+    userId: string,
+    userEmail: string | undefined,
+    db: Db,
+): Promise<ResolveEditResult> {
+    // In the desktop app a decision also writes the person's file: one at a
+    // time for a document, so two accepts cannot write it out of order.
+    return withLocalDocumentLock(documentId, () =>
+        resolveEditInTurn(mode, documentId, editId, userId, userEmail, db),
+    );
+}
+
+async function resolveEditInTurn(
     mode: "accept" | "reject",
     documentId: string,
     editId: string,
@@ -112,12 +143,15 @@ async function resolveEditOnce(
             devLog(`[edit-resolution] doc access denied for resolved edit`);
             return { ok: false, detail: "Document not found" };
         }
+        // Desktop: a decision recorded whose proposal was not closed (the
+        // close failed, or the app stopped) is finished here.
+        const closed = await closeProposalIfDecided(db, { documentId, userId });
         const activeForResolved = await loadActiveVersion(documentId, db);
         const payload = {
             ok: true,
             already_resolved: true,
             status: edit.status,
-            version_id: doc.current_version_id ?? null,
+            version_id: closed?.versionId ?? doc.current_version_id ?? null,
             download_url: activeForResolved
                 ? await createDownloadUrl(
                       activeForResolved.storage_path,
@@ -151,23 +185,8 @@ async function resolveEditOnce(
 
     // The desktop app applies an accepted change to the person's own file.
     // One changed in another program since the proposal is not overwritten.
-    if (mode === "accept" && (await localFileChangedSinceProposal(db, documentId))) {
-        return {
-            ok: false,
-            status: 409,
-            code: FILE_CHANGED_ON_DISK,
-            detail: "This document was changed outside Mike after the edit was proposed.",
-        };
-    }
-
-    if (mode === "accept" && (await localFileInUse(db, documentId))) {
-        return {
-            ok: false,
-            status: 409,
-            code: FILE_IN_USE,
-            detail: "This document cannot be changed while it is open in another program.",
-        };
-    }
+    if (mode === "accept" && (await localFileChangedSinceProposal(db, documentId))) return CHANGED_ON_DISK;
+    if (mode === "accept" && (await localFileInUse(db, documentId))) return IN_USE;
 
     const active = await loadActiveVersion(documentId, db);
     const latestPath = active?.storage_path ?? null;
@@ -207,6 +226,19 @@ async function resolveEditOnce(
         devLog(
             `[edit-resolution] change_id not found in docx — updating status only`,
         );
+        // Desktop: the change was decided in the editor, whose save holds it
+        // (or an earlier try applied it and could not write the file). The
+        // stored proposal is what the file is written from, before the
+        // decision is recorded.
+        if (mode === "accept") {
+            const carried = await carryAcceptedChangeIntoFile(db, {
+                documentId,
+                proposal: { id: active.id, bytes: Buffer.from(raw) },
+                decidedEditId: editId,
+            });
+            if (carried === "changed") return CHANGED_ON_DISK;
+            if (carried === "in_use") return IN_USE;
+        }
         // Still update DB status so the UI reflects the decision — the change
         // may have been auto-consumed by a previous accept/reject pass.
         const { error: updErr } = await db
@@ -214,22 +246,44 @@ async function resolveEditOnce(
             .update({ status: mode === "accept" ? "accepted" : "rejected", resolved_at: new Date().toISOString() })
             .eq("id", editId);
         devLog(`[edit-resolution] status-only update`, { updErr });
+        const closed = updErr ? null : await closeProposalIfDecided(db, { documentId, userId });
         const payload = {
             ok: true,
-            version_id: doc.current_version_id,
-            download_url: await createDownloadUrl(
-                latestPath,
-                downloadFilenameForVersion(
-                    active?.filename,
-                    active?.version_number ?? null,
-                    active?.source === "assistant_edit",
-                ),
-            ),
+            version_id: closed?.versionId ?? doc.current_version_id,
+            download_url: closed
+                ? await createDownloadUrl(
+                      closed.storagePath,
+                      downloadFilenameForVersion(closed.filename, closed.versionNumber, false),
+                  )
+                : await createDownloadUrl(
+                      latestPath,
+                      downloadFilenameForVersion(
+                          active?.filename,
+                          active?.version_number ?? null,
+                          active?.source === "assistant_edit",
+                      ),
+                  ),
             remaining_pending: 0,
         };
         devLog(`[edit-resolution] returning not-found payload`, payload);
         return { ok: true, body: payload };
     }
+
+    // In the desktop app the document is a file: an accepted change goes
+    // into it first. A file that changed or is held by another program is
+    // refused here with nothing decided anywhere, so the answer is true and
+    // the change can still be rejected or kept as a copy. If a later step
+    // fails the change stays undecided, and asking again finishes it.
+    const carried =
+        mode === "accept"
+            ? await carryAcceptedChangeIntoFile(db, {
+                  documentId,
+                  proposal: { id: active.id, bytes: Buffer.from(resolvedBytes) },
+                  decidedEditId: editId,
+              })
+            : "not_a_file";
+    if (carried === "changed") return CHANGED_ON_DISK;
+    if (carried === "in_use") return IN_USE;
 
     // Write immutable bytes first, then atomically swap the path/hash. An
     // editor save or another review action can win the same comparison, but
@@ -238,8 +292,26 @@ async function resolveEditOnce(
         resolvedBytes.byteOffset,
         resolvedBytes.byteOffset + resolvedBytes.byteLength,
     ) as ArrayBuffer;
-    const nextPath = versionStorageKey(userId, documentId, randomUUID(), active?.filename || "document.docx");
-    await uploadFile(nextPath, ab, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+    // Desktop: the version with the changes can be the person's file itself
+    // (a document put in its folder with changes still to decide). The
+    // decision is then written into that file, under the key it has: moving
+    // the version to a new object would leave the file saying the old thing.
+    const inPlace = carried === "not_a_file" && (await isLocalFileVersion(db, documentId, latestPath));
+    const nextPath = inPlace
+        ? latestPath
+        : versionStorageKey(userId, documentId, randomUUID(), active?.filename || "document.docx");
+    if (inPlace) {
+        // Read once more: what is written was made of `raw`, and a save in
+        // another program since then must not be written over.
+        const onDisk = await downloadFile(latestPath);
+        if (!onDisk || contentSha256(onDisk) !== contentSha256(raw)) return "retry";
+    }
+    try {
+        await uploadFile(nextPath, ab, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+    } catch (error) {
+        if (inPlace && isHeldFileError(error)) return IN_USE;
+        throw error;
+    }
     const { data: updated, error: versionErr } = await updateDocumentVersion(
         db,
         documentId,
@@ -255,7 +327,8 @@ async function resolveEditOnce(
     if (versionErr || !updated) {
         // A definite comparison miss left the new object unreferenced. On a
         // database error the commit outcome may be unknown, so retain it.
-        if (!versionErr) await deleteFileBestEffort(nextPath, "edit-resolution-conflict");
+        // The person's own file is never one of these.
+        if (!versionErr && !inPlace) await deleteFileBestEffort(nextPath, "edit-resolution-conflict");
         return versionErr
             ? { ok: false, detail: "Failed to resolve edit", error: versionErr }
             : "retry";
@@ -273,24 +346,26 @@ async function resolveEditOnce(
         newStatus: mode === "accept" ? "accepted" : "rejected",
         statusErr,
     });
-    const { count: remainingPending } = await db
+    // Written to the file but not recorded: say so, rather than answer as
+    // if the change were decided.
+    if (statusErr && carried === "written") {
+        return { ok: false, detail: "Failed to resolve edit", error: statusErr };
+    }
+    const { count: remainingPending, error: countErr } = await db
         .from("document_edits")
         .select("id", { count: "exact", head: true })
         .eq("document_id", documentId)
         .eq("status", "pending");
     devLog(`[edit-resolution] remaining pending count`, { remainingPending });
+    // For a file, a count that could not be read is unknown, not zero.
+    if (countErr && carried === "written") {
+        return { ok: false, detail: "Failed to resolve edit", error: countErr };
+    }
 
-    // In the desktop app the document is a file: an accepted change goes
-    // into it, and once nothing is left to decide the file is the document
-    // again, with no version left behind.
-    const settled = await settleLocalFileAfterResolution(db, {
-        documentId,
-        userId,
-        mode,
-        resolved: Buffer.from(resolvedBytes),
-        proposalVersionId: active.id,
-        remainingPending: remainingPending ?? 0,
-    });
+    // Once nothing is left to decide the file is the document again, with
+    // no version left behind. That is decided from its own reading of what
+    // is undecided, which fails rather than read an error as "none".
+    const settled = await closeProposalIfDecided(db, { documentId, userId });
 
     const payload = {
         ok: true,
@@ -324,7 +399,16 @@ async function resolveEditOnce(
  * edit cannot go into it. Save the proposal, changes applied, as a new file
  * beside the original instead.
  */
-export async function saveEditsAsCopy(
+export function saveEditsAsCopy(
+    documentId: string,
+    userId: string,
+    userEmail: string | undefined,
+    db: Db,
+): Promise<ResolveEditResult> {
+    return withLocalDocumentLock(documentId, () => saveEditsAsCopyInTurn(documentId, userId, userEmail, db));
+}
+
+async function saveEditsAsCopyInTurn(
     documentId: string,
     userId: string,
     userEmail: string | undefined,
@@ -347,12 +431,18 @@ export async function saveEditsAsCopy(
     const result = await saveProposalAsCopy(db, {
         documentId,
         userId,
-        proposal: { id: active.id, bytes: Buffer.from(raw) },
+        proposal: { id: active.id, storagePath: active.storage_path, bytes: Buffer.from(raw) },
     });
     if (!result.ok) {
+        if (result.kind === "changed") return VERSION_CONFLICT;
         return result.kind === "nothing_proposed"
             ? { ok: false, status: 409, detail: "There is no proposed edit to save." }
             : { ok: false, detail: "Document not found" };
     }
-    return { ok: true, body: { ok: true, filename: result.filename } };
+    // The ids say which cards are now decided: a change proposed while the
+    // copy was being written is not among them.
+    return {
+        ok: true,
+        body: { ok: true, filename: result.filename, accepted_edit_ids: result.acceptedEditIds },
+    };
 }

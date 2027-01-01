@@ -4,11 +4,13 @@
  * whether a folder can become a project.
  */
 
+import fs from "node:fs/promises";
 import path from "node:path";
 import { type Db } from "../../lib/supabase";
 import { ok, failure, type ServiceResult } from "../../lib/serviceResult";
 import {
   exportsRoot,
+  folderOverlap,
   folderRefusal,
   libraryRoot,
   mikeFolder,
@@ -151,8 +153,51 @@ export async function getProjectFolder(
 }
 
 export type FolderSummary =
-  | { ok: true; folder: string; name: string; documents: number; folders: number; otherFiles: number }
+  | {
+      ok: true;
+      folder: string;
+      name: string;
+      documents: number;
+      folders: number;
+      otherFiles: number;
+      /**
+       * Folders in it that were not looked in: no permission, a disk that
+       * answered with an error, or nested deeper than Mike reads. The counts
+       * say nothing of what those hold.
+       */
+      unread: number;
+    }
   | { ok: false; folder: string; refusal: FolderRefusal | { reason: "not_found" } };
+
+/**
+ * A folder's path with every link in it followed, or the path as given when
+ * the disk will not say (the folder is not there, or cannot be reached).
+ */
+async function onDisk(folder: string): Promise<string> {
+  return fs.realpath(folder).catch(() => path.resolve(folder));
+}
+
+/**
+ * Whether a folder is free, and giving it to a project, are two steps: the
+ * person's projects are read, and some time later one of them is written.
+ * Run through here, one person's requests take those steps one after the
+ * other, so of two that ask for the same folder the second reads what the
+ * first wrote, and is refused. (Only the desktop app's backend gives folders
+ * to projects, and it is one process.)
+ */
+const attaching = new Map<string, Promise<void>>();
+export function oneFolderAtATime<T>(userId: string, work: () => Promise<T>): Promise<T> {
+  const run = (attaching.get(userId) ?? Promise.resolve()).then(work, work);
+  const settled = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  attaching.set(userId, settled);
+  void settled.then(() => {
+    if (attaching.get(userId) === settled) attaching.delete(userId);
+  });
+  return run;
+}
 
 /** What making a project from `folder` would take in, or why it cannot be one. */
 export async function summarizeFolder(
@@ -163,14 +208,28 @@ export async function summarizeFolder(
   if (!path.isAbsolute(args.folder) || !(await isDirectory(folder))) {
     return { ok: false, folder, refusal: { reason: "not_found" } };
   }
-  const { data } = await db
+  const { data, error } = await db
     .from("projects")
     .select("id, name, local_folder")
     .eq("user_id", args.userId);
+  // Not knowing the other projects is not the same as there being none: a
+  // folder is not passed as free of them on a list that could not be read.
+  if (error) throw new Error("local files: list projects failed", { cause: error });
   const projects = ((data ?? []) as { id: string; name: string; local_folder: string | null }[])
     .filter((project) => project.local_folder && project.id !== args.exceptProjectId)
     .map((project) => ({ id: project.id, name: project.name, folder: project.local_folder! }));
-  const refusal = folderRefusal(folder, { home: homeFolder(), mikeFolder: mikeFolder(), projects });
+  const context = { home: homeFolder(), mikeFolder: mikeFolder(), projects };
+  const refusal =
+    folderRefusal(folder, context) ??
+    // And once more by the names the disk itself gives: a link to a
+    // project's folder, or to the Mike folder, is that folder.
+    folderOverlap(await onDisk(folder), {
+      home: await onDisk(context.home),
+      mikeFolder: context.mikeFolder ? await onDisk(context.mikeFolder) : null,
+      projects: await Promise.all(
+        projects.map(async (project) => ({ ...project, folder: await onDisk(project.folder) })),
+      ),
+    });
   if (refusal) return { ok: false, folder, refusal };
   const scan = await scanFolder(folder);
   // "In 18 folders" counts the folders that hold a document, the chosen one included.
@@ -182,5 +241,6 @@ export async function summarizeFolder(
     documents: scan.files.length,
     folders: holding.size,
     otherFiles: scan.otherFiles,
+    unread: scan.unread.length,
   };
 }

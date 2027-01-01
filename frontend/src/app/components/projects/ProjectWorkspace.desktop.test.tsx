@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -112,12 +112,17 @@ const folderStatus = (patch: Record<string, unknown> = {}) => ({
     ...patch,
 });
 
+let openProject: (projectId: string) => void = () => {};
+
 function renderProject() {
-    render(
-        <ProjectWorkspaceProvider projectId="p1">
+    const page = (projectId: string) => (
+        <ProjectWorkspaceProvider projectId={projectId}>
             <p>Documents</p>
-        </ProjectWorkspaceProvider>,
+        </ProjectWorkspaceProvider>
     );
+    const { rerender } = render(page("p1"));
+    // As the router does: the same page, now of another project.
+    openProject = (projectId) => rerender(page(projectId));
     return userEvent.setup();
 }
 
@@ -267,6 +272,26 @@ describe("ProjectWorkspace in the desktop app", () => {
         expect(await screen.findByRole("status")).toHaveTextContent(
             "This project's folder can't be found",
         );
+        // The notice says it; nothing else does.
+        expect(JSON.stringify(getSnapshot())).not.toContain("could not be opened");
+    });
+
+    // The folder is where it was and still did not open: there is no notice
+    // to say so, and the button must not do nothing.
+    it("says so when the folder is there and could not be opened", async () => {
+        clearToasts();
+        vi.mocked(openDesktopFolder).mockResolvedValue(false);
+        const user = renderProject();
+
+        await user.click(await screen.findByRole("button", { name: "Show folder" }));
+
+        await waitFor(() =>
+            expect(JSON.stringify(getSnapshot())).toContain(
+                "This project's folder could not be opened.",
+            ),
+        );
+        expect(screen.queryByRole("status")).toBeNull();
+        clearToasts();
     });
 
     describe("deleting the project", () => {
@@ -319,6 +344,50 @@ describe("ProjectWorkspace in the desktop app", () => {
                 "The project is removed from Mike. Your folder and its files stay where they are.",
             );
             expect(dialog).not.toHaveTextContent("Trash");
+        });
+
+        // The question says what happens to one project's folder. It is
+        // not asked of the project opened next.
+        it("does not ask about a project that was left while its folder was looked up", async () => {
+            const user = renderProject();
+            await loaded();
+            let answer: (status: unknown) => void = () => {};
+            vi.mocked(getProjectFolderStatus).mockReturnValueOnce(
+                new Promise((resolve) => {
+                    answer = resolve;
+                }) as never,
+            );
+            await user.click(
+                await screen.findByRole("button", { name: "Delete project" }),
+            );
+
+            openProject("p2");
+            await act(async () => {
+                answer(folderStatus({ kind: "new" }));
+            });
+
+            expect(screen.queryByRole("dialog")).toBeNull();
+            expect(deleteProject).not.toHaveBeenCalled();
+        });
+
+        it("closes the question when another project is opened", async () => {
+            vi.mocked(getProjectFolderStatus).mockResolvedValue(
+                folderStatus({ kind: "new" }) as never,
+            );
+            await askToDelete();
+            await screen.findByRole("dialog", { name: "Delete Lease?" });
+
+            vi.mocked(getProjectFolderStatus).mockResolvedValue(folderStatus() as never);
+            openProject("p2");
+
+            await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+            // Asked anew there, it says what is true of that project's folder.
+            await userEvent.click(
+                await screen.findByRole("button", { name: "Delete project" }),
+            );
+            expect(
+                await screen.findByRole("dialog", { name: "Delete Lease?" }),
+            ).toHaveTextContent("Your folder and its files stay where they are.");
         });
 
         it("deletes nothing when cancelled", async () => {

@@ -14,6 +14,11 @@ const FORBIDDEN = /[<>:"/\\|?*\u0000-\u001f]/g;
 const SEPARATOR = /\s*[/\\:|]+\s*(?=[^\s.])/g;
 const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
+/** The most bytes a name can have on either system's usual disks. */
+const MAX_NAME_BYTES = 255;
+/** What `safeName` keeps to, so that " (2)" still fits after it. */
+const ROOMY_NAME_BYTES = 240;
+
 /** A name for a file or folder that both macOS and Windows accept. */
 export function safeName(name: string, fallback = "Untitled"): string {
   let cleaned = name
@@ -32,12 +37,34 @@ export function safeName(name: string, fallback = "Untitled"): string {
   const stem = cleaned.includes(".") ? cleaned.slice(0, cleaned.indexOf(".")) : cleaned;
   if (RESERVED.test(stem)) cleaned = `_${cleaned}`;
   // 255 bytes is the limit of a name on both; leave room for " (2)".
-  while (Buffer.byteLength(cleaned) > 240) {
+  if (Buffer.byteLength(cleaned) > ROOMY_NAME_BYTES) {
     const extension = path.extname(cleaned);
-    const base = cleaned.slice(0, cleaned.length - extension.length);
-    cleaned = base.slice(0, -1) + extension;
+    cleaned = fitted(cleaned.slice(0, cleaned.length - extension.length), extension, ROOMY_NAME_BYTES);
   }
   return cleaned;
+}
+
+/**
+ * `base + end` in at most `limit` bytes, by shortening `base`. Whole
+ * characters are taken off, never half of one: half an emoji is written to
+ * disk as a different character, and the name on disk would not be the name
+ * given here.
+ */
+function fitted(base: string, end: string, limit: number): string {
+  if (Buffer.byteLength(base + end) <= limit) return base + end;
+  const characters = Array.from(base);
+  let bytes = Buffer.byteLength(base + end);
+  while (characters.length > 1 && bytes > limit) bytes -= Buffer.byteLength(characters.pop()!);
+  return characters.join("") + end;
+}
+
+/**
+ * `base` and `end`, with a bracketed ending of `base` counted as part of the
+ * end: of "Lease (Mike's edits)" it is "Lease" that gives way.
+ */
+function bracketed(base: string, end: string): [string, string] {
+  const found = /^(.*\S)( \([^()]{1,40}\))$/.exec(base);
+  return found ? [found[1], found[2] + end] : [base, end];
 }
 
 /** A file name with its document extension kept whole: "Lease.final", ".docx". */
@@ -55,8 +82,13 @@ const MAX_COUNTED = 1_000_000;
  * treat "lease.pdf" and "Lease.pdf" as one file.
  */
 export function freeName(name: string, taken: (candidate: string) => boolean): string {
-  if (!taken(name)) return name;
   const [base, extension] = splitName(name);
+  // A name with something added to it since it was made safe (" (Mike's
+  // edits)", or the number below) can be longer than a name may be. The
+  // front of it is shortened to make room; what was added, in brackets at
+  // its end, is kept whole.
+  const whole = fitted(...bracketed(base, extension), MAX_NAME_BYTES);
+  if (!taken(whole)) return whole;
   // "Lease (2).pdf" taken as well gives "Lease (3).pdf", not "Lease (2) (2).pdf".
   // A number too long to count on from is part of the name, not a count:
   // past what a number holds exactly, adding one gives the same number, and
@@ -65,7 +97,7 @@ export function freeName(name: string, taken: (candidate: string) => boolean): s
   const numbered = found && Number(found[2]) < MAX_COUNTED ? found : null;
   const stem = numbered ? numbered[1] : base;
   for (let n = numbered ? Number(numbered[2]) + 1 : 2; ; n += 1) {
-    const candidate = `${stem} (${n})${extension}`;
+    const candidate = fitted(...bracketed(stem, ` (${n})${extension}`), MAX_NAME_BYTES);
     if (!taken(candidate)) return candidate;
   }
 }

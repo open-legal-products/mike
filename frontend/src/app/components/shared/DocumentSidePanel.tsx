@@ -35,6 +35,7 @@ import {
     ADDED_WORD,
     ADDED_WORD_LOWER,
     OTHER_VERSIONS_DELETED,
+    mayHaveEarlierVersions,
     moveDocumentsToTrashQuestion,
     moveToTrashLabels,
 } from "@/app/lib/documentWording";
@@ -1136,7 +1137,20 @@ export function DocumentSidePanel({
                 }
                 message={
                     trashes
-                        ? versions.length > 1
+                        ? // The history says how many versions there are once
+                          // it has loaded. Until then the document's own row
+                          // does, and a row that does not say is taken to
+                          // have some: the Trash holds only the file.
+                          (
+                              versions.length > 0
+                                  ? versions.length > 1
+                                  : mayHaveEarlierVersions(
+                                        doc.active_version_number == null &&
+                                            doc.latest_version_number == null
+                                            ? null
+                                            : doc,
+                                    )
+                          )
                             ? OTHER_VERSIONS_DELETED.document
                             : undefined
                         : `${selectedFilename} has ${versions.length} versions. Deleting this document will delete all of its versions.`

@@ -71,6 +71,15 @@ describe("a long project name", () => {
         expect(cut).toMatch(/^a+\.v2$/);
         expect(new TextEncoder().encode(cut).length).toBeLessThanOrEqual(240);
     });
+
+    // An emoji is two units of a string. Half of one is not a character any
+    // file system writes, so the folder would not be named as the preview says.
+    it("is cut at a whole character, never through one", () => {
+        const cut = projectFolderName("🙂".repeat(80));
+        expect(cut).toBe("🙂".repeat(60));
+        expect(cut.isWellFormed()).toBe(true);
+        expect(projectFolderName(`${"🙂".repeat(80)}.v2`)).toBe(`${"🙂".repeat(59)}.v2`);
+    });
 });
 
 describe("newProjectFolderPath", () => {
@@ -118,6 +127,20 @@ describe("folderSummarySentence", () => {
             { documents: 1234, folders: 40, otherFiles: 0 },
             "1,234 documents in 40 folders.",
         ],
+        // Folders that were not looked in: the counts say nothing of them.
+        [{ documents: 12, folders: 1, otherFiles: 0, unread: 0 }, "12 documents."],
+        [
+            { documents: 12, folders: 1, otherFiles: 0, unread: 1 },
+            "12 documents. 1 folder could not be read and is left out.",
+        ],
+        [
+            { documents: 214, folders: 18, otherFiles: 37, unread: 1200 },
+            "214 documents in 18 folders. 37 other files will be left out. 1,200 folders could not be read and are left out.",
+        ],
+        [
+            { documents: 0, folders: 0, otherFiles: 0, unread: 2 },
+            "No documents. 2 folders could not be read and are left out.",
+        ],
     ])("says %j as %j", (summary, sentence) => {
         expect(folderSummarySentence(summary)).toBe(sentence);
     });
@@ -130,6 +153,7 @@ describe("folderRefusalSentence", () => {
         ["system", "This folder belongs to the system or to an app."],
         ["mike_folder", "This is the Mike folder, where Mike keeps its own projects."],
         ["not_found", "This folder can't be found."],
+        ["not_this_project", "This folder doesn't hold this project's documents."],
         ["unusable", "This folder can't be used for a project."],
     ] as const)("explains %s", (reason, sentence) => {
         expect(folderRefusalSentence({ reason })).toEqual({

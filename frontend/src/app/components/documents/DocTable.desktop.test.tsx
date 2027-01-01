@@ -24,14 +24,18 @@ vi.mock("@/app/contexts/AuthContext", () => ({
     useAuth: () => ({ user: { id: "user-1" } }),
 }));
 
-const { deleteDocument, getDocumentUrl, showDocumentFile } = vi.hoisted(() => ({
-    deleteDocument: vi.fn(),
-    getDocumentUrl: vi.fn(),
-    showDocumentFile: vi.fn(),
-}));
+const { deleteDocument, downloadDocumentsZip, getDocumentUrl, showDocumentFile } = vi.hoisted(
+    () => ({
+        deleteDocument: vi.fn(),
+        downloadDocumentsZip: vi.fn(),
+        getDocumentUrl: vi.fn(),
+        showDocumentFile: vi.fn(),
+    }),
+);
 vi.mock("@/app/lib/mikeApi", async (importOriginal) => ({
     ...(await importOriginal<typeof import("@/app/lib/mikeApi")>()),
     deleteDocument,
+    downloadDocumentsZip,
     getDocumentUrl,
 }));
 vi.mock("@/app/lib/desktopFiles", async (importOriginal) => ({
@@ -228,6 +232,47 @@ describe("DocTable in the desktop app: Show in Finder", () => {
         openRowMenu("Lease.pdf");
         await user.click(screen.getByRole("menuitem", { name: "Show in Finder" }));
         await waitFor(() => expect(getDocumentUrl).toHaveBeenCalledWith("doc-1"));
+    });
+
+    it("shows the one document that is selected", async () => {
+        const user = userEvent.setup();
+        showDocumentFile.mockResolvedValue(true);
+        render(
+            <Harness
+                initialDocuments={[document("doc-1", "One.pdf"), document("doc-2", "Two.pdf")]}
+            />,
+        );
+        await user.click(screen.getByLabelText("Select Two.pdf"));
+        await user.click(screen.getByRole("button", { name: "Actions" }));
+        await user.click(screen.getByRole("menuitem", { name: "Show in Finder" }));
+        await waitFor(() => expect(showDocumentFile).toHaveBeenCalledWith("doc-2"));
+        expect(downloadDocumentsZip).not.toHaveBeenCalled();
+    });
+
+    // Finder opening on the first of several files would answer for one of
+    // them and say so of all: several are downloaded together, as ever.
+    it("downloads several selected documents together instead of showing the first", async () => {
+        const user = userEvent.setup();
+        showDocumentFile.mockResolvedValue(true);
+        downloadDocumentsZip.mockResolvedValue(new Blob(["zip"]));
+        const made = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:documents");
+        const released = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+        render(
+            <Harness
+                initialDocuments={[document("doc-1", "One.pdf"), document("doc-2", "Two.pdf")]}
+            />,
+        );
+        await user.click(screen.getByLabelText("Select One.pdf"));
+        await user.click(screen.getByLabelText("Select Two.pdf"));
+        await user.click(screen.getByRole("button", { name: "Actions" }));
+        expect(screen.queryByRole("menuitem", { name: "Show in Finder" })).toBeNull();
+        await user.click(screen.getByRole("menuitem", { name: "Download" }));
+
+        await waitFor(() => expect(downloadDocumentsZip).toHaveBeenCalledTimes(1));
+        expect([...downloadDocumentsZip.mock.calls[0][0]].sort()).toEqual(["doc-1", "doc-2"]);
+        expect(showDocumentFile).not.toHaveBeenCalled();
+        made.mockRestore();
+        released.mockRestore();
     });
 
     it("keeps Download for documents that are not files on disk", async () => {

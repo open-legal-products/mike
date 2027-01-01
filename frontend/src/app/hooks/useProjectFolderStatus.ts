@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
     getProjectFolderStatus,
     type ProjectFolderStatus,
@@ -26,7 +26,8 @@ export const MISSING_POLL_MS = 5_000;
  */
 export function useProjectFolderStatus(projectId: string | null): {
     status: ProjectFolderStatus | null;
-    refresh: () => Promise<void>;
+    /** Asks again. Gives what it was told, or `null` when it was told nothing. */
+    refresh: () => Promise<ProjectFolderStatus | null>;
 } {
     const id = DESKTOP ? projectId : null;
     const [answer, setAnswer] = useState<{
@@ -34,16 +35,28 @@ export function useProjectFolderStatus(projectId: string | null): {
         status: ProjectFolderStatus;
     } | null>(null);
     const latestId = useLatestRef(id);
+    // The timer, a change on disk and the page coming back into view can
+    // each ask while another answer is on its way, and answers can come in
+    // any order: what is shown is the answer to the latest question answered.
+    const asked = useRef(0);
+    const shown = useRef(0);
 
     const refresh = useCallback(async () => {
-        if (!id) return;
+        if (!id) return null;
+        const mine = ++asked.current;
         try {
             const status = await getProjectFolderStatus(id);
-            // Unless another project was opened meanwhile.
-            if (latestId.current === id) setAnswer({ id, status });
+            // Unless another project was opened meanwhile, or a later
+            // question has been answered already.
+            if (latestId.current === id && mine > shown.current) {
+                shown.current = mine;
+                setAnswer({ id, status });
+            }
+            return status;
         } catch {
             // Nobody asked for this check and nothing the person did fails
             // with it: what is on screen stays, and the next one asks again.
+            return null;
         }
     }, [id, latestId]);
 

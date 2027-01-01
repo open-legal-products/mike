@@ -36,7 +36,7 @@ import {
 } from "./localFiles.paths";
 import { listenForChosenFolders, stopListeningForChosenFolders } from "./localFiles.chosen";
 import { reconcileFolder, type ReconcileResult } from "./localFiles.reconcile";
-import { isDirectory } from "./localFiles.scan";
+import { isDirectory, scanFolder } from "./localFiles.scan";
 import { createFolderStore, type FolderScope } from "./localFiles.store";
 
 /** How long a file must stay missing before its document is removed. */
@@ -152,8 +152,16 @@ export async function settleProjectFolders(db: Db, projects: ProjectRow[]): Prom
     if (renamedTo && project.local_folder) {
       // Its folder has a new name that the project could not be told, and
       // the old name could not be put back. Tell it now.
-      if ((await isDirectory(project.local_folder)) || !(await isDirectory(renamedTo))) {
-        unrecorded.delete(project.id); // Put right by hand, or gone altogether.
+      // Another project may have been given that folder since (Locate
+      // folder, or a project made from it): it is theirs now, and two
+      // projects on one folder would read and write the same files. This
+      // one is left as missing, for the person to say where it is.
+      const taken = projects.some(
+        (other) =>
+          other !== project && other.local_folder && nameKey(other.local_folder) === nameKey(renamedTo),
+      );
+      if (taken || (await isDirectory(project.local_folder)) || !(await isDirectory(renamedTo))) {
+        unrecorded.delete(project.id); // Put right by hand, taken, or gone altogether.
       } else if (await follow(db, project, renamedTo)) {
         unrecorded.delete(project.id);
         continue;
@@ -258,6 +266,7 @@ async function rebase(
   what: { kind: "project"; projectId: string } | { kind: "everything"; userId: string },
   from: string,
   to: string,
+  options: { contentsOnly?: boolean } = {},
 ): Promise<void> {
   const moved = (previous: string) => path.join(to, path.relative(from, previous));
   const under = (value: string | null): value is string => Boolean(value) && isInside(value!, from);
@@ -269,17 +278,20 @@ async function rebase(
     return result;
   };
 
-  const projects = db.from("projects").select("id, local_folder");
-  const { data: projectRows } = checked(
-    "read project folders",
-    await (what.kind === "project" ? projects.eq("id", what.projectId) : projects.eq("user_id", what.userId)),
-  );
-  for (const row of (projectRows ?? []) as { id: string; local_folder: string | null }[]) {
-    if (under(row.local_folder)) {
-      checked(
-        "move project folder",
-        await db.from("projects").update({ local_folder: moved(row.local_folder) }).eq("id", row.id),
-      );
+  // The project's own row, unless the caller has written it already.
+  if (!options.contentsOnly) {
+    const projects = db.from("projects").select("id, local_folder");
+    const { data: projectRows } = checked(
+      "read project folders",
+      await (what.kind === "project" ? projects.eq("id", what.projectId) : projects.eq("user_id", what.userId)),
+    );
+    for (const row of (projectRows ?? []) as { id: string; local_folder: string | null }[]) {
+      if (under(row.local_folder)) {
+        checked(
+          "move project folder",
+          await db.from("projects").update({ local_folder: moved(row.local_folder) }).eq("id", row.id),
+        );
+      }
     }
   }
 
@@ -398,6 +410,25 @@ async function rootsWithUnplaced(current: State, userId: string, now: number): P
   return waiting;
 }
 
+/**
+ * Files in `root` that belong to documents of another folder. A Library
+ * document added to a project is the project's from that moment, and its
+ * file is in the Library until the project's next pass fetches it: read
+ * before then, it is not a document the Library lacks.
+ */
+async function filesOfOtherFolders(db: Db, userId: string, root: Root): Promise<string[]> {
+  const { data, error } = await db
+    .from("documents")
+    .select("project_id, local_path")
+    .eq("user_id", userId)
+    .not("local_path", "is", null);
+  if (error) throw new Error("local files: list other folders' files failed", { cause: error });
+  const own = root.scope.kind === "project" ? root.scope.projectId : null;
+  return ((data ?? []) as { project_id: string | null; local_path: string }[])
+    .filter((row) => row.project_id !== own && isInside(row.local_path, root.dir))
+    .map((row) => row.local_path);
+}
+
 async function pass(current: State, options: { everything: boolean }): Promise<void> {
   const userId = current.userId ?? (current.userId = await localUserId(current.db));
   if (!userId) return; // Setup has not made the account yet.
@@ -428,10 +459,13 @@ async function pass(current: State, options: { everything: boolean }): Promise<v
     watchRoot(root);
     let result: ReconcileResult;
     try {
+      const others = [...current.roots.values()].filter((other) => other !== root);
       result = await reconcileFolder(root.dir, createFolderStore(current.db, root.scope), {
         missing: root.missing,
         graceMs: GONE_AFTER_MS,
         now: Date.now(),
+        heldElsewhere: () => filesOfOtherFolders(current.db, userId, root),
+        keptByMike: (file) => others.some((other) => isInside(file, other.dir)),
       });
     } catch (error) {
       // One folder that cannot be read must not stop the others, and the
@@ -605,6 +639,12 @@ export async function moveMikeFolder(parent: string): Promise<MoveResult> {
   }
 
   if (current.moving) return { ok: false, reason: "failed" };
+  return oneAtATime(() => moveNow(current, from, to));
+}
+
+async function moveNow(current: State, from: string, to: string): Promise<MoveResult> {
+  if (state !== current) return { ok: false, reason: "not_running" };
+  if (current.moving) return { ok: false, reason: "failed" };
   // No pass starts from here until the move is over, and any that is
   // running, or was started by one that was, is waited for first.
   current.moving = true;
@@ -628,13 +668,22 @@ export async function moveMikeFolder(parent: string): Promise<MoveResult> {
       } catch (error) {
         // Another disk: copy everything, then remove the original.
         if ((error as NodeJS.ErrnoException)?.code !== "EXDEV") throw error;
-        await copyAcross(from, to);
+        const copied = await copyAcross(from, to);
         // Everything is at the new place now. Whatever cannot be removed from
         // the old one is a copy left behind, not a reason to call the move
         // failed and go on reading a folder that is half gone.
-        await fs.rm(from, { recursive: true, force: true }).catch((error) => {
+        const left = await removeCopied(from, to, copied).catch((error) => {
           reportError(error, { tags: { operation: "local_files.move_cleanup" }, level: "warning" });
+          return 0;
         });
+        if (left > 0) {
+          // Saved at the old place at the very moment it was being cleared:
+          // kept there, not removed unread.
+          reportError(new Error("local files: files saved during the move were left at the old place"), {
+            tags: { operation: "local_files.move_left" },
+            level: "warning",
+          });
+        }
       }
     } catch (error) {
       reportError(error, { tags: { operation: "local_files.move" }, level: "error" });
@@ -669,7 +718,7 @@ export async function moveMikeFolder(parent: string): Promise<MoveResult> {
  * only if nothing is there, so that nothing of anyone else's is written over,
  * and so that what a failed copy leaves behind is this copy's own to remove.
  */
-export async function copyAcross(from: string, to: string): Promise<void> {
+export async function copyAcross(from: string, to: string): Promise<Map<string, string>> {
   await fs.mkdir(to);
   try {
     const before = await stamps(from);
@@ -690,11 +739,72 @@ export async function copyAcross(from: string, to: string): Promise<void> {
     const after = await stamps(from);
     const same = before.size === after.size && [...before].every(([file, stamp]) => after.get(file) === stamp);
     if (!same) throw new Error("local files: the Mike folder changed while it was copied");
+    return after;
   } catch (failure) {
     // Half a copy is of no use, and would be in the way of trying again.
     await fs.rm(to, { recursive: true, force: true }).catch(() => {});
     throw failure;
   }
+}
+
+/**
+ * Remove the original of a folder that was copied to `to`, one file at a
+ * time, and each only while it is still the file that was copied (`copied`
+ * is what `copyAcross` saw of it last). A file saved or added since is
+ * copied across again first. Returns how many files were left behind
+ * because they kept changing.
+ *
+ * Removing the whole folder in one go would take with it anything saved
+ * between the last look and the removal, which on a large folder is a while.
+ * What is left here is the instant between looking at one file and removing
+ * that file, and a save that changes neither its size nor its time.
+ */
+export async function removeCopied(from: string, to: string, copied: Map<string, string>): Promise<number> {
+  const stampOf = async (file: string) => {
+    const info = await fs.stat(file).catch(() => null);
+    return info ? { info, stamp: `${info.size}:${info.mtimeMs}` } : null;
+  };
+  let left = 0;
+  const dirs: string[] = [];
+  for (const entry of await fs.readdir(from, { recursive: true, withFileTypes: true })) {
+    const full = path.join(entry.parentPath, entry.name);
+    const target = path.join(to, path.relative(from, full));
+    if (entry.isDirectory()) {
+      dirs.push(full);
+      continue;
+    }
+    if (!entry.isFile()) {
+      // A link, which was copied as a link. Anything else was not copied.
+      if (entry.isSymbolicLink() && (await fs.lstat(target).catch(() => null))) {
+        await fs.unlink(full).catch(() => {});
+      } else left += 1;
+      continue;
+    }
+    const seen = await stampOf(full);
+    if (!seen) continue; // Removed by someone else meanwhile.
+    try {
+      if (copied.get(full) !== seen.stamp) {
+        // Saved, or put there, after it was copied: what it says now goes too.
+        await fs.mkdir(path.dirname(target), { recursive: true });
+        await fs.copyFile(full, target);
+        await fs.utimes(target, seen.info.atime, seen.info.mtime);
+      }
+      // Looked at once more, as late as can be: still what was copied?
+      if ((await stampOf(full))?.stamp !== seen.stamp) {
+        left += 1;
+        continue;
+      }
+      await fs.unlink(full);
+    } catch {
+      left += 1;
+    }
+  }
+  // Folders go once they are empty, deepest first. One that still holds
+  // something (a file left above, or one put there this instant) stays.
+  const depth = (dir: string) => dir.split(path.sep).length;
+  for (const dir of dirs.sort((a, b) => depth(b) - depth(a))) await fs.rmdir(dir).catch(() => {});
+  await fs.rmdir(from).catch(() => {});
+  return left;
 }
 
 /** Every file under `dir`, with its size and the time it was last written. */
@@ -710,37 +820,103 @@ async function stamps(dir: string): Promise<Map<string, string>> {
 }
 
 /**
+ * Moving the Mike folder and pointing a project at another folder each read
+ * where things are recorded and then write where they are now. One at a
+ * time: the second to ask waits for the first, and reads only then.
+ */
+let placing: Promise<unknown> = Promise.resolve();
+function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
+  const run = placing.then(work, work);
+  placing = run.catch(() => {});
+  return run;
+}
+
+export type RelocateResult =
+  | { ok: true }
+  /** `not_found`: no such project of theirs, or it has no folder. `not_this_project`: the folder holds none of its documents. */
+  | { ok: false; reason: "not_found" | "not_this_project" };
+
+/**
  * A project's folder was moved or renamed outside Mike and the person has
  * said where it is now. The documents keep their place in it.
+ *
+ * The folder has to be the project's: one that holds none of its documents
+ * (an empty folder, or another matter's) is refused. Every recorded path
+ * would otherwise be moved to where no file is, and the next look at the
+ * folder would take the documents for deleted.
  */
 export async function relocateProjectFolder(
   db: Db,
   args: { userId: string; projectId: string; folder: string },
-): Promise<boolean> {
-  const { data } = await db
-    .from("projects")
-    .select("id, local_folder")
-    .eq("id", args.projectId)
-    .eq("user_id", args.userId)
-    .maybeSingle();
-  const from = (data as { local_folder: string | null } | null)?.local_folder;
-  if (!from) return false;
-  const to = path.resolve(args.folder);
-  await state?.running?.catch(() => {});
-  await rebase(db, { kind: "project", projectId: args.projectId }, from, to);
-  // An existing-folder project from now on, wherever it was made.
-  await db
-    .from("projects")
-    .update({ local_folder: to, local_folder_kind: "existing" })
-    .eq("id", args.projectId);
-  unrecorded.delete(args.projectId); // The person has said where it is.
-  const root = state?.roots.get(args.projectId);
-  if (root) {
-    root.watcher?.close();
-    state!.roots.delete(args.projectId);
-  }
-  noteAppChange();
-  return true;
+): Promise<RelocateResult> {
+  return oneAtATime(async () => {
+    // Read here, not before the wait above: a move of the Mike folder that
+    // was under way has by now recorded this project's folder at its new
+    // place, and the documents in it.
+    const { data, error } = await db
+      .from("projects")
+      .select("id, local_folder")
+      .eq("id", args.projectId)
+      .eq("user_id", args.userId)
+      .maybeSingle();
+    if (error) throw new Error("local files: read project failed", { cause: error });
+    const from = (data as { local_folder: string | null } | null)?.local_folder;
+    if (!from) return { ok: false, reason: "not_found" };
+    const to = path.resolve(args.folder);
+    await state?.running?.catch(() => {});
+    if (!(await holdsProject(db, args.projectId, from, to))) return { ok: false, reason: "not_this_project" };
+    // The project first, and checked: if it cannot be told, nothing else is
+    // moved, and the records still agree with each other. An existing-folder
+    // project from now on, wherever it was made.
+    const told = await db
+      .from("projects")
+      .update({ local_folder: to, local_folder_kind: "existing" })
+      .eq("id", args.projectId)
+      .eq("user_id", args.userId);
+    if (told.error) throw new Error("local files: record project folder failed", { cause: told.error });
+    unrecorded.delete(args.projectId); // The person has said where it is.
+    const root = state?.roots.get(args.projectId);
+    if (root) {
+      root.watcher?.close();
+      state!.roots.delete(args.projectId);
+    }
+    try {
+      // The project's own row is written already: only what is in it follows.
+      await rebase(db, { kind: "project", projectId: args.projectId }, from, to, { contentsOnly: true });
+    } finally {
+      // Records that did not follow are found at the new place by the next
+      // look, by their contents.
+      noteAppChange();
+    }
+    return { ok: true };
+  });
+}
+
+/**
+ * Whether `to` is the folder of the project recorded at `from`: it has a
+ * file where one of the project's documents is recorded (by its place in the
+ * folder), or one of the same name and size somewhere in it. A project with
+ * no documents on record has nothing to be known by, and nothing to lose.
+ */
+async function holdsProject(db: Db, projectId: string, from: string, to: string): Promise<boolean> {
+  const { data, error } = await db
+    .from("documents")
+    .select("local_path, local_size")
+    .eq("project_id", projectId)
+    .not("local_path", "is", null);
+  if (error) throw new Error("local files: read documents failed", { cause: error });
+  const recorded = ((data ?? []) as { local_path: string; local_size: number | string | null }[]).filter((row) =>
+    isInside(row.local_path, from),
+  );
+  if (recorded.length === 0) return true;
+  const scan = await scanFolder(to);
+  const places = new Set(scan.files.map((file) => nameKey(path.relative(to, file.path))));
+  const alike = new Set(scan.files.map((file) => `${nameKey(file.name)}:${file.size}`));
+  return recorded.some(
+    (row) =>
+      places.has(nameKey(path.relative(from, row.local_path))) ||
+      (row.local_size !== null && alike.has(`${nameKey(path.basename(row.local_path))}:${Number(row.local_size)}`)),
+  );
 }
 
 /** The home folder, for the rules about which folders a project can be made from. */

@@ -325,6 +325,24 @@ export function createFolderStore(db: Db, scope: FolderScope): Store {
           ...(ownPdf ? {} : { pdf_storage_path: null }),
         });
         if (error) throw new StoreError("record new contents", error);
+      } else if (info?.fileKey && linkedFile(info.fileKey)) {
+        // No version is the file any more (the one that was has been removed
+        // or pointed elsewhere). The file is still the document: it becomes
+        // a version again, and the one shown, with what it says now. What
+        // was shown before stays in the document's history.
+        const type = documentTypeOf(place.localPath);
+        const { error } = await createDocumentVersion(db, {
+          document_id: document.id,
+          storage_path: info.fileKey,
+          pdf_storage_path: type === "pdf" ? info.fileKey : null,
+          source: "upload",
+          filename: document.filename,
+          file_type: type,
+          size_bytes: place.size <= 2_147_483_647 ? place.size : null,
+          page_count: null,
+          content_sha256: place.sha256,
+        });
+        if (error) throw new StoreError("record the file as a version", error);
       }
       check(
         "record new contents",

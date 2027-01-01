@@ -341,6 +341,68 @@ describe("the project's chat page in the desktop app", () => {
         await waitFor(() => expect(state.deleteDocument).toHaveBeenCalledWith("doc1"));
     });
 
+    // A template attached to a chat is not a file in any folder. Deleting it
+    // moves nothing to the Trash, so the question must not promise one.
+    it.each([
+        [
+            "a template, which has no file in a folder",
+            () =>
+                state.getDocument.mockResolvedValue({
+                    id: "excel-attachment",
+                    filename: "Budget.xlsx",
+                    project_id: null,
+                    library_kind: "template",
+                    can_edit: true,
+                    can_delete: true,
+                }),
+        ],
+        [
+            "a document it could not look up",
+            () => state.getDocument.mockRejectedValue(new Error("offline")),
+        ],
+    ])("says that deleting cannot be undone for %s", async (_, arrange) => {
+        // What the open tab asks, to know that Delete may be offered at all.
+        state.getDocument.mockResolvedValue({
+            id: "excel-attachment",
+            filename: "Budget.xlsx",
+            can_edit: true,
+            can_delete: true,
+        });
+        await renderWorkspace();
+        fireEvent.click(screen.getByRole("button", { name: "Open attached Excel" }));
+        await act(async () => {});
+        fireEvent.contextMenu(screen.getByRole("tab", { name: /Budget.xlsx/ }));
+        const item = await screen.findByRole("menuitem", { name: "Delete file" });
+        arrange();
+        fireEvent.click(item);
+
+        const dialog = await screen.findByRole("dialog", { name: "Delete file?" });
+        expect(within(dialog).getByText(/This cannot be undone\./)).toBeVisible();
+        expect(within(dialog).getByRole("button", { name: "Delete file" })).toBeVisible();
+        expect(screen.queryByRole("dialog", { name: /to the Trash/ })).toBeNull();
+    });
+
+    it("asks before moving a file of the library to the Trash when it is opened from a chat", async () => {
+        state.getDocument.mockResolvedValue({
+            id: "excel-attachment",
+            filename: "Budget.xlsx",
+            project_id: null,
+            library_kind: "file",
+            can_edit: true,
+            can_delete: true,
+        });
+        await renderWorkspace();
+        fireEvent.click(screen.getByRole("button", { name: "Open attached Excel" }));
+        await act(async () => {});
+        fireEvent.contextMenu(screen.getByRole("tab", { name: /Budget.xlsx/ }));
+        fireEvent.click(await screen.findByRole("menuitem", { name: "Delete file" }));
+
+        const dialog = await screen.findByRole("dialog", {
+            name: "Move Budget.xlsx to the Trash?",
+        });
+        expect(within(dialog).getByRole("button", { name: "Move to Trash" })).toBeVisible();
+    });
+
     // The file can be put back from the Trash; the other versions Mike
     // kept of it cannot.
     it("says that other versions are deleted when the document has some", async () => {
@@ -476,16 +538,94 @@ describe("the project's chat page in the desktop app", () => {
         expect(
             await screen.findByRole("button", { name: "Delete Budget.xlsx from the list" }),
         ).toBeVisible();
-        // The earlier reload is asked again, now that it is out of date.
-        await waitFor(() => expect(getProject).toHaveBeenCalledTimes(loads + 2));
+        // Nothing more is asked while the earlier reload is under way.
+        expect(getProject).toHaveBeenCalledTimes(loads + 1);
 
         await act(async () => {
             answerEarlier({ ...listed, documents: [draft] });
         });
 
+        // Its answer is out of date and is dropped; the project is asked for
+        // once more, now that it has ended.
+        await waitFor(() => expect(getProject).toHaveBeenCalledTimes(loads + 2));
         expect(
             screen.getByRole("button", { name: "Delete Budget.xlsx from the list" }),
         ).toBeVisible();
+    });
+
+    // A large upload reports in batches. Each one must not ask for the whole
+    // project again while a reload is under way.
+    it("asks for the project once after an upload that reported in many batches", async () => {
+        const listed = { id: "p1", name: "Matter", access_role: "owner", folders: [] };
+        const draft = { id: "doc1", filename: "Draft.docx" };
+        const added = Array.from({ length: 6 }, (_, index) => ({
+            id: `up${index}`,
+            filename: `Added ${index}.xlsx`,
+            file_type: "xlsx",
+            status: "ready",
+        }));
+        await renderWorkspace();
+        const loads = vi.mocked(getProject).mock.calls.length;
+        let answerEarlier: (project: unknown) => void = () => {};
+        vi.mocked(getProject)
+            .mockReturnValueOnce(
+                new Promise((resolve) => {
+                    answerEarlier = resolve;
+                }) as never,
+            )
+            .mockResolvedValue({ ...listed, documents: [draft, ...added] } as never);
+        const frame = () =>
+            act(async () => {
+                await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+            });
+        state.uploadProjectDocuments.mockImplementationOnce(
+            async (
+                _projectId: string,
+                files: Array<{ clientId: string }>,
+                options: { onProgress: (progress: unknown) => void },
+            ) => {
+                // One file a frame: as many batches as files.
+                for (const [index, file] of files.entries()) {
+                    options.onProgress({
+                        clientId: file.clientId,
+                        status: "completed",
+                        result: added[index],
+                    });
+                    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+                }
+                return added.map((result) => ({ status: "completed", result }));
+            },
+        );
+        await act(async () => watch.changed());
+        expect(getProject).toHaveBeenCalledTimes(loads + 1);
+
+        fireEvent.drop(screen.getByRole("region", { name: "Document viewer" }), {
+            dataTransfer: {
+                types: ["Files"],
+                files: added.map((document) => new File(["data"], document.filename)),
+                items: [],
+                getData: () => "",
+            },
+        });
+        expect(
+            await screen.findByRole("button", { name: "Delete Added 5.xlsx from the list" }),
+        ).toBeVisible();
+        await frame();
+        expect(getProject).toHaveBeenCalledTimes(loads + 1);
+
+        await act(async () => {
+            answerEarlier({ ...listed, documents: [draft] });
+        });
+        await waitFor(() => expect(getProject).toHaveBeenCalledTimes(loads + 2));
+        await frame();
+        // The out-of-date answer took nothing off the list, and no batch
+        // asked again on its own.
+        expect(getProject).toHaveBeenCalledTimes(loads + 2);
+        for (const document of added) {
+            expect(
+                screen.getByRole("button", { name: `Delete ${document.filename} from the list` }),
+            ).toBeVisible();
+        }
     });
 
     it("offers Show in Finder for the open document, not Download", async () => {

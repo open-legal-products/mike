@@ -73,7 +73,6 @@ import {
 } from "@/app/lib/documentWording";
 import {
     notifyDocumentsAdded,
-    showDocumentFileIfCurrent,
     showDocumentFileOr,
 } from "@/app/lib/documentFileActions";
 import {
@@ -3357,23 +3356,17 @@ export function DocTable({
         [selectedDocIds, selectedFolderDocumentIdSet],
     );
 
+    const selectionIsOneDocument =
+        selectedStandaloneDocIds.length === 1 &&
+        selectedFolderRootIds.length === 0;
+
     const handleDownloadSelectedDocs = useCallback(async () => {
         try {
-            // Desktop: the selection is files in the folder already. Finder
-            // opens on the first of them; with no file to show, the archive
-            // below is the fallback.
-            const firstSelectedDocId =
-                selectedStandaloneDocIds[0] ?? selectedFolderDocumentIds[0];
-            if (
-                localFiles &&
-                firstSelectedDocId &&
-                (await showDocumentFileIfCurrent(firstSelectedDocId))
-            )
-                return;
-            if (
-                selectedStandaloneDocIds.length === 1 &&
-                selectedFolderRootIds.length === 0
-            ) {
+            // One document is downloaded as its row is: on the desktop,
+            // shown in its folder. More than one, or a folder, is an archive
+            // everywhere: showing the first file of several would leave the
+            // rest of what was selected unanswered.
+            if (selectionIsOneDocument) {
                 await downloadDoc(selectedStandaloneDocIds[0]);
                 return;
             }
@@ -3411,10 +3404,9 @@ export function DocTable({
         }
     }, [
         downloadDoc,
-        localFiles,
-        selectedFolderDocumentIds,
         selectedFolderRootIds,
         selectedStandaloneDocIds,
+        selectionIsOneDocument,
     ]);
 
     // Takes the ids explicitly so a "Retry" can re-run exactly the rows that
@@ -4202,7 +4194,7 @@ export function DocTable({
                     onClose={onClose}
                     onDeselect={clearCollectionSelection}
                     onDownload={handleDownloadSelectedDocs}
-                    downloadShowsFile={localFiles}
+                    downloadShowsFile={localFiles && selectionIsOneDocument}
                     onRemoveFromFolder={
                         selectedStandaloneDocIds.some(
                             (id) => docById.get(id)?.folder_id,

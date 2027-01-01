@@ -5,9 +5,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFolderStore } from "./localFiles.store";
 
 const updateDocumentVersion = vi.hoisted(() => vi.fn(async () => ({ data: {}, error: null })));
+const createDocumentVersion = vi.hoisted(() =>
+  vi.fn(async (..._args: unknown[]): Promise<{ data: unknown; error: unknown }> => ({ data: {}, error: null })),
+);
+const linked = vi.hoisted(() => ({ file: null as string | null }));
 vi.mock("../documents/documents.service", async (original) => ({
   ...(await original<typeof import("../documents/documents.service")>()),
   updateDocumentVersion,
+  createDocumentVersion,
+}));
+vi.mock("../../lib/storage", async (original) => ({
+  ...(await original<typeof import("../../lib/storage")>()),
+  // The file a stored key stands for, when it stands for one.
+  localFilePath: () => linked.file,
 }));
 
 let dir: string;
@@ -15,6 +25,8 @@ let dir: string;
 beforeEach(async () => {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), "mike-store-"));
   updateDocumentVersion.mockClear();
+  createDocumentVersion.mockClear();
+  linked.file = null;
 });
 
 afterEach(async () => {
@@ -22,7 +34,7 @@ afterEach(async () => {
 });
 
 /** A database holding one library document whose file is `file`. */
-function fakeDb(file: string) {
+function fakeDb(file: string, versionKey = "local/key") {
   const tables: Record<string, unknown[]> = {
     documents: [
       {
@@ -37,7 +49,7 @@ function fakeDb(file: string) {
       },
     ],
     document_versions: [
-      { id: "v1", document_id: "d1", storage_path: "local/key", filename: path.basename(file), content_sha256: "old" },
+      { id: "v1", document_id: "d1", storage_path: versionKey, filename: path.basename(file), content_sha256: "old" },
     ],
   };
   const from = (table: string) => {
@@ -59,8 +71,6 @@ describe("recording that a file's contents changed on disk", () => {
     const [document] = await store.documents();
     await store.contentsChanged(document, {
       localPath: file,
-      folderId: null,
-      filename: name,
       size: 3,
       mtimeMs: 2,
       sha256: "new",
@@ -80,5 +90,49 @@ describe("recording that a file's contents changed on disk", () => {
   it("keeps what a PDF is shown from, which is the file itself", async () => {
     const [, , , patch] = await changed("Lease.pdf");
     expect(patch).toEqual({ content_sha256: "new", size_bytes: 3 });
+  });
+
+  // No version is the file (the one that was has been removed, or pointed at
+  // another object). Recording only the file's size and time would leave
+  // what the file now says in no version at all.
+  it("makes the file a version again when no version is the file", async () => {
+    const file = path.join(dir, "Lease.docx");
+    await fs.writeFile(file, "new");
+    linked.file = file;
+    const store = createFolderStore(fakeDb(file, "documents/u1/d1/versions/elsewhere.docx"), {
+      kind: "library",
+      userId: "u1",
+    });
+    const [document] = await store.documents();
+
+    await store.contentsChanged(document, { localPath: file, size: 3, mtimeMs: 2, sha256: "new" });
+
+    expect(updateDocumentVersion).not.toHaveBeenCalled();
+    expect(createDocumentVersion.mock.calls.map(([, version]) => version)).toEqual([
+      {
+        document_id: "d1",
+        storage_path: "local/key",
+        pdf_storage_path: null,
+        source: "upload",
+        filename: "Lease.docx",
+        file_type: "docx",
+        size_bytes: 3,
+        page_count: null,
+        content_sha256: "new",
+      },
+    ]);
+  });
+
+  it("stops the pass when the file cannot be made a version", async () => {
+    const file = path.join(dir, "Lease.docx");
+    await fs.writeFile(file, "new");
+    linked.file = file;
+    createDocumentVersion.mockResolvedValueOnce({ data: null, error: { message: "connection lost" } });
+    const store = createFolderStore(fakeDb(file, "elsewhere"), { kind: "library", userId: "u1" });
+    const [document] = await store.documents();
+
+    await expect(
+      store.contentsChanged(document, { localPath: file, size: 3, mtimeMs: 2, sha256: "new" }),
+    ).rejects.toThrow("record the file as a version");
   });
 });

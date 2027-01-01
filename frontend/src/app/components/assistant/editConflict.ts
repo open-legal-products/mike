@@ -54,7 +54,8 @@ export interface EditConflict extends EditConflictContext {
     documentId: string;
     /**
      * The document's undecided changes this screen holds. A copy takes in
-     * every change of the proposal, so each of these is then accepted.
+     * the changes of the proposal, so each of these that is in it is then
+     * accepted.
      */
     pending: EditAnnotation[];
     onResolved?: EditResolvedHandler;
@@ -62,14 +63,16 @@ export interface EditConflict extends EditConflictContext {
 
 type CopyListener = (saved: {
     documentId: string;
-    /** Edits whose screen has already been told. */
+    /** The edits that are in the copy, and so are decided. */
+    accepted: ReadonlySet<string>;
+    /** Those of them whose screen has already been told. */
     told: ReadonlySet<string>;
 }) => void;
 const copyListeners = new Set<CopyListener>();
 
 /**
- * Runs `listener` when a document's proposal was kept as a copy: every
- * change it held is decided, including ones on screens that did not ask.
+ * Runs `listener` when a document's proposal was kept as a copy: the
+ * changes in it are decided, including ones on screens that did not ask.
  * Returns its unsubscribe function.
  */
 export function onEditsSavedAsCopy(listener: CopyListener): () => void {
@@ -92,10 +95,16 @@ async function filenameOf(conflict: EditConflict): Promise<string | null> {
 
 async function saveAsCopy(conflict: EditConflict): Promise<void> {
     try {
-        const { filename } = await saveDocumentEditsAsCopy(conflict.documentId);
-        // The proposal is closed, with all its changes in the copy.
+        const { filename, accepted_edit_ids } = await saveDocumentEditsAsCopy(
+            conflict.documentId,
+        );
+        // The changes that are in the copy are decided. One that was
+        // proposed while the copy was being written is not in it, and its
+        // card stays as it was.
+        const accepted = new Set(accepted_edit_ids);
         const told = new Set<string>();
         for (const annotation of conflict.pending) {
+            if (!accepted.has(annotation.edit_id)) continue;
             told.add(annotation.edit_id);
             conflict.onResolved?.({
                 editId: annotation.edit_id,
@@ -106,7 +115,7 @@ async function saveAsCopy(conflict: EditConflict): Promise<void> {
             });
         }
         for (const listener of [...copyListeners]) {
-            listener({ documentId: conflict.documentId, told });
+            listener({ documentId: conflict.documentId, accepted, told });
         }
         notifySuccess("Saved as a copy", filename);
     } catch (error) {

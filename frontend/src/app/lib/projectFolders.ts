@@ -27,6 +27,13 @@ const MAX_NAME_BYTES = 240;
 
 const byteLength = (text: string) => new TextEncoder().encode(text).length;
 
+// A character outside the basic plane (an emoji, say) is two units of a
+// string. Cutting between them leaves half a character, which no file system
+// writes as it stands, so the last character is taken off whole.
+const ENDS_IN_PAIR = /[\uD800-\uDBFF][\uDC00-\uDFFF]$/;
+const withoutLastCharacter = (text: string) =>
+    text.slice(0, ENDS_IN_PAIR.test(text) ? -2 : -1);
+
 /**
  * The folder name Mike gives a project called `name`: the characters no file
  * system accepts are taken out, and the ones that stand between two parts of
@@ -56,7 +63,7 @@ export function projectFolderName(name: string): string {
         const dot = cleaned.lastIndexOf(".");
         const extension = dot > 0 ? cleaned.slice(dot) : "";
         const base = cleaned.slice(0, cleaned.length - extension.length);
-        cleaned = base.slice(0, -1) + extension;
+        cleaned = withoutLastCharacter(base) + extension;
     }
     return cleaned;
 }
@@ -92,6 +99,8 @@ export function folderSummarySentence(summary: {
     documents: number;
     folders: number;
     otherFiles: number;
+    /** Folders that were not looked in, which the counts leave out. */
+    unread?: number;
 }): string {
     const { documents, folders, otherFiles } = summary;
     const first =
@@ -102,8 +111,16 @@ export function folderSummarySentence(summary: {
               folders > 1
               ? `${count(documents, "document", "documents")} in ${count(folders, "folder", "folders")}.`
               : `${count(documents, "document", "documents")}.`;
-    if (otherFiles === 0) return first;
-    return `${first} ${count(otherFiles, "other file", "other files")} will be left out.`;
+    const parts = [first];
+    if (otherFiles > 0)
+        parts.push(`${count(otherFiles, "other file", "other files")} will be left out.`);
+    if (summary.unread)
+        parts.push(
+            summary.unread === 1
+                ? "1 folder could not be read and is left out."
+                : `${summary.unread.toLocaleString("en-US")} folders could not be read and are left out.`,
+        );
+    return parts.join(" ");
 }
 
 /**
@@ -144,6 +161,11 @@ export function folderRefusalSentence(refusal: ShownFolderRefusal): {
             };
         case "not_found":
             return { before: "This folder can't be found.", after: "" };
+        case "not_this_project":
+            return {
+                before: "This folder doesn't hold this project's documents.",
+                after: "",
+            };
         case "inside_project":
             return {
                 before: "This folder is inside the project ",

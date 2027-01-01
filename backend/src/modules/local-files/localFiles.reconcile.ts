@@ -27,8 +27,8 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import { documentTypeOf, freeName, freeNameAmong, nameKey, safeName } from "./localFiles.paths";
-import { foldsCase, hashFile, isDirectory, presence, scanFolder, type ScannedFile } from "./localFiles.scan";
+import { documentTypeOf, freeName, freeNameAmong, isInside, nameKey, safeName } from "./localFiles.paths";
+import { fileStamp, foldsCase, hashFile, isDirectory, presence, scanFolder, type ScannedFile } from "./localFiles.scan";
 
 export type FolderRow = {
   id: string;
@@ -86,6 +86,21 @@ export type ReconcileOptions = {
   missing: Map<string, number>;
   graceMs: number;
   now: number;
+  /**
+   * Files in this folder that are the files of documents kept somewhere
+   * else: a Library document that was added to a project is the project's
+   * from then on, and its file is still in the Library until the project's
+   * pass fetches it. Such a file is not a new document here. Asked only when
+   * a file turns up that no document of this folder has.
+   */
+  heldElsewhere?: () => Promise<string[]>;
+  /**
+   * Whether a file outside this folder is in another folder Mike keeps (the
+   * Library, another project's). A document of this folder whose file is
+   * there was moved here in the app, and its file is brought after it. A
+   * file anywhere else is left where it is.
+   */
+  keptByMike?: (file: string) => boolean;
 };
 
 export type ReconcileResult = {
@@ -162,7 +177,7 @@ export async function reconcileFolder(
     if (
       folder.localPath &&
       key(path.dirname(folder.localPath)) === key(parent) &&
-      sameName(path.basename(folder.localPath), folder.name)
+      sameName(path.basename(folder.localPath), folder.name, folds)
     ) {
       continue;
     }
@@ -262,14 +277,19 @@ export async function reconcileFolder(
     // Compared as Mike would write the name, so a file whose name has a
     // character Mike would not use is never renamed for that alone.
     const dir = dirOf(document.folderId);
-    const renamed = !sameName(file.name, document.filename);
+    const renamed = !sameName(file.name, document.filename, folds);
     const wanted =
       dir && (renamed || key(dir) !== key(file.dir))
         ? path.join(dir, renamed ? safeName(document.filename, "Untitled document") : file.name)
         : null;
     if (wanted && key(wanted) !== key(file.path) && sameType(wanted, file.path)) {
-      const names = await takenIn(path.dirname(wanted));
-      const name = freeName(path.basename(wanted), (candidate) => names.has(nameKey(candidate)));
+      // Its own name is not in its way: renamed only in its capitals, on a
+      // disk that tells them apart, it takes the new spelling and no number.
+      const name = freeNameAmong(
+        path.basename(wanted),
+        await fs.readdir(path.dirname(wanted)).catch(() => [] as string[]),
+        key(path.dirname(wanted)) === key(file.dir) ? file.name : null,
+      );
       const target = path.join(path.dirname(wanted), name);
       try {
         await fs.mkdir(path.dirname(target), { recursive: true });
@@ -317,11 +337,17 @@ export async function reconcileFolder(
     lostBySize.set(document.size, [...(lostBySize.get(document.size) ?? []), document]);
   }
   const found = new Set<string>();
+  // Asked once, and after this folder's own documents were read: a document
+  // that left this folder in between is then in one list or the other.
+  let elsewhere: Set<string> | null = null;
 
   for (const file of scan.files) {
     if (claimed.has(key(file.path))) continue;
     const folderId = folderIdFor(file.dir);
     if (folderId === undefined) continue;
+    elsewhere ??= new Set(((await options.heldElsewhere?.()) ?? []).map(key));
+    // Another folder's document, on its way there: not a new one here.
+    if (elsewhere.has(key(file.path))) continue;
 
     // A file with the contents of a document whose own file has gone is that
     // document, renamed or moved. Only files of the same size are read.
@@ -361,6 +387,47 @@ export async function reconcileFolder(
     result.added += 1;
   }
 
+  /**
+   * Fetch a document's file from another of Mike's folders into this one.
+   * False when it could not be done now; the next pass tries again.
+   */
+  const bringIn = async (document: DocumentRow): Promise<boolean> => {
+    const from = document.localPath!;
+    const dir = dirOf(document.folderId);
+    if (!dir) return false;
+    try {
+      await fs.mkdir(dir, { recursive: true });
+      const names = await takenIn(dir);
+      const name = freeName(path.basename(from), (candidate) => names.has(nameKey(candidate)));
+      const target = path.join(dir, name);
+      // On another disk the file cannot be moved, only copied; the original
+      // is removed once the document is recorded at the copy.
+      const copied = await moveFile(from, target).then(
+        () => false,
+        async (error: NodeJS.ErrnoException) => {
+          if (error?.code !== "EXDEV") throw error;
+          await fs.copyFile(from, target, fs.constants.COPYFILE_EXCL);
+          return true;
+        },
+      );
+      const stamp = await fileStamp(target);
+      // Under the size and time the app already held, so that an edit made
+      // on disk before this is still seen and read by the next pass.
+      await store.moveDocument(document, {
+        localPath: target,
+        size: document.size ?? stamp?.size ?? 0,
+        mtimeMs: document.mtimeMs ?? stamp?.mtimeMs ?? 0,
+        folderId: document.folderId,
+        filename: name === path.basename(from) ? document.filename : name,
+      });
+      document.localPath = target;
+      if (copied) await fs.unlink(from).catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   // ---- Documents whose files are gone ---------------------------------------
 
   for (const document of lost) {
@@ -370,6 +437,14 @@ export async function reconcileFolder(
     const there = await presence(document.localPath!);
     if (there === "file") {
       options.missing.delete(document.id);
+      if (!isUnder(document.localPath!, root) && options.keptByMike?.(document.localPath!)) {
+        // Its file is in another of Mike's folders: the document was moved
+        // to this one in the app (a Library document added to a project).
+        // The file follows it, as a file moved within the folder would.
+        if (await bringIn(document)) result.moved += 1;
+        else result.again = true;
+        continue;
+      }
       result.again = true;
       continue;
     }
@@ -451,12 +526,19 @@ export async function moveFile(from: string, to: string): Promise<void> {
 }
 
 function isUnder(child: string, parent: string): boolean {
-  const relative = path.relative(parent, child);
-  return !relative.startsWith("..") && !path.isAbsolute(relative);
+  return isInside(child, parent);
 }
 
-function sameName(onDisk: string, inApp: string): boolean {
-  return nameKey(safeName(onDisk)) === nameKey(safeName(inApp));
+/**
+ * Whether a name on disk is the name the app has, as Mike would write it.
+ * On a disk that takes "Lease.pdf" and "LEASE.pdf" for one name they are the
+ * same; on one that tells them apart, a rename that changes only the
+ * capitals is a rename.
+ */
+function sameName(onDisk: string, inApp: string, folds: boolean): boolean {
+  return folds
+    ? nameKey(safeName(onDisk)) === nameKey(safeName(inApp))
+    : safeName(onDisk).normalize("NFC") === safeName(inApp).normalize("NFC");
 }
 
 function sameType(a: string, b: string): boolean {

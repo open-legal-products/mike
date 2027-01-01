@@ -18,6 +18,7 @@ const fs = require("fs");
 const path = require("path");
 const { mikeFolderPath, ensureMikeFolder, exportsDir } = require("./local/mike-folder");
 const { moveToTrash } = require("./local/trash");
+const { readAnswer, placeIn } = require("./local/files-answer");
 
 const LOCAL_FRONTEND_URL = require("./local/config").FRONTEND_URL;
 const SHELL_PAGE = path.join(__dirname, "pages", "shell.html");
@@ -921,8 +922,8 @@ async function filesRequest(pathname, init = {}) {
       ...init.headers,
     },
   });
-  const body = await response.json().catch(() => null);
-  return { ok: response.ok, status: response.status, body };
+  // A success that could not be read whole is not an answer (files-answer.js).
+  return readAnswer(response);
 }
 
 // A document of the person's own: `known` once the backend has answered for
@@ -933,15 +934,18 @@ async function documentFile(documentId) {
   if (typeof documentId !== "string" || !/^[0-9a-f-]{36}$/i.test(documentId)) {
     return { known: false, file: null, current: false };
   }
-  const { ok, body } = await filesRequest(`/documents/${documentId}`);
-  const file = ok && typeof body?.path === "string" ? body.path : null;
-  return { known: ok, file, current: !!file && body.current === true };
+  const answer = await filesRequest(`/documents/${documentId}`);
+  const { known, at: file } = placeIn(answer, "path");
+  return { known, file, current: !!file && answer.body.current === true };
 }
 
+// A project's folder and whose it is, or null when the backend did not say.
 async function projectFolder(projectId) {
   if (typeof projectId !== "string" || !/^[0-9a-f-]{36}$/i.test(projectId)) return null;
-  const { ok, body } = await filesRequest(`/projects/${projectId}`);
-  return ok && body ? body : null;
+  const answer = await filesRequest(`/projects/${projectId}`);
+  // Both, or it is not the answer: a folder is put in the Trash going by whose it is.
+  if (!placeIn(answer, "folder").known || !Object.hasOwn(answer.body, "kind")) return null;
+  return answer.body;
 }
 
 // Show in Finder / Show in Explorer. This stands where the web app downloads
@@ -971,9 +975,8 @@ ipcMain.handle("mike:files-trash-folder", async (event, scope, folderId) => {
   if (!fromTab(event)) return false;
   if (scope !== "library" && scope !== "project") return false;
   if (typeof folderId !== "string" || !/^[0-9a-f-]{36}$/i.test(folderId)) return false;
-  const { ok, body } = await filesRequest(`/folders/${scope}/${folderId}`);
-  if (!ok) return false;
-  const dir = typeof body?.path === "string" ? body.path : null;
+  const { known, at: dir } = placeIn(await filesRequest(`/folders/${scope}/${folderId}`), "path");
+  if (!known) return false;
   if (!dir) return true;
   return moveToTrash(dir, { trash: (target) => shell.trashItem(target), what: "a folder" });
 });

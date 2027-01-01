@@ -388,7 +388,8 @@ describe("what is on disk shows in the app", () => {
     expect(store.folderRows).toEqual([]);
   });
 
-  it("never renames a file for a character Mike itself would not use", async () => {
+  // Windows has no such names to make the fixture of.
+  it.skipIf(process.platform === "win32")("never renames a file for a character Mike itself would not use", async () => {
     await write('Smith "final" draft?.docx', "odd name");
     await write("Board: minutes/Minutes.pdf", "minutes");
     const before = await tree();
@@ -450,6 +451,28 @@ describe("what is done in the app shows on disk", () => {
     expect(result.moved).toBe(1);
     expect(await tree()).toEqual(["Lease - 12 High Street.docx"]);
     expect(store.documentRows).toHaveLength(1);
+    expect((await pass()).moved).toBe(0);
+  });
+
+  // "Lease.pdf" and "LEASE.pdf" are one name to a disk that folds capitals,
+  // and two to one that does not: there the file takes the new spelling.
+  it("renames the file when only the capitals of the document's name changed", async () => {
+    await write("Lease.pdf", "the lease");
+    await pass();
+    store.documentRows[0].filename = "LEASE.pdf";
+
+    const result = await pass();
+
+    if (await foldsCase(root)) {
+      // One name: nothing to do, and nothing is numbered.
+      expect(result.moved).toBe(0);
+      expect(await tree()).toHaveLength(1);
+      return;
+    }
+    expect(result.moved).toBe(1);
+    expect(await tree()).toEqual(["LEASE.pdf"]);
+    expect(store.documentRows).toHaveLength(1);
+    expect(store.documentRows[0].localPath).toBe(path.join(root, "LEASE.pdf"));
     expect((await pass()).moved).toBe(0);
   });
 
@@ -528,5 +551,100 @@ describe("what is done in the app shows on disk", () => {
     expect(store.documentRows.map((row) => row.id).sort()).toEqual(ids);
     expect(store.folderRows.map((row) => row.name).sort()).toEqual(["Final", "Old"]);
     expect(settled).toMatchObject({ added: 0, removed: 0 });
+  });
+});
+
+// A Library document added to a project is the project's from then on. Its
+// file is still in the Library until the project's folder is next looked at.
+describe("a document that was moved to another folder in the app", () => {
+  let library: string;
+
+  beforeEach(async () => {
+    library = await fs.mkdtemp(path.join(os.tmpdir(), "mike-reconcile-library-"));
+  });
+
+  afterEach(async () => {
+    await fs.rm(library, { recursive: true, force: true });
+  });
+
+  /** The project's folder is `root`; the document's file is in the Library. */
+  async function movedInApp() {
+    const file = path.join(library, "Lease.pdf");
+    await fs.writeFile(file, "the lease");
+    const stamp = (await fileStamp(file))!;
+    const id = randomUUID();
+    store.documentRows.push({
+      id,
+      folderId: null,
+      filename: "Lease.pdf",
+      localPath: file,
+      ...stamp,
+      sha256: await hashFile(file),
+    });
+    return { id, file };
+  }
+  const look = (dir: string, onto: MemoryStore, extra: Parameters<typeof reconcileFolder>[2]) => {
+    now += 1000;
+    return reconcileFolder(dir, onto, extra);
+  };
+
+  it("brings the file after it", async () => {
+    const { id, file } = await movedInApp();
+    const options = { missing, graceMs: 2000, now, keptByMike: (asked: string) => asked.startsWith(library) };
+
+    const result = await look(root, store, options);
+
+    expect(result.moved).toBe(1);
+    expect(await fs.readdir(library)).toEqual([]);
+    expect(await fs.readFile(path.join(root, "Lease.pdf"), "utf8")).toBe("the lease");
+    expect(store.documentRows).toHaveLength(1);
+    expect(store.documentRows[0]).toMatchObject({ id, localPath: path.join(root, "Lease.pdf") });
+    expect(file).not.toBe(store.documentRows[0].localPath);
+    // And that is the end of it.
+    const again = await look(root, store, options);
+    expect(again).toMatchObject({ moved: 0, added: 0, removed: 0, again: false });
+  });
+
+  it("gives it a name that is free in the folder it comes to", async () => {
+    await write("Lease.pdf", "another lease, already here");
+    await pass();
+    await movedInApp();
+
+    await look(root, store, { missing, graceMs: 2000, now, keptByMike: () => true });
+
+    expect(await tree()).toEqual(["Lease (2).pdf", "Lease.pdf"]);
+    expect(store.names()).toEqual(["Lease (2).pdf", "Lease.pdf"]);
+    expect(await fs.readFile(path.join(root, "Lease.pdf"), "utf8")).toBe("another lease, already here");
+  });
+
+  // A file somewhere that is not Mike's (a Mike folder that was half moved)
+  // is never fetched: the document waits for it where it is.
+  it("leaves a file that is not in one of Mike's folders where it is", async () => {
+    const { file } = await movedInApp();
+
+    const result = await look(root, store, { missing, graceMs: 2000, now, keptByMike: () => false });
+
+    expect(result).toMatchObject({ moved: 0, removed: 0, again: true });
+    expect(await fs.readFile(file, "utf8")).toBe("the lease");
+    expect(await tree()).toEqual([]);
+  });
+
+  // Seen from the Library, before the project has fetched it: the file is
+  // not a document the Library lacks.
+  it("is not listed a second time by the folder its file is still in", async () => {
+    const { file } = await movedInApp();
+    const libraryStore = new MemoryStore();
+
+    const result = await look(library, libraryStore, {
+      missing: new Map(),
+      graceMs: 2000,
+      now,
+      heldElsewhere: async () => [file],
+    });
+
+    expect(result.added).toBe(0);
+    expect(libraryStore.documentRows).toEqual([]);
+    // Without that answer it is a file like any other.
+    expect((await look(library, libraryStore, { missing: new Map(), graceMs: 2000, now })).added).toBe(1);
   });
 });

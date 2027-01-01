@@ -271,6 +271,22 @@ describe("NewProjectModal in the desktop app", () => {
         expect(await screen.findByText("1 document.")).toBeVisible();
     });
 
+    // The counts say nothing of what a folder that was not looked in holds.
+    it("says so when some folders in it could not be read", async () => {
+        vi.mocked(summarizeLocalFolder).mockResolvedValue(
+            summary({ documents: 12, folders: 3, otherFiles: 0, unread: 2 }) as never,
+        );
+        const { user } = renderForm();
+
+        await user.click(option("Existing folder"));
+
+        expect(
+            await screen.findByText(
+                "12 documents in 3 folders. 2 folders could not be read and are left out.",
+            ),
+        ).toBeVisible();
+    });
+
     it("creates the project from the chosen folder", async () => {
         const { user, onCreated } = renderForm();
 

@@ -34,7 +34,7 @@ export type FolderScan = {
   unread: string[];
 };
 
-/** A file larger than this is listed but never hashed whole in one read. */
+/** Folders nested deeper than this are not looked in (and are said as unread). */
 const MAX_DEPTH = 32;
 
 /**
@@ -94,7 +94,12 @@ export async function scanFolder(root: string): Promise<FolderScan> {
         mtimeMs: Math.floor(info.mtimeMs),
       });
     }
-    if (depth >= MAX_DEPTH) return;
+    if (depth >= MAX_DEPTH) {
+      // Not looked in, which is not the same as holding nothing: said as
+      // unread, so that nothing is concluded about what is below here.
+      scan.unread.push(...subdirs);
+      return;
+    }
     for (const subdir of subdirs) {
       scan.dirs.push(subdir);
       await walk(subdir, depth + 1);

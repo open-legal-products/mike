@@ -217,6 +217,9 @@ export function ProjectWorkspaceProvider({
     // confirmation can say what happens to it.
     const [deleteFolderKind, setDeleteFolderKind] =
         useState<ProjectFolderKind>("unknown");
+    // Which request to delete the folder's kind was last asked for: an
+    // answer about a project that has been left opens nothing.
+    const deleteRequest = useRef(0);
     const [newTRModalOpen, setNewTRModalOpen] = useState(false);
     const [creatingReview, setCreatingReview] = useState(false);
     const [documentUploadActions, setDocumentUploadActions] = useState<{
@@ -254,6 +257,11 @@ export function ProjectWorkspaceProvider({
         setProjectChatsLoading(false);
         setDocumentFolderBreadcrumbs([]);
         projectChatsPromiseRef.current = null;
+        // Nor does a question about deleting the last project carry over:
+        // what it said of that project's folder is not true of this one.
+        deleteRequest.current += 1;
+        setDeleteProjectConfirmOpen(false);
+        setDeleteFolderKind("unknown");
     }, [projectId]);
 
     const setDocumentUploadHeaderAction = useCallback(
@@ -526,21 +534,16 @@ export function ProjectWorkspaceProvider({
             setDeleteProjectConfirmOpen(true);
             return;
         }
+        const asked = ++deleteRequest.current;
         void projectFolderKind(projectId).then((kind) => {
+            if (asked !== deleteRequest.current) return;
             setDeleteFolderKind(kind);
             setDeleteProjectConfirmOpen(true);
         });
     }
 
     async function showProjectFolder() {
-        try {
-            // Not opened: most likely the folder is no longer where it was,
-            // which asking again shows as the notice with Locate folder.
-            if (!(await openDesktopFolder({ project: projectId })))
-                void refreshFolderStatus();
-        } catch (cause) {
-            // The window could not be asked at all. Said, so that the
-            // button never does nothing.
+        const notOpened = (cause?: unknown) =>
             notifyError(
                 new UserVisibleError(
                     "This project's folder could not be opened.",
@@ -548,6 +551,17 @@ export function ProjectWorkspaceProvider({
                 ),
                 { action: "open this project's folder" },
             );
+        try {
+            if (await openDesktopFolder({ project: projectId })) return;
+            // Not opened: most likely the folder is no longer where it was,
+            // which asking again shows as the notice with Locate folder.
+            // Where it does not, it is said, so that the button never does
+            // nothing.
+            const status = await refreshFolderStatus();
+            if (!status?.missing) notOpened();
+        } catch (cause) {
+            // The window could not be asked at all.
+            notOpened(cause);
         }
     }
 

@@ -217,14 +217,23 @@ function assistant(...args) {
   return line ? JSON.parse(line) : null;
 }
 
+/** Word's XML with its tracked deletions taken out, however they are nested. */
+function withoutDeletions(xml) {
+  let kept = xml;
+  for (;;) {
+    const next = kept.replace(/<w:del\b[\s\S]*?<\/w:del>/g, "");
+    if (next === kept) return kept;
+    kept = next;
+  }
+}
+
 /** The words of a Word document, tracked deletions left out. */
 function wordsOf(file) {
   const JSZip = require(require.resolve("jszip", { paths: [path.join(here, "..", "..", "backend")] }));
   return JSZip.loadAsync(fs.readFileSync(file))
     .then((zip) => zip.file("word/document.xml").async("string"))
     .then((xml) => ({
-      text: xml
-        .replace(/<w:del\b[\s\S]*?<\/w:del>/g, "")
+      text: withoutDeletions(xml)
         .split("</w:p>")
         .map((paragraph) =>
           [...paragraph.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((run) => run[1]).join(""),
@@ -246,7 +255,16 @@ try {
   await start();
 
   console.log("The Mike folder");
-  assert.deepEqual(listing(mike), ["Exports", "Library", "Projects"]);
+  // The shell makes Projects and Exports before the services start; the
+  // backend makes the Library on its first look, once it knows that nothing
+  // is recorded in one. That look is a moment after the start.
+  const parts = await shown(
+    "the folder's three parts",
+    async () => listing(mike),
+    (names) => names.join() === "Exports,Library,Projects",
+    15_000,
+  );
+  assert.deepEqual(parts, ["Exports", "Library", "Projects"]);
   const { status: foldersStatus, body: folders } = await api("GET", "/local-files");
   assert.equal(foldersStatus, 200);
   assert.equal(folders.folder, mike);
@@ -651,7 +669,7 @@ try {
   assert.deepEqual(fs.readFileSync(draft), editedInWord);
   words = await wordsOf(inLibrary("Engagement terms (Mike's edits).docx"));
   assert.match(words.text, /governed by Scots law\./);
-  state = await shown(
+  await shown(
     "copy listed",
     library,
     (now) => now.names.includes("Engagement terms (Mike's edits).docx"),

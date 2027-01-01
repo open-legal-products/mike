@@ -77,8 +77,17 @@ export function documentTypeOf(name: string): string | null {
 
 /** True when `child` is `parent` or inside it. */
 export function isInside(child: string, parent: string): boolean {
-  const relative = path.relative(parent, child);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  return staysInside(path.relative(parent, child), path);
+}
+
+/**
+ * Whether a path relative to a folder stays in that folder. It leaves only
+ * by a ".." of its own: a name that begins with two dots ("..notes") is a
+ * name like any other.
+ */
+function staysInside(relative: string, pathFor: { sep: string; isAbsolute(value: string): boolean }): boolean {
+  if (relative === "..") return false;
+  return !relative.startsWith(`..${pathFor.sep}`) && !pathFor.isAbsolute(relative);
 }
 
 export type FolderRefusal =
@@ -107,16 +116,7 @@ export function folderRefusal(
   },
 ): FolderRefusal | null {
   const platform = context.platform ?? process.platform;
-  const pathFor = platform === "win32" ? path.win32 : path.posix;
-  const same = (a: string, b: string) =>
-    platform === "linux" ? a === b : a.toLowerCase() === b.toLowerCase();
-  const inside = (child: string, parent: string) => {
-    const relative = pathFor.relative(
-      platform === "linux" ? parent : parent.toLowerCase(),
-      platform === "linux" ? child : child.toLowerCase(),
-    );
-    return relative === "" || (!relative.startsWith("..") && !pathFor.isAbsolute(relative));
-  };
+  const { pathFor, same, inside } = comparing(platform);
   const target = pathFor.resolve(folder);
 
   if (pathFor.parse(target).root === target) return { reason: "disk" };
@@ -136,6 +136,45 @@ export function folderRefusal(
     )
   ) {
     return { reason: "system" };
+  }
+
+  return folderOverlap(folder, context);
+}
+
+/** How two paths are compared on a system: its separators, and its capitals. */
+function comparing(platform: NodeJS.Platform) {
+  const pathFor = platform === "win32" ? path.win32 : path.posix;
+  const folded = (value: string) => (platform === "linux" ? value : value.toLowerCase());
+  return {
+    pathFor,
+    same: (a: string, b: string) => folded(a) === folded(b),
+    inside: (child: string, parent: string) =>
+      staysInside(pathFor.relative(folded(parent), folded(child)), pathFor),
+  };
+}
+
+/**
+ * The part of `folderRefusal` that is about other folders: the home folder,
+ * the Mike folder and other projects'. It is asked a second time with every
+ * path as the disk itself names it (links followed), because a link to a
+ * project's folder is that folder under another name, and two projects on it
+ * would read and write the same files.
+ */
+export function folderOverlap(
+  folder: string,
+  context: {
+    home?: string;
+    mikeFolder: string | null;
+    projects: { id: string; name: string; folder: string }[];
+    platform?: NodeJS.Platform;
+  },
+): FolderRefusal | null {
+  const { pathFor, same, inside } = comparing(context.platform ?? process.platform);
+  const target = pathFor.resolve(folder);
+
+  if (context.home) {
+    const home = pathFor.resolve(context.home);
+    if (same(target, home) || inside(home, target)) return { reason: "home" };
   }
 
   if (context.mikeFolder) {

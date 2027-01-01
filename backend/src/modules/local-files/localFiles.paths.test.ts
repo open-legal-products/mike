@@ -10,6 +10,9 @@ import {
   safeName,
 } from "./localFiles.paths";
 
+/** Half of a character that takes two units is written to disk as another character. */
+const wholeCharacters = (name: string) => Buffer.from(name, "utf8").toString("utf8") === name;
+
 describe("names", () => {
   it("keeps an ordinary name as it is", () => {
     expect(safeName("Lease – 12 High St (signed).pdf")).toBe("Lease – 12 High St (signed).pdf");
@@ -31,6 +34,30 @@ describe("names", () => {
     const name = safeName(`${"x".repeat(400)}.docx`);
     expect(Buffer.byteLength(name)).toBeLessThanOrEqual(240);
     expect(name.endsWith(".docx")).toBe(true);
+  });
+
+  // Half an emoji is not a character: the disk writes something else in its
+  // place, and the file would not have the name it was given.
+  it("shortens a long name by whole characters", () => {
+    const name = safeName(`${"🙂".repeat(80)}.docx`);
+    expect(Buffer.byteLength(name)).toBeLessThanOrEqual(240);
+    expect(wholeCharacters(name)).toBe(true);
+    expect(name).toBe(`${"🙂".repeat(58)}.docx`);
+  });
+
+  // " (Mike's edits)" and " (2)" are added to a name that was already as
+  // long as safeName lets one be.
+  it("keeps a name that was added to inside what a disk takes", () => {
+    const long = `${"L".repeat(250)}.docx`;
+    const copy = freeName(`${"L".repeat(250)} (Mike's edits).docx`, () => false);
+    expect(Buffer.byteLength(copy)).toBe(255);
+    expect(copy.endsWith(" (Mike's edits).docx")).toBe(true);
+    const second = freeName(long, (candidate) => candidate === long);
+    expect(Buffer.byteLength(second)).toBe(255);
+    expect(second.endsWith("L (2).docx")).toBe(true);
+    const emoji = freeName(`${"🙂".repeat(62)}.docx`, (candidate) => !candidate.includes("(2)"));
+    expect(Buffer.byteLength(emoji)).toBeLessThanOrEqual(255);
+    expect(wholeCharacters(emoji)).toBe(true);
   });
 
   it("numbers a name that is taken", () => {
@@ -100,6 +127,10 @@ describe("names", () => {
     expect(isInside("/a/b", "/a/b")).toBe(true);
     expect(isInside("/a/bc", "/a/b")).toBe(false);
     expect(isInside("/a", "/a/b")).toBe(false);
+    // Two dots at the start of a name are part of the name.
+    expect(isInside("/a/b/..notes", "/a/b")).toBe(true);
+    expect(isInside("/a/b/..", "/a/b")).toBe(false);
+    expect(isInside("/a/..b", "/a/b")).toBe(false);
   });
 });
 
@@ -126,6 +157,21 @@ describe("folders that cannot become a project", () => {
     expect(folderRefusal("/System/Library", mac)).toEqual({ reason: "system" });
     // The person's own Library is theirs, not the system's.
     expect(folderRefusal("/Users/sam/Library/Mobile Documents/Work", mac)).toBeNull();
+  });
+
+  it("knows a folder whose name begins with two dots for what it is inside", () => {
+    expect(folderRefusal("/Users/sam/Documents/Acme/..drafts", mac)).toEqual({
+      reason: "inside_project",
+      projectId: "p1",
+      projectName: "Acme",
+    });
+    expect(folderRefusal("/Users/sam/Mike/..old", mac)).toEqual({ reason: "mike_folder" });
+    expect(folderRefusal("C:\\Users\\sam\\Mike\\..old", {
+      home: "C:\\Users\\sam",
+      mikeFolder: "C:\\Users\\sam\\Mike",
+      projects: [],
+      platform: "win32",
+    })).toEqual({ reason: "mike_folder" });
   });
 
   it("refuses the Mike folder, anything in it and anything holding it", () => {

@@ -47,14 +47,33 @@ async function load() {
   return import("../documents.localFile.js");
 }
 
-const DOCUMENT = (baseSha: string | null) => ({
+const DOCUMENT = (baseSha: string | null, shown = "proposal") => ({
   table: "documents",
-  data: { local_storage_key: KEY, local_path: file, local_edit_base_sha256: baseSha },
+  data: {
+    local_storage_key: KEY,
+    local_path: file,
+    local_edit_base_sha256: baseSha,
+    current_version_id: shown,
+  },
 });
 const FILE_VERSION = {
   table: "document_versions",
   data: [{ id: "file-version", filename: "Lease.docx", version_number: 1 }],
 };
+const FAILED = { message: "connection lost" };
+const PENDING = (...rows: { id: string; del_w_id: string | null; ins_w_id: string | null }[]) => ({
+  table: "document_edits",
+  data: rows,
+});
+/** What closing a fully decided proposal asks of the database, in order. */
+const CLOSING = (proposals: { id: string; version_number?: number }[], shown = "proposal") => [
+  DOCUMENT(sha("original"), shown),
+  FILE_VERSION,
+  { table: "document_versions", data: proposals },
+  PENDING(),
+  ...proposals.map((proposal) => ({ rpc: "delete_document_version", data: { deleted_version_id: proposal.id } })),
+  { table: "documents", op: "update" },
+];
 
 beforeEach(async () => {
   base = await fs.mkdtemp(path.join(os.tmpdir(), "mike-local-edit-"));
@@ -76,7 +95,7 @@ describe("a proposal", () => {
     const local = await load();
     const { db, calls } = scriptedDb([DOCUMENT(null), { table: "documents", op: "update" }]);
 
-    await local.noteProposalBase(db, "doc-1", { storagePath: KEY, bytes: Buffer.from("original") });
+    await local.noteProposalBase(db, "doc-1", { storagePath: KEY, sha256: sha("original") });
 
     expect(calls[1].payload).toEqual({ local_edit_base_sha256: sha("original") });
   });
@@ -87,7 +106,7 @@ describe("a proposal", () => {
 
     await local.noteProposalBase(db, "doc-1", {
       storagePath: "documents/user-1/doc-1/edits/a.docx",
-      bytes: Buffer.from("first proposal"),
+      sha256: sha("first proposal"),
     });
 
     expect(calls).toHaveLength(1);
@@ -98,10 +117,29 @@ describe("a proposal", () => {
     delete process.env.MIKE_LOCAL_FILES;
     const { db, calls } = scriptedDb([]);
 
-    await local.noteProposalBase(db, "doc-1", { storagePath: KEY, bytes: Buffer.from("original") });
+    await local.noteProposalBase(db, "doc-1", { storagePath: KEY, sha256: sha("original") });
     expect(await local.localFileChangedSinceProposal(db, "doc-1")).toBe(false);
+    expect(await local.closeProposalIfDecided(db, { documentId: "doc-1", userId: "user-1" })).toBeNull();
+    expect(
+      await local.carryAcceptedChangeIntoFile(db, {
+        documentId: "doc-1",
+        proposal: { id: "proposal", bytes: Buffer.from("x") },
+        decidedEditId: "e1",
+      }),
+    ).toBe("not_a_file");
 
     expect(calls).toEqual([]);
+  });
+
+  // Without the record, accepting could not tell a file changed in another
+  // program from one that was not: the proposal is not made.
+  it("is not made when what the file said cannot be recorded", async () => {
+    const local = await load();
+    const { db } = scriptedDb([DOCUMENT(null), { table: "documents", op: "update", error: FAILED }]);
+
+    await expect(
+      local.noteProposalBase(db, "doc-1", { storagePath: KEY, sha256: sha("original") }),
+    ).rejects.toThrow("recording what the file said");
   });
 });
 
@@ -125,6 +163,26 @@ describe("a file changed outside Mike", () => {
     const { db } = scriptedDb([DOCUMENT(sha("original"))]);
     expect(await local.localFileChangedSinceProposal(db, "doc-1")).toBe(true);
   });
+
+  // A proposal is shown, and nothing says what the file said when it was
+  // made: the file cannot be shown to be unchanged, so it is not written.
+  it("is reported when a proposal is open and nothing was recorded for it", async () => {
+    const local = await load();
+    const { db } = scriptedDb([DOCUMENT(null, "proposal"), FILE_VERSION]);
+    expect(await local.localFileChangedSinceProposal(db, "doc-1")).toBe(true);
+  });
+
+  it("is not reported while the file itself is what is shown", async () => {
+    const local = await load();
+    const { db } = scriptedDb([DOCUMENT(null, "file-version"), FILE_VERSION]);
+    expect(await local.localFileChangedSinceProposal(db, "doc-1")).toBe(false);
+  });
+
+  it("is not guessed at when the document cannot be read", async () => {
+    const local = await load();
+    const { db } = scriptedDb([{ table: "documents", error: FAILED }]);
+    await expect(local.localFileChangedSinceProposal(db, "doc-1")).rejects.toThrow("reading the document");
+  });
 });
 
 describe("a file that cannot be written just now", () => {
@@ -145,23 +203,25 @@ describe("a file that cannot be written just now", () => {
 });
 
 describe("accepting", () => {
+  const accept = (local: Awaited<ReturnType<typeof load>>, db: Parameters<typeof local.localFileInUse>[0], text: string) =>
+    local.carryAcceptedChangeIntoFile(db, {
+      documentId: "doc-1",
+      proposal: { id: "proposal", bytes: Buffer.from(text) },
+      decidedEditId: "e1",
+    });
+
   it("writes the accepted change into the file and leaves undecided ones out", async () => {
     const local = await load();
-    const { db, calls } = scriptedDb([
+    const { db, calls, done } = scriptedDb([
       DOCUMENT(sha("original")),
       FILE_VERSION,
-      { table: "document_edits", data: [{ del_w_id: "d2", ins_w_id: "i2" }] },
+      // The change being accepted is still undecided in the database; it is
+      // not one of those taken back out.
+      PENDING({ id: "e1", del_w_id: "d1", ins_w_id: null }, { id: "e2", del_w_id: "d2", ins_w_id: "i2" }),
       { table: "documents", op: "update" },
     ]);
 
-    const shown = await local.settleLocalFileAfterResolution(db, {
-      documentId: "doc-1",
-      userId: "user-1",
-      mode: "accept",
-      resolved: Buffer.from("proposal with one accepted"),
-      proposalVersionId: "proposal",
-      remainingPending: 1,
-    });
+    expect(await accept(local, db, "proposal with one accepted")).toBe("written");
 
     const written = "proposal with one accepted [reject d2,i2]";
     expect(await fs.readFile(file, "utf8")).toBe(written);
@@ -172,34 +232,133 @@ describe("accepting", () => {
       size_bytes: Buffer.byteLength(written),
     });
     expect(calls[3].payload).toMatchObject({ local_edit_base_sha256: sha(written) });
-    // The proposal is still what the app shows: one change is undecided.
-    expect(shown).toBeNull();
-    expect(lifecycle.activateDocumentVersion).not.toHaveBeenCalled();
+    done();
   });
 
-  it("makes the file the document again once nothing is left to decide, with no version left", async () => {
+  // The check made when the request arrived is not the one that counts: the
+  // file is read again immediately before it is replaced.
+  it("does not write over a file that was saved in another program after the first check", async () => {
     const local = await load();
-    const { db, calls } = scriptedDb([
+    const { db, done } = scriptedDb([DOCUMENT(sha("original")), FILE_VERSION, PENDING()]);
+    await fs.writeFile(file, "saved in Word a moment ago");
+
+    expect(await accept(local, db, "everything accepted")).toBe("changed");
+
+    expect(await fs.readFile(file, "utf8")).toBe("saved in Word a moment ago");
+    expect(lifecycle.updateDocumentVersion).not.toHaveBeenCalled();
+    done();
+  });
+
+  it("does not write a file whose undecided changes cannot be read", async () => {
+    const local = await load();
+    const { db } = scriptedDb([
       DOCUMENT(sha("original")),
       FILE_VERSION,
-      { table: "documents", op: "update" },
-      { table: "document_versions", data: [{ id: "proposal" }, { id: "earlier-proposal" }] },
-      { rpc: "delete_document_version", data: { deleted_version_id: "proposal" } },
-      { rpc: "delete_document_version", data: { deleted_version_id: "earlier-proposal" } },
+      { table: "document_edits", error: FAILED },
+    ]);
+
+    await expect(accept(local, db, "everything accepted")).rejects.toThrow("reading the undecided changes");
+
+    // Read as "none undecided", every proposed change would have been written.
+    expect(await fs.readFile(file, "utf8")).toBe("original");
+  });
+
+  // The write happened and recording it failed. Asked again, the file already
+  // says it: only the record is made, and it is not called changed.
+  it("finishes recording a file it already wrote", async () => {
+    const local = await load();
+    await fs.writeFile(file, "everything accepted");
+    const { db, calls, done } = scriptedDb([
+      DOCUMENT(sha("original")),
+      FILE_VERSION,
+      PENDING(),
       { table: "documents", op: "update" },
     ]);
 
-    const shown = await local.settleLocalFileAfterResolution(db, {
-      documentId: "doc-1",
-      userId: "user-1",
-      mode: "accept",
-      resolved: Buffer.from("everything accepted"),
-      proposalVersionId: "proposal",
-      remainingPending: 0,
-    });
+    expect(await accept(local, db, "everything accepted")).toBe("written");
 
-    expect(await fs.readFile(file, "utf8")).toBe("everything accepted");
-    expect(engine.resolveDocxRevisions).not.toHaveBeenCalled();
+    expect(calls[3].payload).toMatchObject({ local_edit_base_sha256: sha("everything accepted") });
+    done();
+  });
+
+  it("says when what the file now says could not be recorded", async () => {
+    const local = await load();
+    const { db } = scriptedDb([
+      DOCUMENT(sha("original")),
+      FILE_VERSION,
+      PENDING(),
+      { table: "documents", op: "update", error: FAILED },
+    ]);
+
+    await expect(accept(local, db, "everything accepted")).rejects.toThrow("recording what the file now says");
+  });
+
+  // Two accepts sent together: each reads the proposal, and the one that
+  // read it first holds the other's change only as undecided. Were they to
+  // run side by side, the first's file could land last and drop the other's.
+  it("writes one at a time for a document, in the order asked", async () => {
+    const local = await load();
+    const order: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+
+    const first = local.withLocalDocumentLock("doc-1", async () => {
+      order.push("first starts");
+      await held;
+      order.push("first ends");
+    });
+    const second = local.withLocalDocumentLock("doc-1", async () => {
+      order.push("second starts");
+    });
+    const other = local.withLocalDocumentLock("doc-2", async () => {
+      order.push("another document");
+    });
+    await other;
+    release();
+    await Promise.all([first, second]);
+
+    expect(order).toEqual(["first starts", "another document", "first ends", "second starts"]);
+  });
+
+  it("lets the next one run after one fails", async () => {
+    const local = await load();
+    await expect(
+      local.withLocalDocumentLock("doc-1", async () => {
+        throw new Error("no");
+      }),
+    ).rejects.toThrow("no");
+    expect(await local.withLocalDocumentLock("doc-1", async () => "ran")).toBe("ran");
+  });
+
+  it("does nothing for a document that is not a file in a folder", async () => {
+    const local = await load();
+    const { db, calls } = scriptedDb([
+      {
+        table: "documents",
+        data: { local_storage_key: null, local_path: null, local_edit_base_sha256: null, current_version_id: "v" },
+      },
+    ]);
+
+    expect(await accept(local, db, "x")).toBe("not_a_file");
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("closing a proposal", () => {
+  const close = (local: Awaited<ReturnType<typeof load>>, db: Parameters<typeof local.localFileInUse>[0]) =>
+    local.closeProposalIfDecided(db, { documentId: "doc-1", userId: "user-1" });
+
+  it("makes the file the document again once nothing is left to decide, with no version left", async () => {
+    const local = await load();
+    const { db, calls, done } = scriptedDb(
+      CLOSING([
+        { id: "proposal", version_number: 3 },
+        { id: "earlier-proposal", version_number: 2 },
+      ]),
+    );
+
+    const shown = await close(local, db);
+
     expect(lifecycle.activateDocumentVersion).toHaveBeenCalledWith(db, "doc-1", "file-version");
     expect(calls.filter((call) => call.op === "rpc").map((call) => call.args)).toEqual([
       { p_document_id: "doc-1", p_version_id: "proposal", p_actor_id: "user-1" },
@@ -212,100 +371,273 @@ describe("accepting", () => {
       filename: "Lease.docx",
       versionNumber: 1,
     });
+    // The file is not written by closing.
+    expect(await fs.readFile(file, "utf8")).toBe("original");
+    done();
   });
 
-  it("does not touch the file when the last change is rejected", async () => {
+  it("leaves everything as it is while a change is undecided", async () => {
     const local = await load();
-    const before = await fs.stat(file);
+    const { db, done } = scriptedDb([
+      DOCUMENT(sha("original")),
+      FILE_VERSION,
+      { table: "document_versions", data: [{ id: "proposal", version_number: 2 }] },
+      PENDING({ id: "e2", del_w_id: "d2", ins_w_id: null }),
+    ]);
+
+    expect(await close(local, db)).toBeNull();
+    expect(lifecycle.activateDocumentVersion).not.toHaveBeenCalled();
+    done();
+  });
+
+  // An unreadable list is not an empty one.
+  it("does not close when the undecided changes cannot be read", async () => {
+    const local = await load();
     const { db } = scriptedDb([
       DOCUMENT(sha("original")),
       FILE_VERSION,
-      { table: "document_versions", data: [{ id: "proposal" }] },
+      { table: "document_versions", data: [{ id: "proposal", version_number: 2 }] },
+      { table: "document_edits", error: FAILED },
+    ]);
+
+    await expect(close(local, db)).rejects.toThrow("reading the undecided changes");
+    expect(lifecycle.activateDocumentVersion).not.toHaveBeenCalled();
+  });
+
+  // Showing the file again did not happen (its version went away): the
+  // proposals are all there is to show, and they stay.
+  it("keeps the proposals when the file could not be shown again", async () => {
+    const local = await load();
+    lifecycle.activateDocumentVersion.mockResolvedValueOnce({ activated: false, error: null });
+    const { db, calls } = scriptedDb([
+      DOCUMENT(sha("original")),
+      FILE_VERSION,
+      { table: "document_versions", data: [{ id: "proposal", version_number: 2 }] },
+      PENDING(),
+    ]);
+
+    await expect(close(local, db)).rejects.toThrow("showing the file again");
+    expect(calls.some((call) => call.op === "rpc")).toBe(false);
+  });
+
+  // The proposals to remove are listed before the undecided changes are
+  // counted. One published after that is in neither reading, and is kept.
+  it("removes only the proposals it listed before finding nothing undecided", async () => {
+    const local = await load();
+    const { db, calls, done } = scriptedDb(CLOSING([{ id: "proposal", version_number: 2 }]));
+
+    await close(local, db);
+
+    const listed = calls.findIndex((call) => call.table === "document_versions" && call.filters.some(([, column]) => column === "source"));
+    const counted = calls.findIndex((call) => call.table === "document_edits");
+    expect(listed).toBeGreaterThan(-1);
+    expect(listed).toBeLessThan(counted);
+    expect(calls.filter((call) => call.op === "rpc")).toHaveLength(1);
+    done();
+  });
+
+  // An assistant's version from before the document was put in its folder is
+  // the document's history, not a proposal on this file.
+  it("keeps an assistant's version made before the file was the document", async () => {
+    const local = await load();
+    const { db, calls, done } = scriptedDb([
+      DOCUMENT(sha("original")),
+      { table: "document_versions", data: [{ id: "file-version", filename: "Lease.docx", version_number: 4 }] },
+      {
+        table: "document_versions",
+        data: [
+          { id: "old-assistant-version", version_number: 2 },
+          { id: "proposal", version_number: 5 },
+        ],
+      },
+      PENDING(),
       { rpc: "delete_document_version", data: { deleted_version_id: "proposal" } },
       { table: "documents", op: "update" },
     ]);
 
-    const shown = await local.settleLocalFileAfterResolution(db, {
-      documentId: "doc-1",
-      userId: "user-1",
-      mode: "reject",
-      resolved: Buffer.from("everything rejected"),
-      proposalVersionId: "proposal",
-      remainingPending: 0,
-    });
+    await close(local, db);
 
-    expect(await fs.readFile(file, "utf8")).toBe("original");
-    expect((await fs.stat(file)).mtimeMs).toBe(before.mtimeMs);
-    expect(lifecycle.updateDocumentVersion).not.toHaveBeenCalled();
-    expect(shown?.versionId).toBe("file-version");
+    expect(calls.filter((call) => call.op === "rpc").map((call) => (call.args as { p_version_id: string }).p_version_id)).toEqual(["proposal"]);
+    done();
   });
 
-  it("does nothing for a document that is not a file in a folder", async () => {
+  // A close that stopped after showing the file is finished by asking again.
+  it("finishes a close that was cut short", async () => {
     const local = await load();
-    const { db, calls } = scriptedDb([
-      { table: "documents", data: { local_storage_key: null, local_path: null, local_edit_base_sha256: null } },
+    const { db, done } = scriptedDb(CLOSING([{ id: "proposal", version_number: 2 }], "file-version"));
+
+    expect(await close(local, db)).toMatchObject({ versionId: "file-version" });
+    expect(lifecycle.activateDocumentVersion).not.toHaveBeenCalled();
+    done();
+  });
+
+  it("does not replace a version the person put there themselves", async () => {
+    const local = await load();
+    const { db, done } = scriptedDb([
+      DOCUMENT(sha("original"), "uploaded-by-hand"),
+      FILE_VERSION,
+      { table: "document_versions", data: [] },
+      PENDING(),
     ]);
 
-    const shown = await local.settleLocalFileAfterResolution(db, {
-      documentId: "doc-1",
-      userId: "user-1",
-      mode: "accept",
-      resolved: Buffer.from("x"),
-      proposalVersionId: "proposal",
-      remainingPending: 0,
-    });
-
-    expect(shown).toBeNull();
-    expect(calls).toHaveLength(1);
+    expect(await close(local, db)).toBeNull();
+    expect(lifecycle.activateDocumentVersion).not.toHaveBeenCalled();
+    done();
   });
 });
 
 describe("saving the proposal as a copy", () => {
+  const COPY = "Lease (Mike's edits).docx";
   const steps = () => [
     DOCUMENT(sha("original")),
     FILE_VERSION,
-    { table: "document_edits", data: [{ del_w_id: "d1", ins_w_id: null }] },
+    PENDING({ id: "e1", del_w_id: "d1", ins_w_id: null }),
+    { table: "document_versions", data: { storage_path: "edits/proposal.docx" } },
     { table: "document_edits", op: "update" },
-    { table: "document_versions", data: [{ id: "proposal" }] },
-    { rpc: "delete_document_version", data: { deleted_version_id: "proposal" } },
-    { table: "documents", op: "update" },
+    ...CLOSING([{ id: "proposal", version_number: 2 }]),
   ];
+  const save = (local: Awaited<ReturnType<typeof load>>, db: Parameters<typeof local.localFileInUse>[0]) =>
+    local.saveProposalAsCopy(db, {
+      documentId: "doc-1",
+      userId: "user-1",
+      proposal: { id: "proposal", storagePath: "edits/proposal.docx", bytes: Buffer.from("proposal") },
+    });
+  const folder = () => fs.readdir(path.dirname(file));
 
   it("writes a new file beside the original and leaves the original as it is", async () => {
     const local = await load();
     await fs.writeFile(file, "edited in Word since");
-    const { db, calls } = scriptedDb(steps());
+    const { db, calls, done } = scriptedDb(steps());
 
-    const result = await local.saveProposalAsCopy(db, {
-      documentId: "doc-1",
-      userId: "user-1",
-      proposal: { id: "proposal", bytes: Buffer.from("proposal") },
-    });
+    const result = await save(local, db);
 
-    expect(result).toEqual({ ok: true, filename: "Lease (Mike's edits).docx" });
+    expect(result).toEqual({ ok: true, filename: COPY, acceptedEditIds: ["e1"] });
     expect(await fs.readFile(file, "utf8")).toBe("edited in Word since");
-    expect(await fs.readFile(path.join(path.dirname(file), "Lease (Mike's edits).docx"), "utf8")).toBe(
-      "proposal [accept d1]",
+    expect(await fs.readFile(path.join(path.dirname(file), COPY), "utf8")).toBe("proposal [accept d1]");
+    // Only the changes that are in the copy are recorded as decided.
+    expect(calls[4].payload).toMatchObject({ status: "accepted" });
+    expect(calls[4].filters).toEqual(
+      expect.arrayContaining([
+        ["in", "id", ["e1"]],
+        ["eq", "status", "pending"],
+      ]),
     );
-    expect(calls[3].payload).toMatchObject({ status: "accepted" });
     expect(lifecycle.activateDocumentVersion).toHaveBeenCalledWith(db, "doc-1", "file-version");
+    done();
   });
 
   it("numbers the copy when one is already there", async () => {
     const local = await load();
-    await fs.writeFile(path.join(path.dirname(file), "Lease (Mike's edits).docx"), "an earlier copy");
+    await fs.writeFile(path.join(path.dirname(file), COPY), "an earlier copy");
     const { db } = scriptedDb(steps());
 
-    const result = await local.saveProposalAsCopy(db, {
-      documentId: "doc-1",
-      userId: "user-1",
-      proposal: { id: "proposal", bytes: Buffer.from("proposal") },
+    const result = await save(local, db);
+
+    expect(result).toMatchObject({ ok: true, filename: "Lease (Mike's edits) (2).docx" });
+    expect(await fs.readFile(path.join(path.dirname(file), COPY), "utf8")).toBe("an earlier copy");
+  });
+
+  // A change proposed while the copy was being written is not in the copy.
+  // It stays undecided, so the proposal stays open and it can still be seen.
+  it("leaves a change proposed meanwhile undecided, and the proposal open", async () => {
+    const local = await load();
+    const { db, calls, done } = scriptedDb([
+      DOCUMENT(sha("original")),
+      FILE_VERSION,
+      PENDING({ id: "e1", del_w_id: "d1", ins_w_id: null }),
+      { table: "document_versions", data: { storage_path: "edits/proposal.docx" } },
+      { table: "document_edits", op: "update" },
+      DOCUMENT(sha("original")),
+      FILE_VERSION,
+      { table: "document_versions", data: [{ id: "proposal", version_number: 2 }] },
+      PENDING({ id: "e2", del_w_id: "d9", ins_w_id: null }),
+    ]);
+
+    const result = await save(local, db);
+
+    expect(result).toMatchObject({ ok: true, acceptedEditIds: ["e1"] });
+    expect(calls.some((call) => call.op === "rpc")).toBe(false);
+    expect(lifecycle.activateDocumentVersion).not.toHaveBeenCalled();
+    done();
+  });
+
+  // The proposal was replaced while the copy was written: the copy is not of
+  // what is proposed now. It is taken back and nothing is recorded.
+  it("takes the copy back when the proposal is no longer the one copied", async () => {
+    const local = await load();
+    const { db, calls, done } = scriptedDb([
+      DOCUMENT(sha("original")),
+      FILE_VERSION,
+      PENDING({ id: "e1", del_w_id: "d1", ins_w_id: null }),
+      { table: "document_versions", data: { storage_path: "edits/a-newer-proposal.docx" } },
+    ]);
+
+    expect(await save(local, db)).toEqual({ ok: false, kind: "changed" });
+
+    expect(await folder()).toEqual(["Lease.docx"]);
+    expect(calls.some((call) => call.op === "update")).toBe(false);
+    done();
+  });
+
+  it("takes the copy back when its changes cannot be recorded", async () => {
+    const local = await load();
+    const { db } = scriptedDb([
+      DOCUMENT(sha("original")),
+      FILE_VERSION,
+      PENDING({ id: "e1", del_w_id: "d1", ins_w_id: null }),
+      { table: "document_versions", data: { storage_path: "edits/proposal.docx" } },
+      { table: "document_edits", op: "update", error: FAILED },
+    ]);
+
+    await expect(save(local, db)).rejects.toThrow("recording the copy's changes");
+    expect(await folder()).toEqual(["Lease.docx"]);
+  });
+
+  // The disk filled, or the folder went away, part of the way through.
+  it("leaves no half-written copy behind when the write fails", async () => {
+    const local = await load();
+    const { db } = scriptedDb([
+      DOCUMENT(sha("original")),
+      FILE_VERSION,
+      PENDING({ id: "e1", del_w_id: "d1", ins_w_id: null }),
+    ]);
+    const realOpen = fs.open.bind(fs);
+    const open = vi.spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof fs.open>) => {
+      const handle = await realOpen(...args);
+      if (args[1] === "wx") {
+        handle.writeFile = async () => {
+          await fs.writeFile(String(args[0]), "half a docu");
+          throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+        };
+      }
+      return handle;
     });
 
-    expect(result).toEqual({ ok: true, filename: "Lease (Mike's edits) (2).docx" });
-    expect(await fs.readFile(path.join(path.dirname(file), "Lease (Mike's edits).docx"), "utf8")).toBe(
-      "an earlier copy",
-    );
+    await expect(save(local, db)).rejects.toThrow("no space left");
+    open.mockRestore();
+
+    expect(await folder()).toEqual(["Lease.docx"]);
+  });
+
+  // "wx" failing means the file was someone else's: it is not removed.
+  it("does not remove a file it did not create", async () => {
+    const local = await load();
+    const { db } = scriptedDb([
+      DOCUMENT(sha("original")),
+      FILE_VERSION,
+      PENDING({ id: "e1", del_w_id: "d1", ins_w_id: null }),
+    ]);
+    const realOpen = fs.open.bind(fs);
+    const open = vi.spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof fs.open>) => {
+      // Another program makes the same name between the listing and the open.
+      if (args[1] === "wx") await fs.writeFile(String(args[0]), "someone else's file");
+      return realOpen(...args);
+    });
+
+    await expect(save(local, db)).rejects.toMatchObject({ code: "EEXIST" });
+    open.mockRestore();
+
+    expect(await fs.readFile(path.join(path.dirname(file), COPY), "utf8")).toBe("someone else's file");
   });
 
   it("says so when nothing is proposed", async () => {
@@ -315,7 +647,7 @@ describe("saving the proposal as a copy", () => {
     const result = await local.saveProposalAsCopy(db, {
       documentId: "doc-1",
       userId: "user-1",
-      proposal: { id: "file-version", bytes: Buffer.from("the file itself") },
+      proposal: { id: "file-version", storagePath: KEY, bytes: Buffer.from("the file itself") },
     });
 
     expect(result).toEqual({ ok: false, kind: "nothing_proposed" });

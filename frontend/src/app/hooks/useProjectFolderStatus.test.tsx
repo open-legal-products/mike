@@ -172,6 +172,40 @@ describe("useProjectFolderStatus", () => {
         expect(result.current.status?.missing).toBe(false);
     });
 
+    // A look taken before the folder was found can answer after the look
+    // taken once it was. It must not put the notice back.
+    it("keeps the answer to the later question when an earlier one answers last", async () => {
+        getProjectFolderStatus.mockResolvedValue(status({ missing: true }));
+        const { result } = renderHook(() => useProjectFolderStatus("p1"));
+        await settle();
+        expect(result.current.status?.missing).toBe(true);
+
+        let answerEarlier: (value: unknown) => void = () => {};
+        getProjectFolderStatus.mockReturnValueOnce(
+            new Promise((resolve) => {
+                answerEarlier = resolve;
+            }),
+        );
+        getProjectFolderStatus.mockResolvedValueOnce(status());
+        let earlier: Promise<unknown> = Promise.resolve();
+        let later: Promise<unknown> = Promise.resolve();
+        await act(async () => {
+            earlier = result.current.refresh();
+            later = result.current.refresh();
+            await later;
+        });
+        expect(result.current.status?.missing).toBe(false);
+        expect(await later).toEqual(status());
+
+        await act(async () => {
+            answerEarlier(status({ missing: true }));
+            await earlier;
+        });
+        expect(result.current.status?.missing).toBe(false);
+        // Whoever asked is still told what their own question was answered.
+        expect(await earlier).toEqual(status({ missing: true }));
+    });
+
     it("says nothing of one project with another's answer", async () => {
         getProjectFolderStatus.mockResolvedValueOnce(status({ missing: true }));
         const { result, rerender } = renderHook(

@@ -42,11 +42,13 @@ const version = (n: number): DocumentVersion => ({
     filename: "Lease.docx",
 });
 
-function renderPanel(options: { fileOnDisk?: boolean; versions?: DocumentVersion[] } = {}) {
+function renderPanel(
+    options: { fileOnDisk?: boolean; versions?: DocumentVersion[]; doc?: Document } = {},
+) {
     const onDelete = vi.fn().mockResolvedValue(undefined);
     render(
         <DocumentSidePanel
-            doc={doc}
+            doc={options.doc ?? doc}
             versions={options.versions ?? [version(1)]}
             versionsLoading={false}
             fileOnDisk={options.fileOnDisk}
@@ -88,6 +90,22 @@ describe("DocumentSidePanel in the desktop app", () => {
         await user.click(screen.getByRole("button", { name: "Delete" }));
         const dialog = screen.getByRole("dialog", { name: "Move Lease.docx to the Trash?" });
         expect(within(dialog).getByText("Its other versions are deleted.")).toBeVisible();
+    });
+
+    // Delete can be pressed before the history has loaded, or after it
+    // failed to. What is lost must not go unsaid for want of a list.
+    it.each([
+        ["the document is known to have more", { ...doc, latest_version_number: 3 }, true],
+        ["nothing says how many there are", doc, true],
+        ["the document is known to have one", { ...doc, latest_version_number: 1 }, false],
+    ])("goes by the document while its history is not loaded: %s", async (_, row, warns) => {
+        const user = userEvent.setup();
+        renderPanel({ fileOnDisk: true, versions: [], doc: row });
+        await user.click(screen.getByRole("button", { name: "Delete" }));
+        const dialog = screen.getByRole("dialog", { name: "Move Lease.docx to the Trash?" });
+        expect(within(dialog).queryAllByText("Its other versions are deleted.")).toHaveLength(
+            warns ? 1 : 0,
+        );
     });
 
     it("says Add for a new version", () => {

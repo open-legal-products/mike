@@ -134,6 +134,8 @@ describe("an accept the document's own file stands in the way of", () => {
         } as never);
         vi.mocked(saveDocumentEditsAsCopy).mockResolvedValue({
             filename: "Lease (Mike's edits).docx",
+            // Every change proposed to the lease is in the copy.
+            accepted_edit_ids: ["edit-1", "edit-2", "edit-3"],
         });
         vi.spyOn(console, "error").mockImplementation(() => {});
     });
@@ -435,6 +437,77 @@ describe("an accept the document's own file stands in the way of", () => {
                 ["edit-2", "accepted", null],
                 ["edit-3", "accepted", null],
             ]);
+        });
+
+        // A change proposed while the copy was being written is not in it.
+        // Its card stays to be decided, here and on every other screen.
+        it("settles only the changes the copy says it holds", async () => {
+            vi.mocked(resolveDocumentEdit).mockRejectedValue(
+                refusal("file_changed_on_disk"),
+            );
+            vi.mocked(saveDocumentEditsAsCopy).mockResolvedValue({
+                filename: "Lease (Mike's edits).docx",
+                accepted_edit_ids: ["edit-1", "edit-5"],
+            });
+            const props = handlers();
+            const elsewhere = handlers();
+            const user = renderSection(props, [edit(1), edit(2)]);
+            render(
+                <EditCardsSection
+                    pending={[edit(5), edit(6)].map((annotation) => ({
+                        annotation,
+                        filename: "Lease.docx",
+                    }))}
+                    filenameByDocId={new Map([["document-1", "Lease.docx"]])}
+                    cards={[<div key="five">Fifth</div>, <div key="six">Sixth</div>]}
+                    resolvedCount={0}
+                    {...elsewhere}
+                />,
+            );
+            await user.click(
+                screen.getAllByRole("button", { name: "Accept all" })[0],
+            );
+            await user.click(
+                within(await notice()).getByRole("button", {
+                    name: "Save as a copy",
+                }),
+            );
+
+            await screen.findByText("Saved as a copy");
+            expect(props.onResolved.mock.calls.map(([args]) => args.editId)).toEqual([
+                "edit-1",
+            ]);
+            expect(
+                elsewhere.onResolved.mock.calls.map(([args]) => args.editId),
+            ).toEqual(["edit-5"]);
+        });
+
+        // The proposal was replaced while the copy was written: nothing was
+        // saved, so nothing is settled, and it is said the usual way.
+        it("settles nothing when the document changed while the copy was written", async () => {
+            vi.mocked(resolveDocumentEdit).mockRejectedValue(
+                refusal("file_changed_on_disk"),
+            );
+            vi.mocked(saveDocumentEditsAsCopy).mockRejectedValue(
+                new MikeApiError({
+                    status: 409,
+                    message:
+                        "This document changed. Reopen the latest version and try again.",
+                }),
+            );
+            const props = handlers();
+            const user = renderCard(props);
+            await user.click(screen.getByRole("button", { name: "Accept" }));
+            await user.click(
+                within(await notice()).getByRole("button", {
+                    name: "Save as a copy",
+                }),
+            );
+
+            const failed = await screen.findByText("Couldn't save a copy");
+            expect(failed.closest("[role='alert']")).not.toBeNull();
+            expect(screen.queryByText("Saved as a copy")).toBeNull();
+            expect(props.onResolved).not.toHaveBeenCalled();
         });
 
         it("opens the refused change's document to review", async () => {

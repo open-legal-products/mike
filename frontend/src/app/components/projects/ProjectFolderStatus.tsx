@@ -30,10 +30,22 @@ export function ProjectFolderStatus({
 }: {
     projectId: string;
     status: FolderStatus | null;
-    onChanged: () => Promise<void> | void;
+    onChanged: () => Promise<unknown> | void;
 }) {
     const [locating, setLocating] = useState(false);
-    const [refusal, setRefusal] = useState<ShownFolderRefusal | null>(null);
+    // Each time the folder goes missing is a time of its own, and so is
+    // each project: a folder refused in one is not said to be refused in
+    // the next, where nothing has been tried yet.
+    const missing = status?.missing === true;
+    const [time, setTime] = useState({ projectId, missing, count: 0 });
+    if (time.projectId !== projectId || time.missing !== missing) {
+        setTime({ projectId, missing, count: time.count + 1 });
+    }
+    const [refused, setRefused] = useState<{
+        during: number;
+        refusal: ShownFolderRefusal;
+    } | null>(null);
+    const refusal = refused?.during === time.count ? refused.refusal : null;
 
     if (!status) return null;
     // A folder that cannot be found is not being read.
@@ -41,14 +53,15 @@ export function ProjectFolderStatus({
     if (!status.missing && !reading) return null;
 
     async function locateAt(folder: string) {
+        const during = time.count;
         setLocating(true);
-        setRefusal(null);
+        setRefused(null);
         try {
             await locateProjectFolder(projectId, folder);
             await onChanged();
         } catch (error) {
-            const refused = await folderRefusalAfter(error, folder, projectId);
-            if (refused) setRefusal(refused);
+            const refusal = await folderRefusalAfter(error, folder, projectId);
+            if (refusal) setRefused({ during, refusal });
             else
                 notifyError(error, {
                     action: "locate this project's folder",

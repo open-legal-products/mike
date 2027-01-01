@@ -35,6 +35,7 @@ import type { RouterProfileLists } from "@mike/client";
 import { reportedUpstreamMessage, workspaceOrgId } from "@mike/client";
 import { announceChange, topicsOfApiPath } from "./crossTab";
 import { trashDocumentFile, trashFolder, trashName, trashProjectFolder } from "./desktopFiles";
+import { DESKTOP } from "./target";
 import { addWording } from "./documentWording";
 import { UserVisibleError } from "@mike/client";
 import {
@@ -2499,9 +2500,7 @@ export async function deleteProjectFolder(
     folderId: string,
 ): Promise<void> {
     await trashFolderFirst("project", folderId);
-    await apiRequest("documents.directory", `/projects/${projectId}/folders/${folderId}`, {
-        method: "DELETE",
-    });
+    await forgetTrashedFolder(`/projects/${projectId}/folders/${folderId}`);
 }
 
 export async function moveSubfolderToFolder(
@@ -2797,9 +2796,7 @@ export async function deleteLibraryFolder(
 ): Promise<void> {
     // Templates are Mike's own and have no folder on disk; the window answers so.
     await trashFolderFirst("library", folderId);
-    await apiRequest("documents.directory", libraryUrl(kind, `/folders/${folderId}`), {
-        method: "DELETE",
-    });
+    await forgetTrashedFolder(libraryUrl(kind, `/folders/${folderId}`));
 }
 
 export async function moveLibraryFolder(
@@ -3081,6 +3078,22 @@ async function trashFolderFirst(scope: "library" | "project", folderId: string):
     );
 }
 
+/**
+ * Deletes the record of a folder that `trashFolderFirst` has dealt with.
+ *
+ * Desktop: once the folder is in the Trash, Mike's own look at the disk may
+ * take it off its lists before this asks. "No such folder" is then what was
+ * asked for, and not a failure to tell the person of.
+ */
+async function forgetTrashedFolder(path: string): Promise<void> {
+    try {
+        await apiRequest("documents.directory", path, { method: "DELETE" });
+    } catch (error) {
+        if (DESKTOP && error instanceof MikeApiError && error.status === 404) return;
+        throw error;
+    }
+}
+
 export async function deleteDocument(documentId: string): Promise<void> {
     // Desktop: the document is a file of the person's, and Delete moves it
     // to the Trash. It is never erased outright.
@@ -3143,10 +3156,29 @@ export async function getProjectFolderStatus(projectId: string): Promise<Project
 
 /** Why a folder cannot be a project. */
 export type FolderRefusal =
-    | { reason: "home" | "disk" | "system" | "mike_folder" | "not_found" }
+    | { reason: PlainFolderRefusalReason }
     | { reason: "inside_project" | "contains_project"; projectId: string; projectName: string };
 
-const FOLDER_REFUSAL_REASONS = ["home", "disk", "system", "mike_folder", "not_found"];
+/**
+ * `not_this_project` is said only of a folder a project is pointed at after
+ * it moved (Locate folder): it holds none of that project's documents.
+ */
+type PlainFolderRefusalReason =
+    | "home"
+    | "disk"
+    | "system"
+    | "mike_folder"
+    | "not_found"
+    | "not_this_project";
+
+const FOLDER_REFUSAL_REASONS: readonly string[] = [
+    "home",
+    "disk",
+    "system",
+    "mike_folder",
+    "not_found",
+    "not_this_project",
+] satisfies PlainFolderRefusalReason[];
 
 /** The refusal a `folder_refused` error carries, or null when it carries none. */
 export function folderRefusalOf(error: unknown): FolderRefusal | null {
@@ -3154,7 +3186,7 @@ export function folderRefusalOf(error: unknown): FolderRefusal | null {
     const refusal = error.refusal as { reason?: unknown; projectId?: unknown; projectName?: unknown } | undefined;
     if (!refusal || typeof refusal.reason !== "string") return null;
     if (FOLDER_REFUSAL_REASONS.includes(refusal.reason)) {
-        return { reason: refusal.reason as "home" | "disk" | "system" | "mike_folder" | "not_found" };
+        return { reason: refusal.reason as PlainFolderRefusalReason };
     }
     if (
         (refusal.reason === "inside_project" || refusal.reason === "contains_project") &&
@@ -3168,7 +3200,20 @@ export function folderRefusalOf(error: unknown): FolderRefusal | null {
 
 /** What a folder holds, counted before a project is made from it. */
 export type FolderSummary =
-    | { ok: true; folder: string; name: string; documents: number; folders: number; otherFiles: number }
+    | {
+          ok: true;
+          folder: string;
+          name: string;
+          documents: number;
+          folders: number;
+          otherFiles: number;
+          /**
+           * Folders in it that were not looked in: no permission, a disk
+           * that answered with an error, or nested deeper than Mike reads.
+           * The counts say nothing of what those hold.
+           */
+          unread: number;
+      }
     | { ok: false; folder: string; refusal: FolderRefusal };
 
 export async function summarizeLocalFolder(path: string): Promise<FolderSummary> {
@@ -3192,7 +3237,14 @@ export async function locateProjectFolder(projectId: string, path: string): Prom
  * Keep the assistant's proposed edits as a new file beside the original,
  * which is left as it is on disk.
  */
-export async function saveDocumentEditsAsCopy(documentId: string): Promise<{ filename: string }> {
+export async function saveDocumentEditsAsCopy(documentId: string): Promise<{
+    filename: string;
+    /**
+     * The proposed edits that are in the copy, and so are decided. One
+     * proposed while the copy was being written is not among them.
+     */
+    accepted_edit_ids: string[];
+}> {
     return apiRequest(
         "documents.directory",
         `/single-documents/${encodeURIComponent(documentId)}/edits/save-copy`,

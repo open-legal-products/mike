@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
+import { Readable } from "stream";
 
 // The desktop app keeps a document in a folder of the person's own. The key
 // keeps working; the bytes are the file's.
@@ -179,6 +180,114 @@ describe("files kept in the person's folders", () => {
 
     expect(await fs.readFile(file, "utf8")).toBe("theirs, and longer");
     expect(text(await storage.downloadFile(key))).toBe("uploaded");
+  });
+
+  // The copy is known by the file that was opened to make it, not by what
+  // answers to its name afterwards: a file put in its place straight away
+  // (before anything else here could look) is not taken for the copy.
+  it("keeps a file that took the copy's place the moment it was made", async () => {
+    const storage = await loadStorage(root);
+    await storage.uploadFile(key, bytes("uploaded"), "x");
+    const file = path.join(folder, "Lease.docx");
+    const rename = fs.rename.bind(fs);
+    const stat = fs.stat.bind(fs);
+    let replaced = false;
+    // The first thing asked of the name after the copy is made finds the
+    // person's file there already.
+    const asking = vi.spyOn(fs, "stat").mockImplementation(async (asked, options) => {
+      if (!replaced && String(asked) === file && (await stat(file).catch(() => null))) {
+        replaced = true;
+        await fs.writeFile(`${file}.saving`, "theirs");
+        await rename(`${file}.saving`, file);
+      }
+      return stat(asked, options as never) as never;
+    });
+    const failing = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      if (String(to).endsWith(".mikelink")) throw new Error("the disk is full");
+      return rename(from, to);
+    });
+
+    try {
+      await expect(storage.moveToLocalFile(key, file)).rejects.toThrow();
+    } finally {
+      failing.mockRestore();
+      asking.mockRestore();
+    }
+
+    expect(replaced).toBe(true);
+    expect(await fs.readFile(file, "utf8")).toBe("theirs");
+    expect(text(await storage.downloadFile(key))).toBe("uploaded");
+  });
+
+  // A document kept private (readable by its owner alone) stays so when an
+  // edit replaces it, and what is written beside it meanwhile is private too.
+  describe.skipIf(process.platform === "win32")("the permissions of a file that is replaced", () => {
+    const modeOf = async (file: string) => (await fs.stat(file)).mode & 0o777;
+
+    it("keeps a private file private", async () => {
+      const storage = await loadStorage(root);
+      const file = path.join(folder, "Lease.docx");
+      await fs.writeFile(file, "before");
+      await fs.chmod(file, 0o600);
+      await storage.linkLocalFile(key, file);
+
+      await storage.uploadFile(key, bytes("after"), "application/octet-stream");
+
+      expect(await fs.readFile(file, "utf8")).toBe("after");
+      expect(await modeOf(file)).toBe(0o600);
+    });
+
+    it("keeps a shared file shared, and a copied one as it was, not as its source is", async () => {
+      const storage = await loadStorage(root);
+      const file = path.join(folder, "Lease.docx");
+      await fs.writeFile(file, "before");
+      await fs.chmod(file, 0o640);
+      await storage.linkLocalFile(key, file);
+      const source = path.join(path.dirname(root), "generated.docx");
+      await fs.writeFile(source, "generated");
+      await fs.chmod(source, 0o666);
+
+      await storage.uploadFileFromPath(key, source, "application/octet-stream");
+
+      expect(await fs.readFile(file, "utf8")).toBe("generated");
+      expect(await modeOf(file)).toBe(0o640);
+    });
+
+    it("writes beside the file only what nobody else can read", async () => {
+      const storage = await loadStorage(root);
+      const file = path.join(folder, "Lease.docx");
+      await fs.writeFile(file, "before");
+      await fs.chmod(file, 0o644);
+      await storage.linkLocalFile(key, file);
+      const writeFile = fs.writeFile.bind(fs) as (...args: unknown[]) => Promise<void>;
+      const seen: number[] = [];
+      const watching = vi.spyOn(fs, "writeFile").mockImplementation(async (...args: unknown[]) => {
+        if (String(args[0]).endsWith(".mike-tmp")) seen.push(await modeOf(String(args[0])));
+        return writeFile(...args);
+      });
+      try {
+        await storage.uploadFile(key, bytes("after"), "application/octet-stream");
+      } finally {
+        watching.mockRestore();
+      }
+      expect(seen).toEqual([0o600]);
+      expect(await modeOf(file)).toBe(0o644);
+    });
+
+    it("does the same for a file written as it is received", async () => {
+      const storage = await loadStorage(root);
+      const file = path.join(folder, "Lease.docx");
+      await fs.writeFile(file, "before");
+      await fs.chmod(file, 0o600);
+      await storage.linkLocalFile(key, file);
+
+      const body = Readable.from([Buffer.from("received")]);
+      await storage.writeBlobFromStream(key, body as never, 8);
+
+      expect(await fs.readFile(file, "utf8")).toBe("received");
+      expect(await modeOf(file)).toBe(0o600);
+      expect(await fs.readdir(folder)).toEqual(["Lease.docx"]);
+    });
   });
 
   it("follows a file that was renamed once the link is written again", async () => {

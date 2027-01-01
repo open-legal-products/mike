@@ -229,16 +229,30 @@ function useEditorDecisions(
             }),
         [],
     );
-    // Desktop: the document's proposal was kept as a copy, which takes in
-    // every change it held. The cards here that the copy was not asked from
-    // are decided too.
+}
+
+/**
+ * Desktop: a document's proposal was kept as a copy, which takes in the
+ * changes it held. The cards here that the copy was not asked from are
+ * decided too, where their change is in it.
+ */
+function useEditsSavedAsCopy(
+    pending: { annotation: EditAnnotation }[],
+    onResolved: EditResolutionHandlers["onResolved"],
+) {
+    const latest = useRef({ pending, onResolved });
+    useEffect(() => {
+        latest.current = { pending, onResolved };
+    });
     useEffect(
         () =>
-            onEditsSavedAsCopy(({ documentId, told }) => {
+            onEditsSavedAsCopy(({ documentId, accepted, told }) => {
                 for (const { annotation } of latest.current.pending) {
                     if (annotation.document_id !== documentId) continue;
+                    // Not in the copy: still to be decided.
+                    if (!accepted.has(annotation.edit_id)) continue;
                     if (told.has(annotation.edit_id)) continue;
-                    latest.current.handlers.onResolved?.({
+                    latest.current.onResolved?.({
                         editId: annotation.edit_id,
                         documentId,
                         status: "accepted",
@@ -249,6 +263,22 @@ function useEditorDecisions(
             }),
         [],
     );
+}
+
+/**
+ * For an answer with one change, whose card is drawn without the section
+ * below: it is told all the same when the change went into a copy that
+ * another answer's card asked for. Draws nothing.
+ */
+export function EditsSavedAsCopyListener({
+    pending,
+    onResolved,
+}: {
+    pending: { annotation: EditAnnotation }[];
+    onResolved: EditResolutionHandlers["onResolved"];
+}) {
+    useEditsSavedAsCopy(pending, onResolved);
+    return null;
 }
 
 /**
@@ -301,6 +331,7 @@ export function EditCardsSection({
 }) {
     // Here rather than with the bulk actions: a single edit has none.
     useEditorDecisions(pending, { onResolveStart, onResolved, onError });
+    useEditsSavedAsCopy(pending, onResolved);
     if (cards.length === 0) return null;
 
     const docCount = filenameByDocId.size;

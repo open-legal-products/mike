@@ -480,7 +480,15 @@ export async function createProject(
       .from("projects")
       .update({ local_folder: args.localFolder, local_folder_kind: "existing" })
       .eq("id", (data as { id: string }).id);
-    if (folderError) return { ok: false, kind: "db_error", error: folderError };
+    if (folderError) {
+      // Made, but not from the folder that was asked for. Left as it is, it
+      // would be given a new folder of Mike's own, and asking again would
+      // make a second project: it is taken back, so that asking again makes
+      // the one that was meant. (If it cannot be taken back either, the
+      // answer is the same failure, and the project is there to delete.)
+      await deleteProjectsByIds(db, [(data as { id: string }).id]).catch(() => 0);
+      return { ok: false, kind: "db_error", error: folderError };
+    }
   }
   await recordAudit(db, {
     userId,

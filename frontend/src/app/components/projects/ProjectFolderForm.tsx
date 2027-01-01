@@ -34,7 +34,13 @@ type FolderChoice = "new" | "existing";
 /** What is known of the folder the person chose. */
 type FolderReading =
     | { state: "reading" }
-    | { state: "read"; documents: number; folders: number; otherFiles: number }
+    | {
+          state: "read";
+          documents: number;
+          folders: number;
+          otherFiles: number;
+          unread: number;
+      }
     | { state: "refused"; refusal: ShownFolderRefusal }
     | { state: "failed"; message: string };
 
@@ -138,6 +144,7 @@ function OpenProjectFolderForm({
                     documents: summary.documents,
                     folders: summary.folders,
                     otherFiles: summary.otherFiles,
+                    unread: summary.unread,
                 },
             });
             if (!nameTyped.current) setName(summary.name);

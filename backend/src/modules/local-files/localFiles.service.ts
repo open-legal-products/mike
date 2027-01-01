@@ -16,6 +16,7 @@ export {
   getDocumentPath,
   getFolderPath,
   getProjectFolder,
+  oneFolderAtATime,
   summarizeFolder,
 } from "./localFiles.info";
 

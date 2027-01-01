@@ -209,6 +209,132 @@ describe("ProjectFolderStatus", () => {
         expect(screen.queryByRole("alert")).toBeNull();
     });
 
+    // The drive comes back and goes again, or another project is opened:
+    // nothing has been tried there, so nothing is said to be refused.
+    it.each([
+        [
+            "the folder was found and is missing again",
+            [
+                { id: "p1", missing: false },
+                { id: "p1", missing: true },
+            ],
+        ],
+        ["another project's folder is missing", [{ id: "p2", missing: true }]],
+    ])("forgets a refusal once %s", async (_, later) => {
+        vi.mocked(locateProjectFolder).mockRejectedValue(
+            new MikeApiError({
+                status: 400,
+                code: "folder_refused",
+                message: "This folder cannot be used for a project.",
+            }),
+        );
+        vi.mocked(summarizeLocalFolder).mockResolvedValue({
+            ok: false,
+            folder: NOW,
+            refusal: { reason: "inside_project", projectId: "p9", projectName: "Smith lease" },
+        });
+        const user = userEvent.setup();
+        const { rerender } = render(
+            <ProjectFolderStatus
+                projectId="p1"
+                status={status({ missing: true })}
+                onChanged={vi.fn()}
+            />,
+        );
+        await user.click(locateButton());
+        expect(await screen.findByRole("alert")).toBeVisible();
+
+        for (const { id, missing } of later) {
+            rerender(
+                <ProjectFolderStatus
+                    projectId={id}
+                    status={status({ missing })}
+                    onChanged={vi.fn()}
+                />,
+            );
+        }
+
+        expect(screen.getByRole("status")).toHaveTextContent(
+            "This project's folder can't be found",
+        );
+        expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("does not show a refusal that answers after the folder was found and lost again", async () => {
+        let refuse: (reason: unknown) => void = () => {};
+        vi.mocked(locateProjectFolder).mockReturnValue(
+            new Promise((_, reject) => {
+                refuse = reject;
+            }),
+        );
+        vi.mocked(summarizeLocalFolder).mockResolvedValue({
+            ok: false,
+            folder: NOW,
+            refusal: { reason: "inside_project", projectId: "p9", projectName: "Smith lease" },
+        });
+        const user = userEvent.setup();
+        const { rerender } = render(
+            <ProjectFolderStatus
+                projectId="p1"
+                status={status({ missing: true })}
+                onChanged={vi.fn()}
+            />,
+        );
+        await user.click(locateButton());
+        for (const missing of [false, true]) {
+            rerender(
+                <ProjectFolderStatus
+                    projectId="p1"
+                    status={status({ missing })}
+                    onChanged={vi.fn()}
+                />,
+            );
+        }
+
+        refuse(
+            new MikeApiError({
+                status: 400,
+                code: "folder_refused",
+                message: "This folder cannot be used for a project.",
+            }),
+        );
+        await waitFor(() => expect(locateButton()).toBeEnabled());
+        expect(summarizeLocalFolder).toHaveBeenCalled();
+        expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    // The folder picked is some other folder: none of the project's
+    // documents are in it. Said in the notice, and the project stays put.
+    it("says so when the folder picked does not hold the project's documents", async () => {
+        vi.mocked(locateProjectFolder).mockRejectedValue(
+            new MikeApiError({
+                status: 400,
+                code: "folder_refused",
+                message: "This folder does not hold this project's documents.",
+                refusal: { reason: "not_this_project" },
+            }),
+        );
+        const user = userEvent.setup();
+        const onChanged = vi.fn();
+        render(
+            <ProjectFolderStatus
+                projectId="p1"
+                status={status({ missing: true })}
+                onChanged={onChanged}
+            />,
+        );
+
+        await user.click(locateButton());
+
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+            "This folder doesn't hold this project's documents.",
+        );
+        // The answer gave its reason: the folder is not asked about again.
+        expect(summarizeLocalFolder).not.toHaveBeenCalled();
+        expect(onChanged).not.toHaveBeenCalled();
+        expect(locateButton()).toBeEnabled();
+    });
+
     it("reports any other failure, and retries with the same folder", async () => {
         vi.mocked(locateProjectFolder).mockRejectedValueOnce(
             new MikeApiError({ status: 500, message: "boom at line 12" }),

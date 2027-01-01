@@ -2,7 +2,16 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { copyAcross, moveMikeFolder, startLocalFiles, stopLocalFiles, syncLocalFiles } from "./localFiles.sync";
+import {
+  copyAcross,
+  moveMikeFolder,
+  relocateProjectFolder,
+  removeCopied,
+  startLocalFiles,
+  stopLocalFiles,
+  syncLocalFiles,
+} from "./localFiles.sync";
+import { setMikeFolder } from "./localFiles.paths";
 
 // See localFiles.sync.test.ts: a test worker talks to its runner over the
 // channel that starting lets go of.
@@ -66,6 +75,152 @@ describe("moving the Mike folder", () => {
     } finally {
       for (const release of held) release();
     }
+  });
+});
+
+describe("pointing a project at its folder while the Mike folder is moved", () => {
+  // The move rewrites where every project's folder is recorded. Read before
+  // the move had finished, a project's folder would be the one it had, and
+  // nothing recorded in it would be found under that to follow.
+  it("reads where the project is only once the move is over", async () => {
+    const from = path.join(base, "home", "Mike");
+    await fs.mkdir(path.join(from, "Library"), { recursive: true });
+    await fs.mkdir(path.join(base, "elsewhere"));
+    vi.stubEnv("MIKE_LOCAL_FILES", "1");
+    vi.stubEnv("MIKE_FOLDER", from);
+    // A move earlier in this file left the folder's place set for the process.
+    setMikeFolder(from);
+    const held: Array<() => void> = [];
+    const answer = () => new Promise((resolve) => held.push(() => resolve({ data: [] })));
+    const db = { from: () => ({ select: () => ({ order: () => ({ limit: answer }) }) }) };
+    let asked = 0;
+    const askedDb = {
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            eq: () => ({
+              maybeSingle: async () => {
+                asked += 1;
+                return { data: null, error: null };
+              },
+            }),
+          }),
+        }),
+      }),
+    };
+
+    try {
+      startLocalFiles(() => db as never);
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      const moving = moveMikeFolder(path.join(base, "elsewhere"));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      held[0]();
+      // The move has moved the files and is about to rewrite the records.
+      await vi.waitFor(() => expect(held).toHaveLength(2));
+
+      const located = relocateProjectFolder(askedDb as never, {
+        userId: "u1",
+        projectId: "p1",
+        folder: path.join(base, "elsewhere"),
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(asked).toBe(0);
+
+      held[1]();
+      expect(await moving).toMatchObject({ ok: true });
+      expect(await located).toEqual({ ok: false, reason: "not_found" });
+      expect(asked).toBe(1);
+    } finally {
+      for (const release of held) release();
+    }
+  });
+});
+
+describe("moving the Mike folder to another disk", () => {
+  it("copies it, then removes the original", async () => {
+    const from = path.join(base, "home", "Mike");
+    await fs.mkdir(path.join(from, "Library", "Leases"), { recursive: true });
+    await fs.writeFile(path.join(from, "Library", "Leases", "Lease.pdf"), "the lease");
+    await fs.mkdir(path.join(base, "disk"));
+    vi.stubEnv("MIKE_LOCAL_FILES", "1");
+    vi.stubEnv("MIKE_FOLDER", from);
+    setMikeFolder(from);
+    const db = { from: () => ({ select: () => ({ order: () => ({ limit: async () => ({ data: [] }) }) }) }) };
+    const rename = fs.rename.bind(fs);
+    const spy = vi.spyOn(fs, "rename").mockImplementation(async (source, target) => {
+      if (String(source) === from) throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
+      return rename(source, target);
+    });
+    try {
+      startLocalFiles(() => db as never);
+      const to = path.join(base, "disk", "Mike");
+      expect(await moveMikeFolder(path.join(base, "disk"))).toEqual({ ok: true, folder: to });
+      expect(await fs.readFile(path.join(to, "Library", "Leases", "Lease.pdf"), "utf8")).toBe("the lease");
+      expect(await fs.readdir(path.join(base, "home"))).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe("removing the original of a Mike folder that was copied", () => {
+  async function copied() {
+    const from = path.join(base, "Mike");
+    const to = path.join(base, "disk", "Mike");
+    await fs.mkdir(path.join(from, "Library", "Leases"), { recursive: true });
+    await fs.writeFile(path.join(from, "Library", "Leases", "Lease.pdf"), "the lease");
+    await fs.writeFile(path.join(from, "Library", "Memo.docx"), "a memo");
+    await fs.mkdir(path.dirname(to));
+    return { from, to, seen: await copyAcross(from, to) };
+  }
+  const later = (file: string) => fs.utimes(file, new Date(), new Date(Date.now() + 5000));
+
+  it("removes what was copied and the folders it was in", async () => {
+    const { from, to, seen } = await copied();
+    expect(await removeCopied(from, to, seen)).toBe(0);
+    await expect(fs.stat(from)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(path.join(to, "Library", "Memo.docx"), "utf8")).toBe("a memo");
+  });
+
+  // Saved, or put there, after the copy was checked and before the original
+  // was cleared away: it goes across as it now is, and is not removed unread.
+  it("takes across a file that was saved or added after the copy was made", async () => {
+    const { from, to, seen } = await copied();
+    const lease = path.join(from, "Library", "Leases", "Lease.pdf");
+    await fs.writeFile(lease, "the lease, as amended today");
+    await later(lease);
+    await fs.writeFile(path.join(from, "Library", "New.pdf"), "added just now");
+
+    expect(await removeCopied(from, to, seen)).toBe(0);
+
+    expect(await fs.readFile(path.join(to, "Library", "Leases", "Lease.pdf"), "utf8")).toBe(
+      "the lease, as amended today",
+    );
+    expect(await fs.readFile(path.join(to, "Library", "New.pdf"), "utf8")).toBe("added just now");
+    await expect(fs.stat(from)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  // Saved again while it was being taken across: it is left where it is,
+  // with what it says, and counted.
+  it("leaves in place a file that is still being saved", async () => {
+    const { from, to, seen } = await copied();
+    const lease = path.join(from, "Library", "Leases", "Lease.pdf");
+    await fs.writeFile(lease, "the lease, as amended today");
+    await later(lease);
+    const copyFile = fs.copyFile.bind(fs);
+    const spy = vi.spyOn(fs, "copyFile").mockImplementation(async (source, target, mode) => {
+      await copyFile(source, target, mode);
+      await fs.writeFile(lease, "the lease, as amended again a moment later");
+      await fs.utimes(lease, new Date(), new Date(Date.now() + 9000));
+    });
+    try {
+      expect(await removeCopied(from, to, seen)).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await fs.readFile(lease, "utf8")).toBe("the lease, as amended again a moment later");
+    // Everything else went.
+    expect(await fs.readdir(path.join(from, "Library"))).toEqual(["Leases"]);
   });
 });
 

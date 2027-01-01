@@ -2,7 +2,14 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ensureMikeFolder, settleProjectFolders, startLocalFiles, stopLocalFiles, syncLocalFiles } from "./localFiles.sync";
+import {
+  ensureMikeFolder,
+  relocateProjectFolder,
+  settleProjectFolders,
+  startLocalFiles,
+  stopLocalFiles,
+  syncLocalFiles,
+} from "./localFiles.sync";
 
 // Starting listens for chosen folders on the channel to the process that
 // started this one, and lets go of that channel so that listening is not what
@@ -247,6 +254,38 @@ describe("a project that was renamed in Mike", () => {
     expect(await fs.readFile(path.join(renamed, "Lease.pdf"), "utf8")).toBe("the lease");
   });
 
+  // The folder under its new name was given to another project meanwhile
+  // (the person pointed that one at it). Two projects on one folder would
+  // read and write the same files: this one stays missing instead.
+  it("does not follow its folder to a place another project has been given", async () => {
+    const row = await project("Acme", "Acme lease");
+    const away = fakeDb({ write: ["projects"] });
+    const renamed = path.join(mike, "Projects", "Acme lease");
+    const rename = fs.rename.bind(fs);
+    const spy = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      if (String(from) === renamed) throw Object.assign(new Error("resource busy"), { code: "EBUSY" });
+      return rename(from, to);
+    });
+    try {
+      await settleProjectFolders(away.db, [row]);
+    } finally {
+      spy.mockRestore();
+    }
+    const old = path.join(mike, "Projects", "Acme");
+    expect(row.local_folder).toBe(old);
+    const other = { id: "p2", name: "Globex", local_folder: renamed, local_folder_kind: "existing" };
+
+    const back = fakeDb({});
+    await settleProjectFolders(back.db, [row, other]);
+
+    expect(row.local_folder).toBe(old);
+    expect(back.writes).toEqual([]);
+    // And it is not followed there later either: what was remembered is dropped.
+    await settleProjectFolders(back.db, [row]);
+    expect(row.local_folder).toBe(old);
+    expect(back.writes).toEqual([]);
+  });
+
   // The project knows its folder's new place. Records of what is in it that
   // could not be rewritten are found again there by the next look, so this
   // does not fail the pass or leave the project pointing at nothing.
@@ -257,5 +296,131 @@ describe("a project that was renamed in Mike", () => {
     const renamed = path.join(mike, "Projects", "Acme lease");
     expect(row.local_folder).toBe(renamed);
     expect(await fs.readdir(path.join(mike, "Projects"))).toEqual(["Acme lease"]);
+  });
+});
+
+describe("a project whose folder the person points out", () => {
+  let base: string;
+  type Row = Record<string, unknown>;
+
+  /**
+   * Answers every read of a table with its rows, notes every write, and
+   * refuses the writes of the tables named.
+   */
+  function tableDb(tables: Record<string, Row[]>, refuse: { write?: string[] } = {}) {
+    const writes: { table: string; values: Row }[] = [];
+    const failed = { data: null, error: { message: "the database is away" } };
+    const db = {
+      from(table: string) {
+        let written: Row | null = null;
+        const chain = {
+          select: () => chain,
+          eq: () => chain,
+          not: () => chain,
+          update(values: Row) {
+            written = values;
+            writes.push({ table, values });
+            return chain;
+          },
+          maybeSingle: async () => ({ data: tables[table]?.[0] ?? null, error: null }),
+          then(done: (value: unknown) => unknown) {
+            const answer = written
+              ? refuse.write?.includes(table)
+                ? failed
+                : { data: null, error: null }
+              : { data: tables[table] ?? [], error: null };
+            return Promise.resolve(answer).then(done);
+          },
+        };
+        return chain;
+      },
+    };
+    return { db: db as never, writes };
+  }
+
+  /** A project recorded at a folder that is gone, with one document in it. */
+  async function lostProject() {
+    base = await fs.mkdtemp(path.join(os.tmpdir(), "mike-locate-"));
+    const from = path.join(base, "Matters", "Acme");
+    const to = path.join(base, "Archive", "Acme");
+    await fs.mkdir(to, { recursive: true });
+    const tables = {
+      projects: [{ id: "p1", local_folder: from }],
+      documents: [
+        { id: "d1", local_path: path.join(from, "Leases", "Lease.pdf"), local_size: 9, local_storage_key: null },
+      ],
+    };
+    return { from, to, tables };
+  }
+  const locate = (db: never, folder: string) =>
+    relocateProjectFolder(db, { userId: "u1", projectId: "p1", folder });
+
+  afterEach(async () => {
+    await fs.rm(base, { recursive: true, force: true });
+  });
+
+  it("is told where its folder is, and the documents in it follow", async () => {
+    const { to, tables } = await lostProject();
+    await fs.mkdir(path.join(to, "Leases"));
+    await fs.writeFile(path.join(to, "Leases", "Lease.pdf"), "the lease");
+    const { db, writes } = tableDb(tables);
+
+    expect(await locate(db, to)).toEqual({ ok: true });
+
+    // The project first, with what kind of folder it is now in the same write.
+    expect(writes[0]).toEqual({ table: "projects", values: { local_folder: to, local_folder_kind: "existing" } });
+    expect(writes.slice(1)).toEqual([
+      { table: "documents", values: { local_path: path.join(to, "Leases", "Lease.pdf") } },
+    ]);
+  });
+
+  // Every recorded path would be moved to where no file is, and the next
+  // look at the folder would take the documents for deleted.
+  it("refuses a folder that holds none of the project's documents", async () => {
+    const { to, tables } = await lostProject();
+    await fs.writeFile(path.join(to, "Someone else's.pdf"), "another matter");
+    const { db, writes } = tableDb(tables);
+
+    expect(await locate(db, to)).toEqual({ ok: false, reason: "not_this_project" });
+    expect(writes).toEqual([]);
+
+    const empty = path.join(base, "Empty");
+    await fs.mkdir(empty);
+    expect(await locate(db, empty)).toEqual({ ok: false, reason: "not_this_project" });
+    expect(writes).toEqual([]);
+  });
+
+  // Tidied as well as moved: the document is known by its name and size.
+  it("knows the folder by a document that was moved about inside it", async () => {
+    const { to, tables } = await lostProject();
+    await fs.writeFile(path.join(to, "Lease.pdf"), "the lease");
+    const { db } = tableDb(tables);
+    expect(await locate(db, to)).toEqual({ ok: true });
+  });
+
+  it("takes any folder for a project with no documents on record", async () => {
+    const { to, tables } = await lostProject();
+    const { db } = tableDb({ ...tables, documents: [] });
+    expect(await locate(db, to)).toEqual({ ok: true });
+  });
+
+  it("does not answer for a project that is not there", async () => {
+    const { to } = await lostProject();
+    const { db, writes } = tableDb({ projects: [], documents: [] });
+    expect(await locate(db, to)).toEqual({ ok: false, reason: "not_found" });
+    expect(writes).toEqual([]);
+  });
+
+  // A project that could not be told is not said to have been, and nothing
+  // recorded in it is moved to a folder the project does not read.
+  it("says so when the project could not be told, and moves nothing else", async () => {
+    const { to, tables } = await lostProject();
+    await fs.mkdir(path.join(to, "Leases"));
+    await fs.writeFile(path.join(to, "Leases", "Lease.pdf"), "the lease");
+    const { db, writes } = tableDb(tables, { write: ["projects"] });
+
+    await expect(locate(db, to)).rejects.toThrow("record project folder failed");
+
+    expect(writes.map((write) => write.table)).toEqual(["projects"]);
   });
 });
