@@ -299,4 +299,31 @@ describe("usePaginatedTabularReviews and the app's other tabs", () => {
             expect(state.count).toBeGreaterThanOrEqual(12);
         }
     });
+
+    it("does not bring back a review deleted here while that read was on its way", async () => {
+        const rows = Array.from({ length: 12 }, (_, index) => review(`row-${index}`));
+        listTabularReviewsMock.mockResolvedValueOnce(rows);
+        const { result } = renderHook(() => usePaginatedTabularReviews({}));
+        await waitFor(() => expect(result.current.reviews).toHaveLength(12));
+
+        // The read starts, the review is deleted here, and then the read
+        // answers with the list as it was before the delete.
+        let answer!: (rows: ReturnType<typeof review>[]) => void;
+        listTabularReviewsMock.mockImplementationOnce(
+            () => new Promise((resolve) => { answer = resolve; }),
+        );
+        const otherTab = new BroadcastChannel("mike:changes");
+        otherTab.postMessage({ topic: "tabular-review" });
+        otherTab.close();
+        await waitFor(() => expect(listTabularReviewsMock).toHaveBeenCalledTimes(2));
+        act(() => {
+            result.current.setReviews((current) =>
+                current.filter((candidate) => candidate.id !== "row-3"),
+            );
+        });
+        await act(async () => answer(rows));
+
+        expect(result.current.reviews).toHaveLength(11);
+        expect(result.current.reviews.map((row) => row.id)).not.toContain("row-3");
+    });
 });
