@@ -139,7 +139,7 @@ import { DESKTOP } from "@/app/lib/target";
 import {
     ADD_WORD_LOWER,
     ADDED_WORD_LOWER,
-    EARLIER_VERSIONS_DELETED,
+    OTHER_VERSIONS_DELETED,
     mayHaveEarlierVersions,
     moveDocumentsToTrashQuestion,
     moveFolderToTrashQuestion,
@@ -277,12 +277,19 @@ export default function ProjectAssistantChatPage({ params }: Props) {
     const [deleteTarget, setDeleteTarget] = useState<{
         id: string;
         filename: string;
-        // Desktop: the Trash keeps the file, not the earlier versions Mike
+        // Desktop: the Trash keeps the file, not the other versions Mike
         // holds of it. A document the page has no record of is taken to
         // have some.
         losesVersions: boolean;
     } | null>(null);
     const [deletingDocument, setDeletingDocument] = useState(false);
+    const deleteRequestRef = useRef(0);
+    useEffect(
+        () => () => {
+            deleteRequestRef.current += 1;
+        },
+        [],
+    );
     const projectExplorerRef = useRef<ProjectExplorerHandle>(null);
     const [addDocumentsOpen, setAddDocumentsOpen] = useState(false);
     const projectPicker = useProjectPicker();
@@ -379,9 +386,11 @@ export default function ProjectAssistantChatPage({ params }: Props) {
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
     const projectRequestGeneration = useRef(0);
+    const projectRequestsPending = useRef(0);
     const refreshProject = useCallback(
         async (documentIdToRefresh?: string) => {
             const generation = ++projectRequestGeneration.current;
+            projectRequestsPending.current += 1;
             try {
                 const loaded = await getProject(projectId);
                 if (generation === projectRequestGeneration.current) {
@@ -390,6 +399,7 @@ export default function ProjectAssistantChatPage({ params }: Props) {
             } catch {
                 // Keep the current workspace usable when a background check fails.
             } finally {
+                projectRequestsPending.current -= 1;
                 // Settled either way: a failed fetch leaves the role unknown, and
                 // the composer should come back read-only rather than stay hidden.
                 if (generation === projectRequestGeneration.current) {
@@ -715,6 +725,10 @@ export default function ProjectAssistantChatPage({ params }: Props) {
                 ? current
                 : { ...current, documents: nextDocuments };
         });
+        // A refresh asked for before the upload finished does not know of
+        // these documents, and its answer would take them off the list: ask
+        // again, which drops that answer.
+        if (projectRequestsPending.current > 0) void refreshProject();
     }
 
     function addResolvedFolders(folders: NonNullable<Project["folders"]>) {
@@ -1177,8 +1191,9 @@ export default function ProjectAssistantChatPage({ params }: Props) {
 
     const requestDeleteDoc = async (docId: string) => {
         if (!canEditContent) return;
+        const asked = ++deleteRequestRef.current;
         const known = project?.documents?.find((document) => document.id === docId);
-        // Desktop: the question says whether earlier versions go with the
+        // Desktop: the question says whether other versions go with the
         // file. Every version Mike holds counts, whichever one is in use (an
         // edit that was not finished leaves a later one behind it), and not
         // knowing is taken as having some.
@@ -1188,6 +1203,9 @@ export default function ProjectAssistantChatPage({ params }: Props) {
                   () => null,
               )
             : 1;
+        // The lookups can answer out of order; only the latest request
+        // opens the question.
+        if (asked !== deleteRequestRef.current) return;
         setDeleteTarget({
             id: docId,
             filename: tabs.find((tab) => tab.documentId === docId)?.filename
@@ -1753,7 +1771,7 @@ export default function ProjectAssistantChatPage({ params }: Props) {
                 message={
                     DESKTOP
                         ? deleteTarget?.losesVersions
-                            ? EARLIER_VERSIONS_DELETED.document
+                            ? OTHER_VERSIONS_DELETED.document
                             : undefined
                         : `Delete “${deleteTarget?.filename ?? "this file"}” and its versions, including any unsaved edits? This cannot be undone.`
                 }
@@ -1938,7 +1956,7 @@ export default function ProjectAssistantChatPage({ params }: Props) {
                             )}
                         </div>
                     ) : pendingDeleteFolder ? (
-                        EARLIER_VERSIONS_DELETED.folder
+                        OTHER_VERSIONS_DELETED.folder
                     ) : undefined
                 }
                 confirmLabel={DESKTOP ? trashLabels.confirm : "Delete"}

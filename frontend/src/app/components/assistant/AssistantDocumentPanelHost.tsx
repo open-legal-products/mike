@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AddDocumentsModal } from "@/app/components/modals/AddDocumentsModal";
 import { ConfirmPopup } from "@/app/components/popups/ConfirmPopup";
 import { WarningPopup } from "@/app/components/popups/WarningPopup";
@@ -12,7 +12,7 @@ import {
     renameProjectDocument,
 } from "@/app/lib/mikeApi";
 import {
-    EARLIER_VERSIONS_DELETED,
+    OTHER_VERSIONS_DELETED,
     mayHaveEarlierVersions,
     moveDocumentsToTrashQuestion,
     moveToTrashLabels,
@@ -47,12 +47,22 @@ export function AssistantDocumentPanelHost({
     // Desktop: deleting a document that is a file in the person's folder
     // moves the file to the Trash. Set when Delete is asked for.
     const [deleteTrashes, setDeleteTrashes] = useState(false);
-    // And whether Mike keeps earlier versions of it, which the Trash does not.
+    // And whether Mike keeps other versions of it, which the Trash does not.
     const [deleteLosesVersions, setDeleteLosesVersions] = useState(false);
     const { tabs, setTabs, setActiveTabId, getTargetPane, canWrite } = panel;
     const trashLabels = moveToTrashLabels();
+    // Desktop looks the document up before it asks, so the answers can come
+    // back out of order. Only the latest request opens the question.
+    const deleteRequest = useRef(0);
+    useEffect(
+        () => () => {
+            deleteRequest.current += 1;
+        },
+        [],
+    );
 
     const requestDelete = (document: PanelDocument) => {
+        const asked = ++deleteRequest.current;
         if (!DESKTOP) {
             setDeleteTarget(document);
             return;
@@ -68,6 +78,7 @@ export function AssistantDocumentPanelHost({
         );
         return Promise.all([getDocument(document.document_id), heldVersions]).then(
             ([file, held]) => {
+                if (asked !== deleteRequest.current) return;
                 setDeleteTrashes(
                     !!file.project_id ||
                         !file.library_kind ||
@@ -78,14 +89,16 @@ export function AssistantDocumentPanelHost({
                 );
                 setDeleteTarget(document);
             },
-            (cause) =>
+            (cause) => {
+                if (asked !== deleteRequest.current) return;
                 setActionError({
                     title: "Delete failed",
                     message: userFacingApiError(
                         cause,
                         "This file could not be deleted. Please try again.",
                     ),
-                }),
+                });
+            },
         );
     };
 
@@ -101,7 +114,7 @@ export function AssistantDocumentPanelHost({
                 message={
                     deleteTrashes
                         ? deleteLosesVersions
-                            ? EARLIER_VERSIONS_DELETED.document
+                            ? OTHER_VERSIONS_DELETED.document
                             : undefined
                         : `Delete “${deleteTarget?.title ?? "this file"}” and its versions? This cannot be undone.`
                 }

@@ -7,6 +7,7 @@ import {
     getLibraryFolderChildren,
     getLibraryFolderPath,
     getLibraryLevels,
+    MikeApiError,
     searchLibraryDocuments,
 } from "@/app/lib/mikeApi";
 import { ToastViewportUI, clearToasts } from "@mike/ui";
@@ -37,6 +38,13 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("@/app/lib/mikeApi", () => ({
+    MikeApiError: class MikeApiError extends Error {
+        status: number;
+        constructor(args: { message: string; status: number }) {
+            super(args.message);
+            this.status = args.status;
+        }
+    },
     bulkDeleteLibraryDocuments: vi.fn(),
     createLibraryFolder: vi.fn(),
     deleteLibraryFolder: vi.fn(),
@@ -125,7 +133,10 @@ beforeEach(() => {
         dispatchEvent: vi.fn(),
     }));
     vi.mocked(getLibraryFilterOptions).mockResolvedValue({ fileTypes: [] } as never);
-    vi.mocked(getLibraryLevels).mockResolvedValue(level(["Lease.pdf"]));
+    vi.mocked(getLibrary).mockReset();
+    vi.mocked(getLibraryFolderPath).mockReset();
+    vi.mocked(getLibraryLevels).mockReset().mockResolvedValue(level(["Lease.pdf"]));
+    vi.mocked(searchLibraryDocuments).mockReset();
 });
 
 afterEach(() => {
@@ -211,6 +222,57 @@ describe("the Library in the desktop app", () => {
         await waitFor(() => expect(table.props!.serverDocuments).toEqual(after));
     });
 
+    // The same for a search's next page: the search that was being read
+    // again when it arrived does not have its rows.
+    it("keeps a search's next page that arrived while the search was being read again", async () => {
+        const found = (from: number, to: number) =>
+            Array.from({ length: to - from }, (_, index) => ({
+                id: `found-${from + index}`,
+                filename: `Found ${from + index}.pdf`,
+                folder_id: null,
+            }));
+        vi.mocked(searchLibraryDocuments).mockResolvedValueOnce({
+            documents: found(0, 40),
+            documentsHasMore: true,
+        } as never);
+        renderLibrary();
+        await screen.findByText("Lease.pdf");
+        const onServerQueryChange = table.props!.onServerQueryChange as (query: unknown) => void;
+        act(() => onServerQueryChange({ search: "", fileType: "pdf", sort: null }));
+        await waitFor(() => expect(table.props!.serverDocuments).toHaveLength(40));
+
+        let answerRefresh!: (value: never) => void;
+        vi.mocked(searchLibraryDocuments).mockReturnValueOnce(
+            new Promise((resolve) => {
+                answerRefresh = resolve;
+            }) as never,
+        );
+        act(() => watch.changed());
+        await waitFor(() => expect(searchLibraryDocuments).toHaveBeenCalledTimes(2));
+
+        // The next page arrives first.
+        vi.mocked(searchLibraryDocuments).mockResolvedValueOnce({
+            documents: found(40, 80),
+            documentsHasMore: false,
+        } as never);
+        const loadMore = table.props!.onLoadMoreServerDocuments as () => Promise<void>;
+        await act(async () => loadMore());
+        expect(table.props!.serverDocuments).toHaveLength(80);
+
+        // The refresh's answer was read before it, and does not have its rows.
+        vi.mocked(searchLibraryDocuments).mockResolvedValue({
+            documents: found(0, 80),
+            documentsHasMore: false,
+        } as never);
+        await act(async () =>
+            answerRefresh({ documents: found(0, 40), documentsHasMore: true } as never),
+        );
+        await waitFor(() => expect(searchLibraryDocuments).toHaveBeenCalledTimes(4));
+        expect(table.props!.serverDocuments).toHaveLength(80);
+        // Asked again with the rows then on screen: both pages.
+        expect(vi.mocked(searchLibraryDocuments).mock.calls[3][1]).toMatchObject({ limit: 80 });
+    });
+
     // The reload asks with the rows on screen when it starts. Rows that a
     // next page brings while it is being answered are not in its answer, so
     // that answer is dropped and the folder is read once more.
@@ -271,6 +333,8 @@ describe("the Library in the desktop app", () => {
             } as never);
         });
 
+        const notFound = () => new MikeApiError({ message: "Folder not found", status: 404 });
+
         async function openSigned() {
             vi.mocked(getLibraryLevels).mockResolvedValue(
                 root([folder("diligence", null), folder("signed", "diligence")]),
@@ -285,7 +349,7 @@ describe("the Library in the desktop app", () => {
             await openSigned();
 
             vi.mocked(getLibraryLevels).mockResolvedValue(root([folder("diligence", null)]));
-            vi.mocked(getLibraryFolderPath).mockRejectedValue(new Error("not found"));
+            vi.mocked(getLibraryFolderPath).mockRejectedValue(notFound());
             act(() => watch.changed());
 
             await waitFor(() =>
@@ -300,7 +364,7 @@ describe("the Library in the desktop app", () => {
             await openSigned();
 
             vi.mocked(getLibraryLevels).mockResolvedValue(root([]));
-            vi.mocked(getLibraryFolderPath).mockRejectedValue(new Error("not found"));
+            vi.mocked(getLibraryFolderPath).mockRejectedValue(notFound());
             act(() => watch.changed());
 
             await waitFor(() =>
@@ -322,6 +386,156 @@ describe("the Library in the desktop app", () => {
             await waitFor(() => expect(getLibraryFolderPath).toHaveBeenCalled());
             await waitFor(() => expect(table.props?.loading).toBe(false));
             expect(router.replace).not.toHaveBeenCalled();
+        });
+
+        // Not being able to ask is not the folder being gone. The page
+        // stays, and the next read of the list asks again.
+        it("stays when the folder cannot be looked up, and asks again at the next change", async () => {
+            await openSigned();
+
+            vi.mocked(getLibraryLevels).mockResolvedValue(root([folder("diligence", null)]));
+            vi.mocked(getLibraryFolderPath).mockRejectedValueOnce(new Error("offline"));
+            act(() => watch.changed());
+            await waitFor(() => expect(getLibraryFolderPath).toHaveBeenCalledTimes(1));
+            await act(async () => {});
+            expect(router.replace).not.toHaveBeenCalled();
+
+            vi.mocked(getLibraryLevels).mockResolvedValue(root([folder("diligence", null)]));
+            vi.mocked(getLibraryFolderPath).mockRejectedValue(notFound());
+            act(() => watch.changed());
+
+            await waitFor(() =>
+                expect(router.replace).toHaveBeenCalledWith("/library/folders/diligence", {
+                    scroll: false,
+                }),
+            );
+            expect(getLibraryFolderPath).toHaveBeenCalledTimes(2);
+        });
+
+        // The path was read while the folder was still there. The folder is
+        // then removed, and the list is read again before that answer is
+        // back: the answer must not put the folder back into the list.
+        it("does not put back a folder that a later read of the list left out", async () => {
+            await openSigned();
+
+            let answerPath!: (value: never) => void;
+            vi.mocked(getLibraryFolderPath).mockReturnValueOnce(
+                new Promise((resolve) => {
+                    answerPath = resolve;
+                }) as never,
+            );
+            vi.mocked(getLibraryLevels).mockResolvedValue(root([folder("diligence", null)]));
+            act(() => watch.changed());
+            await waitFor(() => expect(getLibraryFolderPath).toHaveBeenCalledTimes(1));
+
+            // Removed on disk: the list is read again, and leaves it out.
+            vi.mocked(getLibraryLevels).mockResolvedValue(root([folder("diligence", null)]));
+            vi.mocked(getLibraryFolderPath).mockRejectedValue(notFound());
+            act(() => watch.changed());
+            await waitFor(() => expect(getLibraryLevels).toHaveBeenCalledTimes(3));
+            await act(async () => {});
+
+            await act(async () =>
+                answerPath({
+                    folders: [folder("diligence", null), folder("signed", "diligence")],
+                } as never),
+            );
+
+            await waitFor(() =>
+                expect(router.replace).toHaveBeenCalledWith("/library/folders/diligence", {
+                    scroll: false,
+                }),
+            );
+            expect(getLibraryFolderPath).toHaveBeenCalledTimes(2);
+            expect(
+                (table.props!.folders as { id: string }[]).map((listed) => listed.id),
+            ).not.toContain("signed");
+        });
+    });
+
+    describe("a list longer than one request returns", () => {
+        const file = (name: string) => ({ id: name, filename: name, folder_id: null });
+
+        // The fixtures keep the API's limits: 500 rows of a level when
+        // levels are read together, 100 rows of a page.
+        it("is read to its end when the folder changes, not cut to what one request returns", async () => {
+            const rows = Array.from({ length: 520 }, (_, index) => file(`File ${index}.pdf`));
+            vi.mocked(getLibraryLevels).mockImplementation((async (
+                _scope: unknown,
+                levels: { limit: number }[],
+            ) => {
+                const count = Math.min(500, levels[0].limit);
+                return {
+                    levels: [
+                        {
+                            parentId: null,
+                            documents: rows.slice(0, count),
+                            folders: [],
+                            documentsHasMore: rows.length > count,
+                        },
+                    ],
+                };
+            }) as never);
+            vi.mocked(getLibrary).mockImplementation((async (
+                _scope: unknown,
+                { limit, offset }: { limit: number; offset: number },
+            ) => {
+                const end = offset + Math.min(100, limit);
+                return {
+                    documents: rows.slice(offset, end),
+                    folders: [],
+                    documentsHasMore: rows.length > end,
+                };
+            }) as never);
+            renderLibrary();
+            await screen.findByText("File 0.pdf");
+            // Every page is loaded, as by scrolling to the end.
+            for (let loaded = 40; loaded < 520; loaded += 40) {
+                const loadMore = table.props!.onLoadMoreDocuments as (
+                    parentId: string | null,
+                ) => Promise<void>;
+                await act(async () => loadMore(null));
+            }
+            expect(table.props!.documents).toHaveLength(520);
+
+            rows.unshift(file("Added.pdf"));
+            act(() => watch.changed());
+
+            await screen.findByText("Added.pdf");
+            expect(table.props!.documents).toHaveLength(520);
+            expect(getLibrary).toHaveBeenLastCalledWith(expect.anything(), {
+                limit: 20,
+                offset: 500,
+            });
+        });
+
+        it("is read to its end for a search too", async () => {
+            const found = Array.from({ length: 120 }, (_, index) => file(`Found ${index}.pdf`));
+            vi.mocked(searchLibraryDocuments).mockImplementation((async (
+                _scope: unknown,
+                { limit, offset = 0 }: { limit: number; offset?: number },
+            ) => {
+                const end = offset + Math.min(100, limit);
+                return { documents: found.slice(offset, end), documentsHasMore: found.length > end };
+            }) as never);
+            renderLibrary();
+            await screen.findByText("Lease.pdf");
+            const onServerQueryChange = table.props!.onServerQueryChange as (query: unknown) => void;
+            act(() => onServerQueryChange({ search: "", fileType: "pdf", sort: null }));
+            await waitFor(() => expect(table.props!.serverDocuments).toHaveLength(40));
+            for (const loaded of [80, 120]) {
+                const loadMore = table.props!.onLoadMoreServerDocuments as () => Promise<void>;
+                await act(async () => loadMore());
+                expect(table.props!.serverDocuments).toHaveLength(loaded);
+            }
+
+            found.unshift(file("Added.pdf"));
+            act(() => watch.changed());
+
+            await waitFor(() =>
+                expect((table.props!.serverDocuments as { id: string }[])[0].id).toBe("Added.pdf"),
+            );
+            expect(table.props!.serverDocuments).toHaveLength(120);
         });
     });
 

@@ -39,6 +39,7 @@ import {
     getLibraryFolderChildren,
     getLibraryFolderPath,
   getLibraryLevels,
+    MikeApiError,
   listLibraryDocumentIds,
     moveLibraryDocument,
     moveLibraryFolder,
@@ -111,6 +112,12 @@ const EMPTY_COLLECTION: LibraryViewCollection = {
 // uuid and so can never collide with this).
 const ROOT_LEVEL_KEY = "root";
 const DOCUMENT_PAGE_SIZE = 40;
+// The most rows the API returns at once, whatever is asked for: of one level
+// when levels are read together (the `/levels` route), and of a page
+// (`MAX_LIMIT` in backend/src/lib/pagination.ts). A reload of more rows than
+// that reads on in pages.
+const LEVEL_ROWS_PER_REQUEST = 500;
+const ROWS_PER_REQUEST = 100;
 
 function libraryLevelKey(parentId: string | null): string {
     return parentId ?? ROOT_LEVEL_KEY;
@@ -245,13 +252,52 @@ export function LibraryWorkspaceProvider({
                                 limit: levelLimit(limits[folderId]),
           })),
                 ]);
+                // The API returns only so many rows of a level at once. A
+                // level with more than that on screen is read on in pages,
+                // so that a reload does not take its last rows off.
+                const levels = await Promise.all(
+                    response.levels.map(async (level) => {
+                        const wanted = levelLimit(limits[libraryLevelKey(level.parentId)]);
+                        const documents = [...level.documents];
+                        const seen = new Set(documents.map((document) => document.id));
+                        let documentsHasMore = level.documentsHasMore;
+                        let offset = documents.length;
+                        while (
+                            wanted > LEVEL_ROWS_PER_REQUEST &&
+                            documentsHasMore &&
+                            documents.length < wanted
+                        ) {
+                            const pagination = {
+                                limit: Math.min(ROWS_PER_REQUEST, wanted - documents.length),
+                                offset,
+                            };
+                            const page =
+                                level.parentId === null
+                                    ? await getLibrary(scoped(kind), pagination)
+                                    : await getLibraryFolderChildren(
+                                          scoped(kind),
+                                          level.parentId,
+                                          pagination,
+                                      );
+                            if (page.documents.length === 0) break;
+                            offset += page.documents.length;
+                            documentsHasMore = page.documentsHasMore;
+                            for (const document of page.documents) {
+                                if (seen.has(document.id)) continue;
+                                seen.add(document.id);
+                                documents.push(document);
+                            }
+                        }
+                        return { ...level, documents, documentsHasMore };
+                    }),
+                );
                 // Rows that arrived while this was being answered are not in
                 // the answer. It is dropped, and whoever asked asks again.
                 if (options.quiet && pagesLandedRef.current !== pagesLanded) {
                     options.onOvertaken?.();
                     return;
                 }
-        const root = response.levels.find((level) => level.parentId === null);
+        const root = levels.find((level) => level.parentId === null);
         if (!root) throw new Error("Library root was not returned");
 
                 const documents = [...root.documents];
@@ -263,7 +309,7 @@ export function LibraryWorkspaceProvider({
                     [ROOT_LEVEL_KEY]: root.documentsHasMore,
                 };
 
-        response.levels.forEach((level) => {
+        levels.forEach((level) => {
           const folderId = level.parentId;
           if (!folderId) return;
                     stillLoaded.add(folderId);
@@ -644,6 +690,9 @@ export function LibraryCollectionPage({
   const [serverQueryRefreshVersion, setServerQueryRefreshVersion] = useState(0);
   const [filterOptionsAttempt, setFilterOptionsAttempt] = useState(0);
   const serverQueryRequestRef = useRef(0);
+    // Counts the next pages of a search that have been put on screen: a
+    // quiet refresh of the search that one of them overtook is asked again.
+    const searchPagesLandedRef = useRef(0);
     const loadedFolderRouteRef = useRef<string | null>(null);
     const loadFolderChildrenRef = useRef(loadFolderChildren);
     loadFolderChildrenRef.current = loadFolderChildren;
@@ -780,6 +829,9 @@ export function LibraryCollectionPage({
     const foldersRef = useLatestRef(collection?.folders);
     const folderIdRef = useLatestRef(folderId);
     const filesOnDiskHere = DESKTOP && kind === "files";
+    // Each read of the list is a new list: a lookup that failed is made
+    // again when the next one leaves the folder out.
+    const listedFolders = collection?.folders;
     useEffect(() => {
         if (!filesOnDiskHere || !folderId) {
             seenOpenFolderRef.current = null;
@@ -794,29 +846,43 @@ export function LibraryCollectionPage({
         if (!collectionLoaded || seen?.id !== folderId) return;
         if (askingForOpenFolderRef.current === folderId) return;
         askingForOpenFolderRef.current = folderId;
-        void getLibraryFolderPath(scoped(kind), folderId)
-            .then(
+        // "unknown": the lookup failed, which says nothing of the folder. The
+        // page stays, and the next time the list is read it asks again.
+        const ask = (): Promise<"there" | "gone" | "unknown"> => {
+            const listedWhenAsked = foldersRef.current;
+            return getLibraryFolderPath(scoped(kind), folderId).then(
                 ({ folders: path }) => {
-                    if (!path.some((folder) => folder.id === folderId)) return false;
+                    if (folderIdRef.current !== folderId) return "unknown";
+                    // The list was read again meanwhile. This answer may be
+                    // from before what that read found, so it is not put
+                    // into the list: the folder is asked for once more.
+                    if (foldersRef.current !== listedWhenAsked) {
+                        return foldersRef.current?.some((folder) => folder.id === folderId)
+                            ? "there"
+                            : ask();
+                    }
+                    if (!path.some((folder) => folder.id === folderId)) return "gone";
                     setFoldersForKind(kind, (current) => withFolderPath(current, path));
-                    return true;
+                    return "there";
                 },
-                () => false,
-            )
-            .then((found) => {
-                askingForOpenFolderRef.current = null;
-                if (found || folderIdRef.current !== folderId) return;
-                seenOpenFolderRef.current = null;
-                const parentListed =
-                    !!seen.parentId &&
-                    !!foldersRef.current?.some((folder) => folder.id === seen.parentId);
-                router.replace(
-                    parentListed
-                        ? `${collectionRootPath}/folders/${encodeURIComponent(seen.parentId!)}`
-                        : collectionRootPath,
-                    { scroll: false },
-                );
-            });
+                (cause) =>
+                    cause instanceof MikeApiError && cause.status === 404 ? "gone" : "unknown",
+            );
+        };
+        void ask().then((found) => {
+            askingForOpenFolderRef.current = null;
+            if (found !== "gone" || folderIdRef.current !== folderId) return;
+            seenOpenFolderRef.current = null;
+            const parentListed =
+                !!seen.parentId &&
+                !!foldersRef.current?.some((folder) => folder.id === seen.parentId);
+            router.replace(
+                parentListed
+                    ? `${collectionRootPath}/folders/${encodeURIComponent(seen.parentId!)}`
+                    : collectionRootPath,
+                { scroll: false },
+            );
+        });
     }, [
         collectionLoaded,
         collectionRootPath,
@@ -825,6 +891,7 @@ export function LibraryCollectionPage({
         folderIdRef,
         foldersRef,
         kind,
+        listedFolders,
         openFolder,
         openFolderParentId,
         router,
@@ -1015,6 +1082,7 @@ export function LibraryCollectionPage({
         sortDirection: tableQuery.sort?.direction,
       });
       if (requestVersion !== serverQueryRequestRef.current) return;
+            searchPagesLandedRef.current += 1;
       setServerDocuments((current) => {
         if (current === null) return result.documents;
         const existing = new Set(current.map((document) => document.id));
@@ -1101,6 +1169,7 @@ export function LibraryCollectionPage({
     // once more when the loading ends.
     const refreshSearchRef = useRef<() => void>(() => undefined);
     const searchRefreshWaiting = useRef(false);
+    const [searchRefreshTurn, setSearchRefreshTurn] = useState(0);
     useAssignLatest(refreshSearchRef, () => {
         if (!serverQueryActive) return;
         if (serverQueryLoading || serverQueryLoadingMore) {
@@ -1109,16 +1178,48 @@ export function LibraryCollectionPage({
         }
         const requestVersion = serverQueryRequestRef.current;
         const asked = ++quietSearch.current;
-        void searchLibraryDocuments(scoped(kind), {
-            limit: Math.max(DOCUMENT_PAGE_SIZE, serverDocuments?.length ?? 0),
-            search: debouncedSearch.trim() || undefined,
-            fileType: tableQuery.fileType ?? undefined,
-            sortKey: tableQuery.sort?.key,
-            sortDirection: tableQuery.sort?.direction,
-        })
+        const pagesLanded = searchPagesLandedRef.current;
+        const latest = () =>
+            requestVersion === serverQueryRequestRef.current && asked === quietSearch.current;
+        // As many rows as are on screen. One request returns only so many,
+        // so a longer list is read in pages: it must not come back shorter.
+        const wanted = Math.max(DOCUMENT_PAGE_SIZE, serverDocuments?.length ?? 0);
+        const read = async () => {
+            const documents: NonNullable<typeof serverDocuments> = [];
+            const seen = new Set<string>();
+            let documentsHasMore = true;
+            let offset = 0;
+            while (documentsHasMore && documents.length < wanted && latest()) {
+                const page = await searchLibraryDocuments(scoped(kind), {
+                    limit: Math.min(ROWS_PER_REQUEST, wanted - documents.length),
+                    offset,
+                    search: debouncedSearch.trim() || undefined,
+                    fileType: tableQuery.fileType ?? undefined,
+                    sortKey: tableQuery.sort?.key,
+                    sortDirection: tableQuery.sort?.direction,
+                });
+                documentsHasMore = page.documentsHasMore;
+                if (page.documents.length === 0) break;
+                offset += page.documents.length;
+                for (const document of page.documents) {
+                    if (seen.has(document.id)) continue;
+                    seen.add(document.id);
+                    documents.push(document);
+                }
+            }
+            return { documents, documentsHasMore };
+        };
+        void read()
             .then((result) => {
-                if (requestVersion !== serverQueryRequestRef.current) return;
-                if (asked !== quietSearch.current) return;
+                if (!latest()) return;
+                // A next page was put on screen while this was being read,
+                // and is not in it. It is dropped, and asked for again after
+                // the next render, with the rows then on screen.
+                if (pagesLanded !== searchPagesLandedRef.current) {
+                    searchRefreshWaiting.current = true;
+                    setSearchRefreshTurn((turn) => turn + 1);
+                    return;
+                }
                 setServerDocuments(result.documents);
                 setServerQueryHasMore(result.documentsHasMore);
             })
@@ -1132,7 +1233,7 @@ export function LibraryCollectionPage({
         if (!searchRefreshWaiting.current) return;
         searchRefreshWaiting.current = false;
         refreshSearchRef.current();
-    }, [serverQueryLoading, serverQueryLoadingMore]);
+    }, [searchRefreshTurn, serverQueryLoading, serverQueryLoadingMore]);
 
     const operations = useMemo(
         () => ({
