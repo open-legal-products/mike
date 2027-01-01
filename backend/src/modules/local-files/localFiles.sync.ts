@@ -317,6 +317,10 @@ async function pass(current: State, options: { everything: boolean }): Promise<v
       now - root.lastPass >= RESCAN_MS;
     if (!due) continue;
     root.dirty = false;
+    // Watched before it is read, so that a file put there while it is being
+    // read is noticed now, not at the next minute's rescan. (Does nothing
+    // for a folder that is already watched, or that is not there.)
+    watchRoot(root);
     let result: ReconcileResult;
     try {
       result = await reconcileFolder(root.dir, createFolderStore(current.db, root.scope), {
