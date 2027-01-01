@@ -4,6 +4,16 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { settleProjectFolders, startLocalFiles, stopLocalFiles, syncLocalFiles } from "./localFiles.sync";
 
+// Starting listens for chosen folders on the channel to the process that
+// started this one, and lets go of that channel so that listening is not what
+// keeps the backend running. A test worker talks to its runner over the same
+// channel, and would be free to exit before it had reported.
+vi.mock("./localFiles.chosen", async (original) => ({
+  ...(await original<typeof import("./localFiles.chosen")>()),
+  listenForChosenFolders: vi.fn(),
+  stopListeningForChosenFolders: vi.fn(),
+}));
+
 afterEach(async () => {
   await stopLocalFiles();
   vi.unstubAllEnvs();
