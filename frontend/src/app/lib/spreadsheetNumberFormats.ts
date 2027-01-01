@@ -1,68 +1,94 @@
+import JSZip from "jszip";
 import type { LuckyExcelSheet } from "luckyexcel";
 
-export type NumberFormatter = {
+type NumberFormatter = {
     update: (format: string, value: number) => unknown;
     is_date: (format: string, value: number) => boolean;
 };
+export type ParsedCell = { v?: unknown; m?: unknown; ct?: { fa?: string; t?: string } };
 
-type FormatKind = "number" | "date" | "time" | "elapsed";
-type NumericCell = { cell: Record<string, unknown>; format: string; value: number };
+/** Whether the workbook counts dates from 1904, or null if that can't be read. */
+export async function readUses1904Dates(bytes: ArrayBuffer): Promise<boolean | null> {
+    try {
+        const zip = await JSZip.loadAsync(bytes);
+        const xml = await zip.file("xl/workbook.xml")?.async("string");
+        if (!xml) return null;
+        const doc = new DOMParser().parseFromString(xml, "application/xml");
+        if (doc.getElementsByTagName("parsererror").length) return null;
+        const value = doc
+            .getElementsByTagNameNS("*", "workbookPr")[0]
+            ?.getAttribute("date1904");
+        return value === "1" || value === "true";
+    } catch {
+        return null;
+    }
+}
 
-function numericCells(sheets: LuckyExcelSheet[]): NumericCell[] {
-    return sheets.flatMap((sheet) =>
-        (Array.isArray(sheet.celldata) ? sheet.celldata : []).flatMap((entry) => {
-            const cell = (entry as { v?: Record<string, unknown> } | null)?.v;
-            if (!cell || typeof cell !== "object" || cell.m != null) return [];
-            const type = cell.ct as { fa?: unknown; t?: unknown } | undefined;
-            const format = type?.fa;
-            if (typeof format !== "string" || !format) return [];
-            if (format === "General" || format === "@") return [];
-            // Excel omits the type on number cells; any other type is not a number.
-            if (type?.t !== undefined && type.t !== "n") return [];
-            if (cell.v == null || String(cell.v).trim() === "") return [];
-            const value = Number(cell.v);
-            return Number.isFinite(value) ? [{ cell, format, value }] : [];
-        }),
+/** The number cells that have an Excel format but no display text yet. */
+export function findFormattedNumbers(sheets: LuckyExcelSheet[]): ParsedCell[] {
+    return sheets
+        .flatMap(({ celldata }) => (Array.isArray(celldata) ? celldata : []))
+        .map((entry) => (entry as { v?: ParsedCell | null } | null)?.v)
+        .filter((cell): cell is ParsedCell => {
+            const { fa, t = "n" } = cell?.ct ?? {};
+            if (!cell || cell.m != null || !fa || fa === "General" || fa === "@") return false;
+            const value = String(cell.v ?? "").trim();
+            return t === "n" && value !== "" && Number.isFinite(Number(value));
+        });
+}
+
+/** Fortune-sheet rejects a plain dot in a date format unless it starts a fraction, as in "ss.0". */
+function escapeDateDots(format: string): string {
+    return format.replace(/"[^"]*"|\[[^\]]*\]|\\.|_.|\*.|\.(?!0)/g, (part) =>
+        part === "." ? "\\." : part,
     );
 }
 
-function formatKind(formatter: NumberFormatter, format: string, value: number): FormatKind {
-    if (/\[(h+|m+|s+)\]/i.test(format)) return "elapsed";
-    if (!formatter.is_date(format, value)) return "number";
+function displayText(
+    format: string,
+    value: number,
+    formatter: NumberFormatter,
+    uses1904: boolean | null,
+): unknown {
+    const isUnderOneDay = value >= 0 && value < 1;
+    // Under 24 hours, elapsed hours and the hour of the day are the same.
+    if (isUnderOneDay) format = format.replace(/\[(h+)\]/gi, "$1");
+    const isElapsed = /\[(h+|m+|s+)\]/i.test(format);
+    if (isElapsed || !formatter.is_date(format, value)) {
+        return formatter.update(format, value);
+    }
+    const dateFormat = escapeDateDots(format);
     const tokens = format.replace(/"[^"]*"|\[[^\]]*\]|\\.|_.|\*./g, "");
-    return /[hs]/i.test(tokens) && !/[yd]/i.test(tokens) ? "time" : "date";
-}
-
-export function hasFormattedNumbers(sheets: LuckyExcelSheet[]): boolean {
-    return numericCells(sheets).length > 0;
+    if (/[hs]/i.test(tokens) && !/[yd]/i.test(tokens)) {
+        // Fortune-sheet cannot format a serial below 1. A whole day does not
+        // change a time of day.
+        return formatter.update(dateFormat, isUnderOneDay ? value + 1 : value);
+    }
+    if (uses1904 === null) return null;
+    return formatter.update(dateFormat, uses1904 ? value + 1462 : value);
 }
 
 /**
- * Fill in the display text (`m`) that LuckyExcel leaves out, so that
- * Fortune-sheet draws numbers and dates the way Excel does. The stored value
+ * Fill in the display text (`m`) that LuckyExcel leaves out. The stored value
  * is unchanged, and a cell that cannot be formatted keeps showing it.
- * `uses1904` is null when the workbook's date system could not be read.
  */
 export function applyNumberFormats(
-    sheets: LuckyExcelSheet[],
+    cells: ParsedCell[],
     formatter: NumberFormatter,
     uses1904: boolean | null,
 ): void {
-    for (const { cell, format, value } of numericCells(sheets)) {
+    for (const cell of cells) {
         try {
-            const kind = formatKind(formatter, format, value);
-            if (kind === "date" && uses1904 === null) continue;
-            let serial = value;
-            if (kind === "date" && uses1904) serial += 1462;
-            // Fortune-sheet cannot format a date serial below 1. A whole day
-            // does not change a time of day.
-            if (kind === "time" && value >= 0 && value < 1) serial += 1;
-            const text = formatter.update(format, serial);
-            if (typeof text !== "string" || !text.trim()) continue;
-            if (/^#+$/.test(text.trim())) continue;
+            const text = displayText(cell.ct?.fa ?? "", Number(cell.v), formatter, uses1904);
+            // The formatter returns blank or "#####" for values it cannot format.
+            const isUnformattable = typeof text !== "string" || /^#*$/.test(text.trim());
+            if (isUnformattable) continue;
             cell.m = text;
+            // LuckyExcel omits the type on number cells, and Fortune-sheet needs
+            // it to draw [Red] negatives, which may have no minus sign.
+            cell.ct = { ...cell.ct, t: "n" };
         } catch {
-            continue;
+            // The cell keeps showing its stored number.
         }
     }
 }

@@ -7,11 +7,12 @@ import type { WorkbookInstance } from "@fortune-sheet/react";
 import type { Cell, Sheet } from "@fortune-sheet/core";
 import "./fortuneSheet.css";
 import { useFetchDocxBytes } from "@/app/hooks/useFetchDocxBytes";
-import { readUses1904Dates } from "@/app/lib/spreadsheetDateSystem";
 import { normalizeSpreadsheetImages } from "@/app/lib/spreadsheetImages";
 import {
     applyNumberFormats,
-    hasFormattedNumbers,
+    findFormattedNumbers,
+    readUses1904Dates,
+    type ParsedCell,
 } from "@/app/lib/spreadsheetNumberFormats";
 import {
     SpreadsheetWorkbook,
@@ -247,20 +248,13 @@ function applyExcelTextOverflow(sheets: LuckyExcelSheet[]): void {
     }
 }
 
-/**
- * Give formatted cells their Excel display text. If the formatter cannot be
- * loaded, the sheets are left unchanged and show their stored numbers.
- */
-async function formatNumbers(
-    bytes: ArrayBuffer,
-    sheets: LuckyExcelSheet[],
-): Promise<void> {
-    // Fortune-sheet touches browser-only APIs while loading.
+async function formatNumbers(bytes: ArrayBuffer, cells: ParsedCell[]) {
+    // Without the formatter, cells still show their stored numbers.
     const [formatter, uses1904] = await Promise.all([
         import("@fortune-sheet/core").catch(() => null),
         readUses1904Dates(bytes),
     ]);
-    if (formatter) applyNumberFormats(sheets, formatter, uses1904);
+    if (formatter) applyNumberFormats(cells, formatter, uses1904);
 }
 
 /**
@@ -414,13 +408,6 @@ function SpreadsheetSourceView({
             window.clearTimeout(timer);
             setError("unreadable");
         }
-        function finish(parsed: LuckyExcelSheet[]) {
-            if (cancelled || settled) return;
-            settled = true;
-            window.clearTimeout(timer);
-            setSheets(parsed as unknown as Sheet[]);
-            setWorkbookGeneration((generation) => generation + 1);
-        }
 
         try {
             const file = new File([bytes], "spreadsheet.xlsx");
@@ -436,13 +423,16 @@ function SpreadsheetSourceView({
                     for (const sheet of exportJson.sheets) {
                         sheet.images = normalizeSpreadsheetImages(sheet.images);
                     }
-                    if (!hasFormattedNumbers(exportJson.sheets)) {
-                        finish(exportJson.sheets);
-                        return;
-                    }
-                    formatNumbers(bytes, exportJson.sheets)
-                        .then(() => finish(exportJson.sheets))
-                        .catch(fail);
+                    const finish = () => {
+                        if (cancelled || settled) return;
+                        settled = true;
+                        window.clearTimeout(timer);
+                        setSheets(exportJson.sheets as unknown as Sheet[]);
+                        setWorkbookGeneration((generation) => generation + 1);
+                    };
+                    const cells = findFormattedNumbers(exportJson.sheets);
+                    if (!cells.length) finish();
+                    else formatNumbers(bytes, cells).then(finish).catch(fail);
                 } catch {
                     fail();
                 }
