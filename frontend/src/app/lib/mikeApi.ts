@@ -179,6 +179,12 @@ export class MikeApiError extends Error {
     code: string | null;
     requestId: string | null;
     reportingOwner?: typeof BACKEND_REPORTING_OWNER;
+    /**
+     * Why a folder was refused, as a `folder_refused` answer gives it: a
+     * reason from a fixed list and, for two of them, the project in the way.
+     * Read it with `folderRefusalOf`, which checks its shape.
+     */
+    refusal?: unknown;
 
     constructor(args: {
         message: string;
@@ -186,6 +192,7 @@ export class MikeApiError extends Error {
         code?: string | null;
         requestId?: string | null;
         reportingOwner?: typeof BACKEND_REPORTING_OWNER;
+        refusal?: unknown;
     }) {
         super(args.message);
         this.name = "MikeApiError";
@@ -193,6 +200,7 @@ export class MikeApiError extends Error {
         this.code = args.code ?? null;
         this.requestId = args.requestId ?? null;
         this.reportingOwner = args.reportingOwner;
+        if (args.refusal !== undefined) this.refusal = args.refusal;
     }
 }
 
@@ -317,6 +325,7 @@ async function toApiError(
             detail?: unknown;
             code?: unknown;
             request_id?: unknown;
+            refusal?: unknown;
         };
         const requestId =
             typeof parsed.request_id === "string"
@@ -338,6 +347,7 @@ async function toApiError(
             code,
             requestId,
             ...(parsed.reporting_owner === BACKEND_REPORTING_OWNER ? { reportingOwner: BACKEND_REPORTING_OWNER } : {}),
+            ...(code === "folder_refused" && parsed.refusal ? { refusal: parsed.refusal } : {}),
             // A 4xx whose body carries no usable `detail` is a malformed
             // error response, and it is treated as one. `API error: 409` used
             // to be produced here instead — and because a 4xx message is the
@@ -606,6 +616,8 @@ export async function createProject(
     org_id?: string,
     memory_enabled?: boolean,
     visibility?: ContentVisibility,
+    /** Desktop: a folder the person already has, to make the project from. */
+    folder?: string,
 ): Promise<Project> {
     const project = await apiRequest<Project>("projects.manage", "/projects", {
         method: "POST",
@@ -617,6 +629,7 @@ export async function createProject(
             org_id,
             memory_enabled,
             visibility,
+            folder,
         }),
     });
     notifyProjectsChanged();
@@ -1800,7 +1813,8 @@ export async function updateProject(
 }
 
 export async function deleteProject(projectId: string): Promise<void> {
-    // Desktop: the folder Mike made for the project goes to the Trash first.
+    // Desktop: a folder Mike made for the project goes to the Trash first.
+    // A folder the person already had is not touched.
     if (!(await trashProjectFolder(projectId))) {
         throw new UserVisibleError(
             `The project's folder could not be moved to the ${trashName()}, so the project was not deleted.`,
@@ -3107,6 +3121,84 @@ export interface LocalFilesRevisions {
 
 export async function getLocalFilesRevisions(signal?: AbortSignal): Promise<LocalFilesRevisions> {
     return apiRequest<LocalFilesRevisions>("documents.directory", "/local-files/revisions", { signal });
+}
+
+/** A project's folder, and how far reading its documents has got. */
+export interface ProjectFolderStatus {
+    folder: string | null;
+    /** `new`: Mike made the folder. `existing`: the person already had it. */
+    kind: "new" | "existing" | null;
+    /** The folder was moved, renamed or is on a drive that is not connected. */
+    missing: boolean;
+    documents: number;
+    read: number;
+    unreadable: number;
+}
+
+export async function getProjectFolderStatus(projectId: string): Promise<ProjectFolderStatus> {
+    return apiRequest<ProjectFolderStatus>(
+        "documents.directory",
+        `/local-files/projects/${encodeURIComponent(projectId)}`,
+    );
+}
+
+/** Why a folder cannot be a project. */
+export type FolderRefusal =
+    | { reason: "home" | "disk" | "system" | "mike_folder" | "not_found" }
+    | { reason: "inside_project" | "contains_project"; projectId: string; projectName: string };
+
+const FOLDER_REFUSAL_REASONS = ["home", "disk", "system", "mike_folder", "not_found"];
+
+/** The refusal a `folder_refused` error carries, or null when it carries none. */
+export function folderRefusalOf(error: unknown): FolderRefusal | null {
+    if (!(error instanceof MikeApiError) || error.code !== "folder_refused") return null;
+    const refusal = error.refusal as { reason?: unknown; projectId?: unknown; projectName?: unknown } | undefined;
+    if (!refusal || typeof refusal.reason !== "string") return null;
+    if (FOLDER_REFUSAL_REASONS.includes(refusal.reason)) {
+        return { reason: refusal.reason as "home" | "disk" | "system" | "mike_folder" | "not_found" };
+    }
+    if (
+        (refusal.reason === "inside_project" || refusal.reason === "contains_project") &&
+        typeof refusal.projectId === "string" &&
+        typeof refusal.projectName === "string"
+    ) {
+        return { reason: refusal.reason, projectId: refusal.projectId, projectName: refusal.projectName };
+    }
+    return null;
+}
+
+/** What a folder holds, counted before a project is made from it. */
+export type FolderSummary =
+    | { ok: true; folder: string; name: string; documents: number; folders: number; otherFiles: number }
+    | { ok: false; folder: string; refusal: FolderRefusal };
+
+export async function summarizeLocalFolder(path: string): Promise<FolderSummary> {
+    return apiRequest<FolderSummary>("projects.manage", "/local-files/folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path }),
+    });
+}
+
+/** Tell Mike where a project's folder is now, after it was moved. */
+export async function locateProjectFolder(projectId: string, path: string): Promise<{ folder: string }> {
+    return apiRequest("projects.manage", `/local-files/projects/${encodeURIComponent(projectId)}/locate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path }),
+    });
+}
+
+/**
+ * Keep the assistant's proposed edits as a new file beside the original,
+ * which is left as it is on disk.
+ */
+export async function saveDocumentEditsAsCopy(documentId: string): Promise<{ filename: string }> {
+    return apiRequest(
+        "documents.directory",
+        `/single-documents/${encodeURIComponent(documentId)}/edits/save-copy`,
+        { method: "POST" },
+    );
 }
 
 interface DocumentEditResolution {

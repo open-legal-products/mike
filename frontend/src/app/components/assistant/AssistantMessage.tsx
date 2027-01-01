@@ -1157,6 +1157,13 @@ function AssistantMessageImpl({
                                         filenameByDocId={filenameByDocId}
                                         cards={cards}
                                         resolvedCount={resolvedCount}
+                                        onViewClick={(annotation, filename) =>
+                                            onEditViewClick?.(
+                                                annotation,
+                                                filename,
+                                                editTargets,
+                                            )
+                                        }
                                         onResolveStart={onEditResolveStart}
                                         onResolved={handleEditResolved}
                                         onError={onEditError}

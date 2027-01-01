@@ -34,6 +34,8 @@ export type DesktopFilesBridge = {
     trashFolder: (scope: "library" | "project", folderId: string) => Promise<boolean>;
     trashProjectFolder: (projectId: string) => Promise<boolean>;
     open: (target: "mike" | "library" | "exports" | { project: string }) => Promise<boolean>;
+    chooseFolder: () => Promise<string | null>;
+    pathFor: (file: File) => string;
 };
 
 export type DesktopBridge = {
