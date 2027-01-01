@@ -25,6 +25,16 @@ function postmasterPid(pgdata) {
   }
 }
 
+/** When the server that wrote postmaster.pid started (its third line), in milliseconds. */
+function postmasterStarted(pgdata) {
+  try {
+    const started = Number(fs.readFileSync(path.join(pgdata, "postmaster.pid"), "utf8").split("\n")[2]);
+    return Number.isInteger(started) && started > 0 ? started * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
 function processAlive(pid) {
   try {
     process.kill(pid, 0);
@@ -122,4 +132,4 @@ function stopPostgresAndWait({ pgCtl, pgdata, env, seconds = 20 }) {
   }).status === 0;
 }
 
-module.exports = { startPostgres, stopPostgresAndWait, postmasterPid, processAlive, serverOptions, serverStartedSince };
+module.exports = { startPostgres, stopPostgresAndWait, postmasterPid, postmasterStarted, processAlive, serverOptions, serverStartedSince };

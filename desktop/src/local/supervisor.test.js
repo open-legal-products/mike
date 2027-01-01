@@ -220,6 +220,54 @@ test("a program that began after the note was written is not the service, even o
   await stopLocalStack();
 });
 
+// The same for the database: pg_ctl signals whatever process postmaster.pid
+// names. A file a killed run left, whose process id another program now has,
+// must not get that program stopped because something holds Postgres's port.
+test("a pid file whose process id another program now has does not get that program stopped", {
+  skip: process.platform === "win32" && "the pg_ctl fixture needs a POSIX executable",
+}, async (t) => {
+  const { PORTS } = require("./config");
+  const unrelated = spawn(process.execPath, ["-e",
+    `require("node:net").createServer(() => {}).listen(${PORTS.postgres}, "127.0.0.1", () => console.log("up"))`,
+  ], { stdio: ["ignore", "pipe", "ignore"] });
+  const bystander = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
+  t.after(() => {
+    unrelated.kill("SIGKILL");
+    bystander.kill("SIGKILL");
+  });
+  await new Promise((resolve) => unrelated.stdout.once("data", resolve));
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mike-supervisor-"));
+  const pgBin = path.join(tmp, "resources", "local-stack", "bin", "pg", "bin");
+  fs.mkdirSync(pgBin, { recursive: true });
+  // A "pg_ctl" that leaves a mark when it is asked to stop a server.
+  const asked = path.join(tmp, "asked-to-stop");
+  fs.writeFileSync(path.join(pgBin, "pg_ctl"), `#!/bin/sh\nif [ "$1" = stop ]; then : > "${asked}"; fi\n`, { mode: 0o755 });
+  const userData = path.join(tmp, "userData");
+  const pgdata = path.join(userData, "local", "pgdata");
+  fs.mkdirSync(pgdata, { recursive: true });
+  fs.writeFileSync(path.join(pgdata, "PG_VERSION"), "16\n");
+  // Whichever process is named, the file is not that process's own: the
+  // bystander listens on nothing, and the listener began after the file says.
+  const originalResources = process.resourcesPath;
+  process.resourcesPath = path.join(tmp, "resources");
+  t.after(() => {
+    process.resourcesPath = originalResources;
+  });
+  const longAgo = Math.floor(Date.now() / 1000) - 3600;
+  for (const named of [bystander.pid, unrelated.pid]) {
+    fs.writeFileSync(path.join(pgdata, "postmaster.pid"), `${named}\n${pgdata}\n${longAgo}\n${PORTS.postgres}\n`);
+    await assert.rejects(
+      startLocalStack({ isPackaged: true, getPath: () => userData }),
+      new RegExp(`port ${PORTS.postgres} \\(postgres\\) is in use`),
+    );
+  }
+  assert.equal(fs.existsSync(asked), false, "pg_ctl was not asked to stop anything");
+  assert.equal(hasExited(bystander), false);
+  assert.equal(hasExited(unrelated), false);
+  await stopLocalStack();
+});
+
 test("LibreOffice is looked for where each system installs it", () => {
   assert.deepEqual(sofficeCandidates("darwin", {}), ["/Applications/LibreOffice.app/Contents/MacOS/soffice"]);
   assert.deepEqual(
