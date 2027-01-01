@@ -142,6 +142,23 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
             rows.filter((chat) => !deletedChatIdsRef.current.has(chat.id)),
         [],
     );
+    // Titles given here. A read of the list that began before a rename was
+    // saved may still carry the old title, and must not put it back. An
+    // entry is dropped at the first read that begins after its save.
+    const renamedChatsRef = useRef(new Map<string, { title: string; saved: boolean }>());
+    const withRenamed = useCallback(
+        (rows: Chat[]) =>
+            rows.map((chat) => {
+                const renamed = renamedChatsRef.current.get(chat.id);
+                return renamed && renamed.title !== chat.title
+                    ? { ...chat, title: renamed.title }
+                    : chat;
+            }),
+        [],
+    );
+    // The refresh now on its way, by its request. "More" waits for it: the
+    // refresh replaces the list, and would drop a page added meanwhile.
+    const refreshingChatsRef = useRef<number | null>(null);
     const loadedChatCountRef = useRef<number | null>(null);
     // Another tab's change arrived before the first read of the list did.
     const refreshPendingRef = useRef(false);
@@ -219,6 +236,10 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
         loadingMoreChatsRef.current = false;
         setLoadingMoreChats(false);
         const wanted = Math.max(loaded, INITIAL_CHAT_LIMIT);
+        refreshingChatsRef.current = request;
+        for (const [id, renamed] of renamedChatsRef.current) {
+            if (renamed.saved) renamedChatsRef.current.delete(id);
+        }
         try {
             // A list longer than one read returns is read in pieces, each
             // from the last chat of the one before, and shown once whole.
@@ -239,7 +260,7 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
                 last = page.at(-1);
                 more = data.length > size;
             }
-            setChats(sortChatsByActivity(withoutDeleted([...read.values()])));
+            setChats(sortChatsByActivity(withRenamed(withoutDeleted([...read.values()]))));
             nextChatCursorRef.current = cursorFor(last);
             setHasMoreChats(more);
         } catch (error) {
@@ -248,8 +269,10 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
             // shows at the next read that succeeds. Nothing is shown, so a
             // fault nobody else reported is reported here.
             reportFault(error, { operation: "chat.history" });
+        } finally {
+            if (refreshingChatsRef.current === request) refreshingChatsRef.current = null;
         }
-    }, [user, workspace, scopeKey, identity, withoutDeleted]);
+    }, [user, workspace, scopeKey, identity, withoutDeleted, withRenamed]);
     useEffect(() => {
         if (chats === null || !refreshPendingRef.current) return;
         refreshPendingRef.current = false;
@@ -267,6 +290,7 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
             !user ||
             !hasMoreChats ||
             loadingMoreChatsRef.current ||
+            refreshingChatsRef.current !== null ||
             chats === null
         ) {
             return;
@@ -444,9 +468,15 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
                     chatId,
                 ),
             );
+            const renamed = { title, saved: false };
+            renamedChatsRef.current.set(chatId, renamed);
             try {
                 await renameChat(chatId, title);
+                renamed.saved = true;
             } catch (error) {
+                if (renamedChatsRef.current.get(chatId) === renamed) {
+                    renamedChatsRef.current.delete(chatId);
+                }
                 // Same contract as delete below: the optimistic write must
                 // not become a silent success. The old bare catch let a
                 // refused rename show the new title and then quietly revert
