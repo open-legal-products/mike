@@ -130,12 +130,18 @@ export function folderRefusal(
     if (SYSTEM_FOLDERS_WINDOWS.some((name) => inside(target, pathFor.join(root, name)))) {
       return { reason: "system" };
     }
-  } else if (
-    SYSTEM_FOLDERS_MAC.some((system) =>
-      system === "/Volumes" ? same(target, system) : inside(target, system),
-    )
-  ) {
-    return { reason: "system" };
+  } else {
+    // On a Mac "/var", "/tmp" and "/etc" are links into "/private", and the
+    // disk names a folder under them by the longer path. It is one folder
+    // under either name, and is judged as one: by the usual name.
+    const usual = target.replace(/^\/private\/(var|tmp|etc)(?=\/|$)/, "/$1");
+    if (
+      SYSTEM_FOLDERS_MAC.some((system) =>
+        system === "/Volumes" ? same(usual, system) : inside(usual, system),
+      )
+    ) {
+      return { reason: "system" };
+    }
   }
 
   return folderOverlap(folder, context);

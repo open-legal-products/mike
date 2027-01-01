@@ -179,6 +179,19 @@ describe("folders that cannot become a project", () => {
     expect(folderRefusal("/Users/sam/Library/Mobile Documents/Work", mac)).toBeNull();
   });
 
+  // A Mac's disk calls "/var/folders/…" "/private/var/folders/…". The folder
+  // is judged the same under both names, the one asked for and the one the
+  // disk gives.
+  it("judges a folder by its usual name and by the disk's name alike", () => {
+    const temp = "/var/folders/q5/x0000gn/T/Lease papers";
+    expect(folderRefusal(temp, mac)).toBeNull();
+    expect(folderRefusal(`/private${temp}`, mac)).toBeNull();
+    expect(folderRefusal("/private/tmp/Lease papers", mac)).toBeNull();
+    expect(folderRefusal("/private/varnish", mac)).toEqual({ reason: "system" });
+    expect(folderRefusal("/private", mac)).toEqual({ reason: "system" });
+    expect(folderRefusal("/usr/local/share", mac)).toEqual({ reason: "system" });
+  });
+
   it("knows a folder whose name begins with two dots for what it is inside", () => {
     expect(folderRefusal("/Users/sam/Documents/Acme/..drafts", mac)).toEqual({
       reason: "inside_project",
