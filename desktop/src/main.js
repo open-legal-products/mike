@@ -715,7 +715,12 @@ async function leaveSignInPage(contents, url) {
     return;
   }
   if (contents.isDestroyed()) return;
-  void contents.loadURL(account.afterSignIn(url, origin, HOME_PATH)).catch(() => {});
+  // Signing in takes a moment, and the tab may have been sent somewhere else
+  // meanwhile (the menu still works): a tab that has left the sign-in page is
+  // where the person wants it, and is not taken back.
+  const now = contents.getURL();
+  if (!account.asksToSignIn(now, origin)) return;
+  void contents.loadURL(account.afterSignIn(now, origin, HOME_PATH)).catch(() => {});
 }
 
 // Starts Mike's services on this computer if they are not running, then

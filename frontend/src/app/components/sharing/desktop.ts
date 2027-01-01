@@ -7,6 +7,7 @@
 // only their types, which are erased. src/__tests__/desktopBuild.test.ts
 // checks that, and that the two files export the same names.
 
+import { useCallback, useEffect, useRef } from "react";
 import type { AccessModal as WebAccessModal } from "@/app/components/modals/AccessModal";
 import type { AccessVisibilityField as WebAccessVisibilityField } from "@/app/components/modals/AccessVisibilityField";
 import type { CreateAccessStep as WebCreateAccessStep } from "@/app/components/modals/CreateAccessStep";
@@ -81,10 +82,22 @@ export const useOrganizationInvitationCount: typeof useWebOrganizationInvitation
 /** No organization, so no logo of one: the app's own is shown. */
 export const useOrganizationLogo: typeof useWebOrganizationLogo = () => null;
 
-/** Onboarding has its three steps and no invitations step among them. */
-export const useInvitationsStep: typeof useWebInvitationsStep = () =>
-    DESKTOP_ONBOARDING;
-const DESKTOP_ONBOARDING: ReturnType<typeof useWebInvitationsStep> = {
-    stepCount: 3,
-    invitationsStepOr: async (skipTo) => skipTo,
+/**
+ * Onboarding has its three steps and no invitations step among them. As on
+ * the web, a step that has been left has nowhere to go on to: a save that
+ * ends after the person went back must not carry them forward again.
+ */
+export const useInvitationsStep: typeof useWebInvitationsStep = () => {
+    const shown = useRef(false);
+    useEffect(() => {
+        shown.current = true;
+        return () => {
+            shown.current = false;
+        };
+    }, []);
+    const invitationsStepOr = useCallback(
+        async (skipTo: string) => (shown.current ? skipTo : null),
+        [],
+    );
+    return { stepCount: 3, invitationsStepOr };
 };

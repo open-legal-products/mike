@@ -35,7 +35,9 @@ async function pgValue(withPg, sql) {
   });
 }
 
-const failed = (label, err) => new Error(`${label} failed: ${String(err.message).slice(0, 2000)}`);
+// The error that says which step failed keeps the one that says why.
+const failed = (label, err) =>
+  new Error(`${label} failed: ${String(err.message).slice(0, 2000)}`, { cause: err });
 
 async function pgExec(withPg, sql, label = "sql") {
   try {

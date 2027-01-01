@@ -633,12 +633,16 @@ export function PlaybookTable({
                       Compiling…
                     </span>
                   </TableCell>
-                  <TableCell role="cell" className={CREATOR_COLUMN}>
-                    <SkeletonLine className="w-16" />
-                  </TableCell>
-                  <TableCell role="cell" className={ACCESS_COLUMN}>
-                    <SkeletonLine className="w-14" />
-                  </TableCell>
+                  {DESKTOP ? null : (
+                    <>
+                      <TableCell role="cell" className={CREATOR_COLUMN}>
+                        <SkeletonLine className="w-16" />
+                      </TableCell>
+                      <TableCell role="cell" className={ACCESS_COLUMN}>
+                        <SkeletonLine className="w-14" />
+                      </TableCell>
+                    </>
+                  )}
                   <TableCell role="cell" className={TYPE_COLUMN}>
                     <SkeletonLine className="w-16" />
                   </TableCell>
