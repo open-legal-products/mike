@@ -101,6 +101,15 @@ type NewTabClick = {
 };
 
 /**
+ * Whether this page can open tabs of its own: in the desktop app, not in a
+ * browser. A control that is not a link answers a middle click only then;
+ * in a browser a middle click on it does nothing, as it always did.
+ */
+export function opensTabs(): boolean {
+    return Boolean(desktopBridge()?.openTab);
+}
+
+/**
  * For a control that is not a link: in the desktop app, a Command-click
  * (Control-click on Windows) or a middle click opens `href` in a new tab
  * behind this one. Returns whether it did, so the caller can skip its own

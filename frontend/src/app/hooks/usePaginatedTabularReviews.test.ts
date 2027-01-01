@@ -265,3 +265,38 @@ describe("usePaginatedTabularReviews", () => {
         expect(result.current.selectedReviewIds).toEqual(["one", "two"]);
     });
 });
+
+describe("usePaginatedTabularReviews and the app's other tabs", () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+    });
+
+    it("reads a review table's rows again in place when another tab changes a review", async () => {
+        let rows = Array.from({ length: 12 }, (_, index) => review(`row-${index}`));
+        listTabularReviewsMock.mockImplementation(async () => rows);
+        const seen: { loading: boolean; count: number }[] = [];
+        // A table, not the sidebar: it does not retain its rows on its own
+        // refreshes, and still must not empty for another tab's change.
+        const { result } = renderHook(() => {
+            const value = usePaginatedTabularReviews({});
+            seen.push({ loading: value.loading, count: value.reviews.length });
+            return value;
+        });
+        await waitFor(() => expect(result.current.reviews).toHaveLength(12));
+
+        rows = [review("made-elsewhere"), ...rows];
+        const before = seen.length;
+        // A second channel of the same name stands in for another tab.
+        const otherTab = new BroadcastChannel("mike:changes");
+        otherTab.postMessage({ topic: "tabular-review" });
+        otherTab.close();
+
+        await waitFor(() =>
+            expect(result.current.reviews[0]?.id).toBe("made-elsewhere"),
+        );
+        for (const state of seen.slice(before)) {
+            expect(state.loading).toBe(false);
+            expect(state.count).toBeGreaterThanOrEqual(12);
+        }
+    });
+});

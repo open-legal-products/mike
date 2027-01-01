@@ -69,9 +69,15 @@ function closeTab(state, id, history = null) {
     ...state.closed,
     { url: tab.url, title: tab.title, icon: tab.icon, history, index: at },
   ].slice(-MAX_CLOSED);
-  let activeId = state.activeId;
-  if (activeId === id) activeId = (tabs[at] ?? tabs[at - 1])?.id ?? null;
-  return { ...state, tabs, activeId, closed };
+  if (state.activeId !== id) return { ...state, tabs, closed };
+  // The tab that comes forward is seen, so its dot goes.
+  const activeId = (tabs[at] ?? tabs[at - 1])?.id ?? null;
+  return {
+    ...state,
+    tabs: tabs.map((other) => (other.id === activeId ? { ...other, attention: false } : other)),
+    activeId,
+    closed,
+  };
 }
 
 /** Reopens the tab closed last, where it was, and brings it to the front. */
@@ -128,6 +134,18 @@ function cleanTitle(value) {
  * a background tab leaves a dot on it; one that finishes in the tab in front
  * does not.
  */
+/**
+ * A tab's page loaded a new document. Whatever the page before it was
+ * writing went with that page, and that is no answer finishing: no dot.
+ */
+function navigateTab(state, id, url) {
+  const at = indexOfTab(state, id);
+  if (at === -1) return state;
+  const tabs = [...state.tabs];
+  tabs[at] = { ...tabs[at], url, busy: false };
+  return { ...state, tabs };
+}
+
 function updateTab(state, id, patch) {
   const at = indexOfTab(state, id);
   if (at === -1 || !patch || typeof patch !== "object") return state;
@@ -165,6 +183,7 @@ module.exports = {
   activateTab,
   neighbourTab,
   moveTab,
+  navigateTab,
   updateTab,
   rowState,
   cleanTitle,

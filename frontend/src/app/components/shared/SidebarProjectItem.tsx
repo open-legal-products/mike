@@ -14,6 +14,7 @@ import type {
     TabularReview,
 } from "@/app/components/shared/types";
 import { listProjectChats, listTabularReviews } from "@/app/lib/mikeApi";
+import { opensTabs } from "@/app/lib/desktopTab";
 import { cn } from "@/app/lib/utils";
 import {
     LIQUID_GLASS_HOVER_CLASS,
@@ -270,7 +271,8 @@ export function SidebarProjectItem({
                     type="button"
                     onClick={onOpenProject}
                     onAuxClick={(event) => {
-                        if (event.button === 1) onOpenProject(event);
+                        if (event.button === 1 && opensTabs())
+                            onOpenProject(event);
                     }}
                     title={project.name}
                     // The row owns the hover fill, so it draws the ring.

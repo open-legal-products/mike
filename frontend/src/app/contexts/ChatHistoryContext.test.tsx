@@ -151,3 +151,98 @@ describe("ChatHistoryProvider delete", () => {
         await waitFor(() => expect(screen.getByTestId("side")).toHaveTextContent("none"));
     });
 });
+
+describe("ChatHistoryProvider and the app's other tabs", () => {
+    const chat = (index: number) => ({
+        id: `c${index}`,
+        // Newest first, as the server lists them.
+        updated_at: new Date(Date.UTC(2026, 8, 23) - index * 60_000).toISOString(),
+    });
+    // A second channel of the same name stands in for another tab.
+    const announceFromAnotherTab = () => {
+        const otherTab = new BroadcastChannel("mike:changes");
+        otherTab.postMessage({ topic: "chat" });
+        otherTab.close();
+    };
+    function ListProbe() {
+        const { chats, deleteChat, loadMoreChats } = useChatHistoryContext();
+        return (
+            <div>
+                <button onClick={() => void loadMoreChats()}>more</button>
+                <button onClick={() => void deleteChat("c3")}>delete c3</button>
+                <span data-testid="ids">{chats ? chats.map((c) => c.id).join(",") : "null"}</span>
+            </div>
+        );
+    }
+    const ids = () => screen.getByTestId("ids").textContent?.split(",") ?? [];
+
+    it("reads again as many chats as were loaded, so older ones stay listed", async () => {
+        const all = Array.from({ length: 40 }, (_, index) => chat(index));
+        listChats.mockImplementation(async ({ limit, beforeId }) => {
+            const from = beforeId ? all.findIndex((c) => c.id === beforeId) + 1 : 0;
+            return all.slice(from, from + limit);
+        });
+        render(<ChatHistoryProvider><ListProbe /></ChatHistoryProvider>);
+        await waitFor(() => expect(ids()).toHaveLength(20));
+        fireEvent.click(screen.getByRole("button", { name: "more" }));
+        await waitFor(() => expect(ids()).toHaveLength(30));
+
+        listChats.mockClear();
+        announceFromAnotherTab();
+
+        await waitFor(() => expect(listChats).toHaveBeenCalledTimes(1));
+        // One read for the thirty on screen (and one more row, to know
+        // whether there are others), not the first twenty alone.
+        expect(listChats.mock.calls[0][0]).toMatchObject({ limit: 31 });
+        await waitFor(() => expect(listChats.mock.settledResults[0].type).toBe("fulfilled"));
+        expect(ids()).toHaveLength(30);
+
+        // "More" carries on from the last chat on screen.
+        fireEvent.click(screen.getByRole("button", { name: "more" }));
+        await waitFor(() => expect(ids()).toHaveLength(40));
+        expect(listChats.mock.calls[1][0]).toMatchObject({ beforeId: "c29" });
+    });
+
+    it("keeps the list on screen when that read fails, and says nothing", async () => {
+        listChats.mockResolvedValueOnce(Array.from({ length: 5 }, (_, index) => chat(index)));
+        render(
+            <>
+                <ChatHistoryProvider><ListProbe /></ChatHistoryProvider>
+                <ToastViewportUI />
+            </>,
+        );
+        await waitFor(() => expect(ids()).toHaveLength(5));
+
+        listChats.mockClear();
+        listChats.mockRejectedValueOnce(new Error("offline"));
+        announceFromAnotherTab();
+
+        await waitFor(() => expect(listChats).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(listChats.mock.settledResults[0].type).toBe("rejected"));
+        expect(ids()).toHaveLength(5);
+        expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("does not bring back a chat deleted while the read was on its way", async () => {
+        const all = Array.from({ length: 5 }, (_, index) => chat(index));
+        listChats.mockResolvedValueOnce(all);
+        render(<ChatHistoryProvider><ListProbe /></ChatHistoryProvider>);
+        await waitFor(() => expect(ids()).toHaveLength(5));
+
+        // The read starts, the chat is deleted here, and then the read
+        // answers with the list as it was before the delete.
+        let answer!: (rows: unknown[]) => void;
+        listChats.mockImplementationOnce(
+            () => new Promise((resolve) => { answer = resolve; }),
+        );
+        announceFromAnotherTab();
+        await waitFor(() => expect(listChats).toHaveBeenCalledTimes(2));
+        fireEvent.click(screen.getByRole("button", { name: "delete c3" }));
+        await waitFor(() => expect(ids()).not.toContain("c3"));
+        answer(all);
+
+        await waitFor(() => expect(listChats.mock.settledResults[1].type).toBe("fulfilled"));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(ids()).toEqual(["c0", "c1", "c2", "c4"]);
+    });
+});

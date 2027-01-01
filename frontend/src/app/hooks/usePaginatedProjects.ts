@@ -9,6 +9,7 @@ import {
 import type { Project } from "@/app/components/shared/types";
 import { listProjectIds, listProjectsPage } from "@/app/lib/mikeApi";
 import { appendUniqueRows, paginationError, splitOverfetchedPage } from "@/app/lib/paginatedRows";
+import { subscribeOtherTabChanges } from "@/app/lib/crossTab";
 import { useWorkspaceParam } from "@/app/contexts/WorkspaceContext";
 
 export type ProjectSortKey =
@@ -67,6 +68,19 @@ export function usePaginatedProjects(options: {
     const selectAllRequestRef = useRef(0);
     const loadingMoreRef = useRef(false);
     const loadMoreControllerRef = useRef<AbortController | null>(null);
+    // A change made in another tab of the app reads the rows on screen again
+    // in place: same query, same pages, nothing emptied meanwhile.
+    const quietRefreshRef = useRef(false);
+    const loadedQueryRef = useRef<string | null>(null);
+    const loadedPagesRef = useRef(1);
+    useEffect(
+        () =>
+            subscribeOtherTabChanges("projects", () => {
+                quietRefreshRef.current = true;
+                setRetryVersion((current) => current + 1);
+            }),
+        [],
+    );
 
     // The active workspace narrows the list like any other filter: a change
     // resets the pages and the selection through the query key below.
@@ -129,41 +143,67 @@ export function usePaginatedProjects(options: {
     );
 
     useEffect(() => {
+        const requestKey = JSON.stringify([
+            search, workspace, scope, practiceFilter, ownerUserIdFilter, sortKey, sortDirection,
+        ]);
+        const retainRows =
+            quietRefreshRef.current && loadedQueryRef.current === requestKey;
+        quietRefreshRef.current = false;
+        const pageCount = retainRows ? loadedPagesRef.current : 1;
         const requestVersion = ++requestVersionRef.current;
         const controller = new AbortController();
         loadMoreControllerRef.current?.abort();
         loadMoreControllerRef.current = null;
         loadingMoreRef.current = false;
-        setProjects([]);
-        setHasMore(true);
+        if (!retainRows) {
+            loadedQueryRef.current = null;
+            loadedPagesRef.current = 1;
+            setProjects([]);
+            setHasMore(true);
+            setError(null);
+            setLoading(true);
+        }
         setLoadingMore(false);
-        setError(null);
         setLoadMoreError(null);
-        setLoading(true);
 
-        void listProjectsPage({
-            limit: PAGE_SIZE + 1,
-            search: search || undefined,
-            workspace,
-            scope,
-            practice: practiceFilter || undefined,
-            ownerUserId: ownerUserIdFilter || undefined,
-            sortKey,
-            sortDirection,
-            signal: controller.signal,
-        })
-            .then((rows) => {
+        void (async () => {
+            let refreshed: Project[] = [];
+            let more = false;
+            let pages = 0;
+            for (; pages < pageCount; ) {
+                const rows = await listProjectsPage({
+                    limit: PAGE_SIZE + 1,
+                    offset: pages ? pages * PAGE_SIZE : undefined,
+                    search: search || undefined,
+                    workspace,
+                    scope,
+                    practice: practiceFilter || undefined,
+                    ownerUserId: ownerUserIdFilter || undefined,
+                    sortKey,
+                    sortDirection,
+                    signal: controller.signal,
+                });
                 if (requestVersion !== requestVersionRef.current) return;
-        const firstPage = splitOverfetchedPage(rows, PAGE_SIZE);
-                setProjects(firstPage.rows);
-                setHasMore(firstPage.hasMore);
-            })
+                const page = splitOverfetchedPage(rows, PAGE_SIZE);
+                refreshed = appendUniqueRows(refreshed, page.rows);
+                more = page.hasMore;
+                pages += 1;
+                if (!more) break;
+            }
+            loadedQueryRef.current = requestKey;
+            loadedPagesRef.current = pages;
+            setProjects(refreshed);
+            setHasMore(more);
+        })()
             .catch((error) => {
                 if (
                     controller.signal.aborted ||
                     requestVersion !== requestVersionRef.current
                 )
                     return;
+                // The rows on screen stay as they were: the other tab's
+                // change shows at the next read that succeeds.
+                if (retainRows) return;
                 console.error("[projects] failed to load", error);
         setError(paginationError(error, "Unable to load projects"));
                 setHasMore(false);
@@ -218,6 +258,7 @@ export function usePaginatedProjects(options: {
             if (requestVersion !== requestVersionRef.current) return;
 
       const nextPage = splitOverfetchedPage(rows, PAGE_SIZE);
+            loadedPagesRef.current += 1;
       setProjects((current) => appendUniqueRows(current, nextPage.rows));
             setHasMore(nextPage.hasMore);
         } catch (error) {

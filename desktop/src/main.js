@@ -478,7 +478,17 @@ let sessionSaveTimer = null;
 function saveSession() {
   clearTimeout(sessionSaveTimer);
   sessionSaveTimer = null;
-  if (sessionLive && tabs) saveSettings({ session: tabs.snapshot() });
+  if (sessionLive && tabs) saveSettings({ session: { ...tabs.snapshot(), server: sessionServer() } });
+}
+// Whose tabs a saved session holds: a development server's, by its address,
+// or (null) those of Mike running on this computer. Tabs saved against one
+// are not brought back against another, whose pages they do not name.
+function sessionServer() {
+  return runsLocally() ? null : serverUrl();
+}
+function savedSession() {
+  const saved = loadSettings().session;
+  return saved && (saved.server ?? null) === sessionServer() ? saved : null;
 }
 function scheduleSessionSave() {
   if (!sessionLive || sessionSaveTimer) return;
@@ -490,6 +500,34 @@ function showStage(next) {
   tabs?.setHidden(true);
   pushState();
 }
+
+// One tab's page failing to load is that tab's trouble: the notice goes when
+// another tab comes to the front, so a page that did load is not kept hidden.
+function tabsChanged() {
+  if (stage && stage.tab !== undefined && tabs && tabs.activeId() !== stage.tab) {
+    stage = null;
+    tabs.setHidden(false);
+  }
+  pushState();
+}
+
+// A page says it has work that is not saved, and is about to be unloaded.
+function confirmLeave(title) {
+  if (!win) return true;
+  const choice = dialog.showMessageBoxSync(win, {
+    type: "warning",
+    message: title ? `“${title}” has changes that are not saved yet.` : "This tab has changes that are not saved yet.",
+    buttons: ["Discard Changes", "Cancel"],
+    defaultId: 1,
+    cancelId: 1,
+  });
+  return choice === 0;
+}
+
+// Set by a quit that is waiting on the window's pages, and by a window whose
+// pages have all agreed to go.
+let quitAfterClose = false;
+let leaving = false;
 
 function createWindow() {
   const settings = loadSettings();
@@ -524,13 +562,14 @@ function createWindow() {
     origin: () => new URL(serverUrl()).origin,
     homePath: HOME_PATH,
     configure: configureTab,
-    onChange: pushState,
+    confirmLeave,
+    onChange: tabsChanged,
     // Closing the last tab closes the window.
     onEmpty: () => created.close(),
     onLoadFailed: (id) => {
       // A tab behind the one in front loads again when it is opened.
       if (!tabs || id !== tabs.activeId()) return;
-      showStage({ kind: "error", heading: "Mike stopped responding", detail: "", retry: true });
+      showStage({ kind: "error", heading: "Mike stopped responding", detail: "", retry: true, tab: id });
     },
   });
 
@@ -540,12 +579,26 @@ function createWindow() {
   win.contentView.on("bounds-changed", () => tabs?.layout());
   win.on("enter-full-screen", pushState);
   win.on("leave-full-screen", pushState);
-  win.on("close", () => {
+  win.on("close", (event) => {
     saveSettings({ bounds: created.getBounds() });
     saveSession();
+    const host = tabs;
+    if (leaving || win !== created || !host) return;
+    // The pages are asked first, as a browser asks them: one with work that
+    // is not saved can keep the window open.
+    event.preventDefault();
+    void host.leaveAll().then((left) => {
+      const quit = quitAfterClose;
+      quitAfterClose = false;
+      if (!left || created.isDestroyed()) return;
+      leaving = true;
+      created.close();
+      if (quit) app.quit();
+    });
   });
   win.on("closed", () => {
     if (win !== created) return;
+    leaving = false;
     tabs?.closeAll();
     win = null;
     tabs = null;
@@ -717,7 +770,7 @@ async function openWorkspace() {
   stage = null;
   tabs.setHidden(false);
   if (tabs.count() === 0) {
-    tabs.restore(loadSettings().session);
+    tabs.restore(savedSession());
     sessionLive = true;
   } else {
     tabs.reloadFailed();
@@ -951,7 +1004,7 @@ function buildMenu() {
           accelerator: "CmdOrCtrl+W",
           click: (_item, focused) => {
             if (focused && focused !== win) return focused.close();
-            if (tabs && tabs.count() > 0) return tabs.close(tabs.activeId());
+            if (tabs && tabs.count() > 0) return tabs.closeFront();
             win?.close();
           },
         },
@@ -1109,6 +1162,14 @@ if (!app.requestSingleInstanceLock()) {
   app.on("before-quit", (event) => {
     saveSession();
     if (stopped) return;
+    // The window's pages are asked before anything is stopped: a page that
+    // is kept needs the services it was using.
+    if (win && tabs && !leaving) {
+      event.preventDefault();
+      quitAfterClose = true;
+      win.close();
+      return;
+    }
     const supervisor = require("./local/supervisor");
     if (quitting) {
       event.preventDefault();

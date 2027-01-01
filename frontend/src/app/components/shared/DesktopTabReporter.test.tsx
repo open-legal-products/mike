@@ -18,7 +18,7 @@ vi.mock("@/app/contexts/ChatHistoryContext", () => ({
 }));
 vi.mock("@/app/lib/assistantTurns", () => ({
     hasAnyAssistantTurn: () => turns.active,
-    subscribeAssistantTurns: (listener: () => void) => {
+    subscribeAnyAssistantTurn: (listener: () => void) => {
         turns.listeners.add(listener);
         return () => turns.listeners.delete(listener);
     },
@@ -56,6 +56,29 @@ describe("DesktopTabReporter", () => {
         expect(reported().title).toBe("Chat");
     });
 
+    it("names a chat the list does not hold from the chat's own page", () => {
+        route.pathname = "/assistant/chat/older-than-the-list";
+        render(<DesktopTabReporter />);
+        expect(reported().title).toBe("Chat");
+        let withdraw = () => {};
+        act(() => {
+            withdraw = offerDesktopTabName("Indemnity cap, 2024");
+        });
+        expect(reported().title).toBe("Indemnity cap, 2024");
+        act(() => withdraw());
+    });
+
+    it("prefers the list's name for a chat, which hears of a rename first", () => {
+        route.pathname = "/assistant/chat/c1";
+        render(<DesktopTabReporter />);
+        let withdraw = () => {};
+        act(() => {
+            withdraw = offerDesktopTabName("The name the page loaded with");
+        });
+        expect(reported().title).toBe("Lease review");
+        act(() => withdraw());
+    });
+
     it("uses the name a page offers, such as a project's", () => {
         route.pathname = "/projects/p1";
         render(<DesktopTabReporter />);
@@ -77,6 +100,18 @@ describe("DesktopTabReporter", () => {
         turns.active = false;
         for (const listener of turns.listeners) listener();
         expect(reported().busy).toBe(false);
+    });
+
+    it("leaves no spinner behind when it stops reporting mid-answer", () => {
+        const view = render(<DesktopTabReporter />);
+        turns.active = true;
+        for (const listener of turns.listeners) listener();
+        expect(reported().busy).toBe(true);
+        // Signing out removes the reporter while the answer is still being
+        // written: nobody is left to say when it ends.
+        view.unmount();
+        expect(reported().busy).toBe(false);
+        expect(turns.listeners.size).toBe(0);
     });
 
     it("reports a change to dark mode", async () => {
