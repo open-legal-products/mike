@@ -15,12 +15,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const supervisor = require("../src/local/supervisor.js");
 const { FRONTEND_URL, dataPaths } = require("../src/local/config.js");
-const here = path.dirname(fileURLToPath(import.meta.url));
 const { loadOrCreateSecrets } = require("../src/local/secrets.js");
 const { signInLocally } = require("../src/local/account.js");
 const { ensureMikeFolder } = require("../src/local/mike-folder.js");
@@ -230,7 +228,7 @@ try {
   await new Promise((resolve) => setTimeout(resolve, 700));
   fs.renameSync(inLibrary(".Lease.pdf.swap"), inLibrary("Lease.pdf"));
   const replaced = fs.statSync(inLibrary("Lease.pdf")).size;
-  state = await shown("replacement seen", library, (now) =>
+  await shown("replacement seen", library, (now) =>
     now.documents.some((document) => document.id === lease.id && Number(document.size_bytes) === replaced),
   );
   assert.equal((await versionsOf(lease.id)).length, 1);
@@ -360,7 +358,7 @@ try {
 
   console.log("A file deleted in Finder takes its document with it");
   fs.rmSync(inLibrary("Leases", "Head lease.pdf"));
-  state = await shown("removal seen", library, (now) => now.names.length === 0);
+  await shown("removal seen", library, (now) => now.names.length === 0);
   const gone = await api("GET", `/single-documents/${lease.id}`);
   assert.equal(gone.status, 404);
 
