@@ -958,7 +958,16 @@ ipcMain.handle("mike:files-choose-folder", async (event) => {
     buttonLabel: "Choose",
     properties: ["openDirectory"],
   });
-  return canceled || !filePaths[0] ? null : filePaths[0];
+  if (canceled || !filePaths[0]) return null;
+  // The backend reads only folders it was told of this way.
+  require("./local/supervisor").noteChosenFolder(filePaths[0]);
+  return filePaths[0];
+});
+// A folder dropped on the window is chosen too. The path is the one the
+// system gave for the dropped item (preload.js), not one a page wrote.
+ipcMain.on("mike:files-dropped", (event, dropped) => {
+  if (!fromTab(event) || typeof dropped !== "string" || !path.isAbsolute(dropped)) return;
+  require("./local/supervisor").noteChosenFolder(dropped);
 });
 
 async function moveMikeFolder() {

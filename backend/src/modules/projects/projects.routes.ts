@@ -49,7 +49,7 @@ import {
   normalizeOptionalString,
   type ProjectAccessFailure,
 } from "./projects.service";
-import { localFilesEnabled, summarizeFolder } from "../local-files/localFiles.service";
+import { chosenFolder, localFilesEnabled, summarizeFolder } from "../local-files/localFiles.service";
 
 export const projectsRouter = Router();
 
@@ -196,7 +196,12 @@ projectsRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
   if (requestedFolder !== undefined && requestedFolder !== null) {
     if (!localFilesEnabled() || typeof requestedFolder !== "string")
       return void res.status(400).json({ detail: "folder is not supported" });
-    const summary = await summarizeFolder(db, { userId, folder: requestedFolder });
+    // Only a folder the person chose in the system's folder picker, or
+    // dropped on the window: the request says which of those it means.
+    const chosen = await chosenFolder(requestedFolder);
+    const summary = chosen
+      ? await summarizeFolder(db, { userId, folder: chosen })
+      : { ok: false as const, refusal: { reason: "not_found" as const } };
     if (!summary.ok)
       return void res.status(400).json({
         code: "folder_refused",

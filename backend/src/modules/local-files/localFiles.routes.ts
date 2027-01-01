@@ -31,6 +31,11 @@ export const localFilesRouter = Router();
 
 localFilesRouter.use(requireAuth);
 
+// A page can ask about a folder only once the person has chosen it in the
+// system's folder picker or dropped it on the window (localFiles.chosen.ts).
+// Any other path is answered as a folder that is not there, and is not looked at.
+const NOT_CHOSEN = { ok: false as const, refusal: { reason: "not_found" as const } };
+
 function fromShell(req: Request): boolean {
   const expected = process.env.MIKE_SHELL_TOKEN ?? "";
   const given = String(req.get("x-mike-shell-token") ?? "");
@@ -87,12 +92,16 @@ localFilesRouter.get("/projects/:projectId", asyncRoute(async (req, res) => {
 
 // The project's folder was moved; the person says where it is now.
 localFilesRouter.post("/projects/:projectId/locate", asyncRoute(async (req, res) => {
-  const folder = typeof req.body?.path === "string" ? req.body.path : "";
-  if (!folder) return res.status(400).json({ detail: "path is required" });
+  const requested = typeof req.body?.path === "string" ? req.body.path : "";
+  if (!requested) return res.status(400).json({ detail: "path is required" });
   const db = requestDb(res);
   const userId = String(res.locals.userId ?? "");
   const projectId = String(req.params.projectId ?? "");
-  const summary = await summarizeFolder(db, { userId, folder, exceptProjectId: projectId });
+  // The folder the person chose; the request only says which choice it means.
+  const folder = await chosenFolder(requested);
+  const summary = folder
+    ? await summarizeFolder(db, { userId, folder, exceptProjectId: projectId })
+    : NOT_CHOSEN;
   if (!summary.ok) {
     return res.status(400).json({
       code: "folder_refused",
@@ -106,8 +115,10 @@ localFilesRouter.post("/projects/:projectId/locate", asyncRoute(async (req, res)
 }));
 
 localFilesRouter.post("/folder", asyncRoute(async (req, res) => {
-  const folder = typeof req.body?.path === "string" ? req.body.path : "";
-  if (!folder) return res.status(400).json({ detail: "path is required" });
+  const requested = typeof req.body?.path === "string" ? req.body.path : "";
+  if (!requested) return res.status(400).json({ detail: "path is required" });
+  const folder = await chosenFolder(requested);
+  if (!folder) return res.json(NOT_CHOSEN);
   const summary = await summarizeFolder(requestDb(res), {
     userId: String(res.locals.userId ?? ""),
     folder,

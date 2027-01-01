@@ -82,6 +82,12 @@ async function start() {
 // ---- what the app shows ------------------------------------------------------
 
 /** Every document in the library, by name, folders followed. */
+/** As the folder picker does: the app tells the backend which folder the person chose. */
+function picked(folder) {
+  assert.equal(supervisor.noteChosenFolder(folder), true, "the backend can be told of a chosen folder");
+  return folder;
+}
+
 async function library() {
   const documents = [];
   const folders = [];
@@ -218,8 +224,11 @@ function wordsOf(file) {
     .then((xml) => ({
       text: xml
         .replace(/<w:del\b[\s\S]*?<\/w:del>/g, "")
-        .replace(/<\/w:p>/g, "\n")
-        .replace(/<[^>]+>/g, "")
+        .split("</w:p>")
+        .map((paragraph) =>
+          [...paragraph.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((run) => run[1]).join(""),
+        )
+        .join("\n")
         .trim(),
       tracked: /<w:(ins|del)\b/.test(xml),
     }));
@@ -443,7 +452,13 @@ try {
   };
   const before = snapshot(matter);
 
-  const summary = await api("POST", "/local-files/folder", { path: matter });
+  // Until the person has chosen it, the folder is not looked at.
+  const notYetChosen = await api("POST", "/local-files/folder", { path: matter });
+  assert.deepEqual(notYetChosen.body, { ok: false, refusal: { reason: "not_found" } });
+  const unchosenProject = await api("POST", "/projects", { name: "Initech", folder: matter });
+  assert.equal(unchosenProject.status, 400, unchosenProject.text);
+  assert.equal(unchosenProject.body.refusal?.reason, "not_found");
+  const summary = await api("POST", "/local-files/folder", { path: picked(matter) });
   assert.equal(summary.status, 200, summary.text);
   assert.deepEqual(
     { ok: summary.body.ok, name: summary.body.name, documents: summary.body.documents, otherFiles: summary.body.otherFiles },
@@ -456,7 +471,7 @@ try {
     [path.join(projects, "Acme merger"), "mike_folder"],
     [path.parse(base).root, "disk"],
   ]) {
-    const answer = await api("POST", "/local-files/folder", { path: refusedFolder });
+    const answer = await api("POST", "/local-files/folder", { path: picked(refusedFolder) });
     assert.equal(answer.body.ok, false, `${refusedFolder} should be refused`);
     assert.equal(answer.body.refusal.reason, reason);
   }
@@ -495,12 +510,12 @@ try {
     [path.join(matter, "Bundle 01"), "inside_project"],
     [path.dirname(matter), "contains_project"],
   ]) {
-    const answer = await api("POST", "/local-files/folder", { path: other });
+    const answer = await api("POST", "/local-files/folder", { path: picked(other) });
     assert.equal(answer.body.refusal?.reason, reason);
     assert.equal(answer.body.refusal.projectId, initech.id);
     assert.equal(answer.body.refusal.projectName, "Initech");
   }
-  const again = await api("POST", "/projects", { name: "Initech again", folder: path.join(matter, "Bundle 01") });
+  const again = await api("POST", "/projects", { name: "Initech again", folder: picked(path.join(matter, "Bundle 01")) });
   assert.equal(again.status, 400);
   assert.equal(again.body.code, "folder_refused");
 
@@ -548,7 +563,10 @@ try {
     (answer) => answer.body?.missing === true,
     10_000,
   );
-  const located = await api("POST", `/local-files/projects/${initech.id}/locate`, { path: movedMatter });
+  const elsewhereUnchosen = await api("POST", `/local-files/projects/${initech.id}/locate`, { path: movedMatter });
+  assert.equal(elsewhereUnchosen.status, 400, elsewhereUnchosen.text);
+  assert.equal(elsewhereUnchosen.body.refusal?.reason, "not_found");
+  const located = await api("POST", `/local-files/projects/${initech.id}/locate`, { path: picked(movedMatter) });
   assert.equal(located.status, 200, located.text);
   await shown(
     "folder found again",

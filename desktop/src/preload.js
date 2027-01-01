@@ -32,7 +32,11 @@ contextBridge.exposeInMainWorld("mikeDesktop", {
     // Where a dropped file or folder is on this computer, or "".
     pathFor: (file) => {
       try {
-        return webUtils.getPathForFile(file);
+        const found = webUtils.getPathForFile(file);
+        // What the person dropped is theirs to make a project of: the app
+        // is told, and tells the backend, which reads no folder otherwise.
+        if (found) ipcRenderer.send("mike:files-dropped", found);
+        return found;
       } catch {
         return "";
       }
