@@ -10,3 +10,8 @@ bun.lock merge=binary
 # Compose runs scripts of the checkout in Linux containers, where a script with
 # the line endings Git gives files on Windows does not start.
 *.sh text eol=lf
+
+# The desktop app's schema-upgrade test compares a database made from the
+# schema as git holds it with one made from the checked-out file, function
+# bodies included, so SQL keeps its line endings on Windows too.
+*.sql text eol=lf

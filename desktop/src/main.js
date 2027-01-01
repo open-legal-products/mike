@@ -1056,6 +1056,15 @@ function buildMenu() {
 // App lifecycle
 // ---------------------------------------------------------------------------
 
+// Where the app's own folder goes. On Windows that is the folder for data
+// that stays on this computer (%LOCALAPPDATA%), not the one a roaming
+// profile copies between computers (%APPDATA%): the database must not be
+// copied about while it is in use.
+function appDataFolder() {
+  if (process.platform === "win32" && process.env.LOCALAPPDATA) return process.env.LOCALAPPDATA;
+  return app.getPath("appData");
+}
+
 // Test seam: relocate userData BEFORE the single-instance lock and any window
 // bounds are read/written. Without it an e2e run would fight the developer's
 // own running Mike.app for the instance lock (and lose, quitting instantly)
@@ -1064,7 +1073,7 @@ function buildMenu() {
 // The app is named MikeOSS, but its data is kept in a folder named "Mike".
 app.setPath(
   "userData",
-  process.env.MIKE_USER_DATA_DIR || path.join(app.getPath("appData"), "Mike"),
+  process.env.MIKE_USER_DATA_DIR || path.join(appDataFolder(), "Mike"),
 );
 
 // One dock icon, one window; a second launch focuses the first instance.

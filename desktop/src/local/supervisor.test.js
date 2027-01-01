@@ -44,8 +44,14 @@ test("a stop during boot ends the boot and leaves nothing running", {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mike-supervisor-"));
   const pgBin = path.join(tmp, "resources", "local-stack", "bin", "pg", "bin");
   fs.mkdirSync(pgBin, { recursive: true });
-  // A "postgres" that never becomes reachable, so the boot stays in waitFor.
-  fs.writeFileSync(path.join(pgBin, "postgres"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+  // A "pg_ctl" whose server never becomes reachable, so the boot stays in
+  // waitFor: `start` waits as the real one does, and `stop` ends that wait.
+  fs.writeFileSync(path.join(pgBin, "pg_ctl"), [
+    "#!/bin/sh",
+    'if [ "$1" = start ]; then : >> "$5"; echo $$ > "$3/starting.pid"; exec sleep 30; fi',
+    'if [ "$1" = stop ]; then kill "$(cat "$3/starting.pid")"; fi',
+    "",
+  ].join("\n"), { mode: 0o755 });
   const userData = path.join(tmp, "userData");
   fs.mkdirSync(path.join(userData, "local", "pgdata"), { recursive: true });
   fs.writeFileSync(path.join(userData, "local", "pgdata", "PG_VERSION"), "16\n");
@@ -67,6 +73,71 @@ test("a stop during boot ends the boot and leaves nothing running", {
   await assert.rejects(booting, /stopped during boot/);
   assert.equal(localStackActive(), false);
   assert.deepEqual(fs.readdirSync(logs), ["postgres.log"], "no service starts after the stop");
+});
+
+// A service is found by its port. A program already on one (a copy of Mike
+// that did not stop) would answer for the service started beside it, and the
+// app would run against the wrong one without a sign of it.
+test("refuses to start when a local port is already in use, and starts nothing", async (t) => {
+  const { PORTS } = require("./config");
+  const net = require("node:net");
+  const squatter = net.createServer((socket) => socket.destroy());
+  await new Promise((resolve, reject) => {
+    squatter.once("error", reject);
+    squatter.listen(PORTS.frontend, "127.0.0.1", resolve);
+  });
+  t.after(() => new Promise((resolve) => squatter.close(resolve)));
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mike-supervisor-"));
+  const userData = path.join(tmp, "userData");
+  const originalResources = process.resourcesPath;
+  process.resourcesPath = path.join(tmp, "resources");
+  t.after(() => {
+    process.resourcesPath = originalResources;
+  });
+  const app = { isPackaged: true, getPath: () => userData };
+
+  await assert.rejects(startLocalStack(app), new RegExp(`port ${PORTS.frontend} \\(frontend\\) is in use`));
+  assert.equal(localStackActive(), false);
+  assert.deepEqual(fs.readdirSync(path.join(userData, "local", "logs")), [], "no service was started");
+});
+
+// The backend and the web server outlive an app that was killed, and hold the
+// ports the next start needs. The start ends the ones it wrote down, and
+// leaves alone a process that merely has a noted process id.
+test("services left by an app that was killed are ended before the next start", async (t) => {
+  const { PORTS } = require("./config");
+  const listener = spawn(process.execPath, ["-e",
+    `require("node:net").createServer(() => {}).listen(${PORTS.backend}, "127.0.0.1", () => console.log("up"))`,
+  ], { stdio: ["ignore", "pipe", "ignore"] });
+  const bystander = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
+  t.after(() => {
+    listener.kill("SIGKILL");
+    bystander.kill("SIGKILL");
+  });
+  await new Promise((resolve) => listener.stdout.once("data", resolve));
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mike-supervisor-"));
+  const userData = path.join(tmp, "userData");
+  fs.mkdirSync(path.join(userData, "local"), { recursive: true });
+  fs.writeFileSync(path.join(userData, "local", "services.json"), JSON.stringify([
+    { name: "backend", pid: listener.pid, port: PORTS.backend },
+    // Its port does not answer: whatever has this process id now is not ours.
+    { name: "frontend", pid: bystander.pid, port: PORTS.frontend },
+  ]));
+  const originalResources = process.resourcesPath;
+  process.resourcesPath = path.join(tmp, "resources");
+  t.after(() => {
+    process.resourcesPath = originalResources;
+  });
+
+  // Nothing is bundled in this fixture, so the start fails at the database;
+  // what matters is that it got there, with the port free again.
+  await assert.rejects(startLocalStack({ isPackaged: true, getPath: () => userData }), /initdb failed/);
+  assert.equal(hasExited(listener), true, "the service left behind was ended");
+  assert.equal(hasExited(bystander), false, "a process whose port does not answer is left alone");
+  assert.equal(fs.existsSync(path.join(userData, "local", "services.json")), false);
+  await stopLocalStack();
 });
 
 test("LibreOffice is looked for where each system installs it", () => {

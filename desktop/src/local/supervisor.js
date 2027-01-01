@@ -16,6 +16,7 @@ const { spawn, spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const http = require("http");
+const net = require("net");
 const {
   PORTS,
   FRONTEND_URL,
@@ -27,6 +28,7 @@ const {
 const { loadOrCreateSecrets } = require("./secrets");
 const { localEnvironment } = require("./environment");
 const { installBundledSkills } = require("./skills");
+const { startPostgres, stopPostgresAndWait, postmasterPid, processAlive } = require("./postgres");
 
 const children = []; // [{name, proc}] in boot order
 // The cluster the running Postgres serves, for stopping it cleanly.
@@ -69,7 +71,49 @@ function spawnService(name, bin, args, { env, cwd, dirs }) {
   // The child holds its own copy of the log's handle.
   fs.closeSync(out);
   children.push({ name, proc });
+  noteService(dirs, name, proc.pid);
   return proc;
+}
+
+// The backend and the web server outlive an app that crashed or was forced
+// to quit, and would keep the ports the next start needs. Which processes
+// they were is written down as they start, and forgotten at a clean stop.
+let servicesNote = null;
+function noteService(dirs, name, pid) {
+  if (!Number.isInteger(pid) || !PORTS[name]) return;
+  servicesNote = path.join(dirs.root, "services.json");
+  let noted = [];
+  try { noted = JSON.parse(fs.readFileSync(servicesNote, "utf8")); } catch { /* none yet */ }
+  if (!Array.isArray(noted)) noted = [];
+  try {
+    fs.writeFileSync(servicesNote, JSON.stringify([...noted, { name, pid, port: PORTS[name] }]));
+  } catch { /* the start goes on without the note */ }
+}
+function forgetServices() {
+  if (servicesNote) fs.rmSync(servicesNote, { force: true });
+  servicesNote = null;
+}
+
+// A service noted by a start that never stopped cleanly is ended, when it is
+// still there: its process is alive and its own port still answers. Either
+// alone is not enough, since a process id is in time given to another
+// program.
+async function stopServicesLeftBehind(dirs) {
+  const file = path.join(dirs.root, "services.json");
+  let noted;
+  try { noted = JSON.parse(fs.readFileSync(file, "utf8")); } catch { return; }
+  for (const { pid, port } of Array.isArray(noted) ? noted : []) {
+    if (!Number.isInteger(pid) || !Object.values(PORTS).includes(port)) continue;
+    if (!processAlive(pid) || !(await portTaken(port))) continue;
+    try { process.kill(pid, "SIGTERM"); } catch { continue; }
+    const deadline = Date.now() + 5_000;
+    while (processAlive(pid) && Date.now() < deadline) await sleep(100);
+    if (processAlive(pid)) {
+      try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+      await sleep(200);
+    }
+  }
+  fs.rmSync(file, { force: true });
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -94,6 +138,31 @@ async function waitFor(name, probe, { timeoutMs = 60_000, intervalMs = 400 } = {
     await sleep(intervalMs);
   }
   throw new Error(`timed out waiting for ${name}${lastErr ? `: ${lastErr.message}` : ""}`);
+}
+
+// Whether something already answers on a local port. Each service is found
+// by its port alone, so a program already on it (a copy of Mike that did not
+// stop, say) would be taken for the service just started and answer in its
+// place. Starting is refused instead, with the port named.
+function portTaken(port) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ port, host: "127.0.0.1" });
+    const done = (taken) => {
+      socket.destroy();
+      resolve(taken);
+    };
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+    socket.setTimeout(1000, () => done(false));
+  });
+}
+
+async function requireFreePorts() {
+  for (const [name, port] of Object.entries(PORTS)) {
+    if (await portTaken(port)) {
+      throw new Error(`port ${port} (${name}) is in use by another program`);
+    }
+  }
 }
 
 function httpOk(url, allow = [200]) {
@@ -228,6 +297,27 @@ function stopPostgres(proc) {
   }
 }
 
+// Only one copy of the app runs, so a Postgres still serving this
+// installation's data when the app starts is one a crash or a forced quit
+// left behind: it is asked to stop, and the start goes on. A pid file alone,
+// with nothing behind it, would only block the start, and is removed. The
+// port is checked as well as the process, so that an unrelated program which
+// has since been given the same process id is left alone.
+async function stopPostgresLeftBehind(paths, dirs) {
+  const pid = postmasterPid(dirs.pgdata);
+  if (pid === null) return;
+  if (!processAlive(pid)) {
+    fs.rmSync(path.join(dirs.pgdata, "postmaster.pid"), { force: true });
+    return;
+  }
+  if (!(await portTaken(PORTS.postgres))) return;
+  stopPostgresAndWait({
+    pgCtl: pgProgram(paths, "pg_ctl"),
+    pgdata: dirs.pgdata,
+    env: localEnvironment(),
+  });
+}
+
 // --- The boot sequence ------------------------------------------------------
 
 /**
@@ -273,25 +363,23 @@ async function startLocalStack(app, status = () => {}) {
   booting = true;
   aborted = false;
   try {
-    // 1. Postgres
     hydratePgSymlinks(paths);
+    await stopServicesLeftBehind(dirs);
+    await stopPostgresLeftBehind(paths, dirs);
+    await requireFreePorts();
+    // 1. Postgres
     initdbIfNeeded(paths, dirs, secrets, status);
-    // A previous hard kill (crash, force-quit) can leave a stale pid file
-    // that blocks startup; postgres validates it itself, but only if the
-    // stale process id is not in use. Remove it only when no postgres owns it.
-    const pidFile = path.join(dirs.pgdata, "postmaster.pid");
-    if (fs.existsSync(pidFile)) {
-      const pid = Number(fs.readFileSync(pidFile, "utf8").split("\n")[0]);
-      try {
-        process.kill(pid, 0); // alive — a previous instance still runs
-      } catch {
-        fs.rmSync(pidFile, { force: true });
-      }
-    }
-    spawnService("postgres", pgProgram(paths, "postgres"),
-      ["-D", dirs.pgdata, "-p", String(PORTS.postgres),
-       "-c", "listen_addresses=127.0.0.1", "-k", ""],
-      { dirs });
+    throwIfAborted();
+    children.push({
+      name: "postgres",
+      proc: startPostgres({
+        pgCtl: pgProgram(paths, "pg_ctl"),
+        pgdata: dirs.pgdata,
+        port: PORTS.postgres,
+        logFile: path.join(dirs.logs, "postgres.log"),
+        env: localEnvironment(),
+      }),
+    });
     postgresStop = { program: pgProgram(paths, "pg_ctl"), pgdata: dirs.pgdata };
     await waitFor("postgres", () => pgReachable(secrets));
     throwIfAborted();
@@ -425,6 +513,7 @@ async function stopLocalStack(paths) {
     }
   }
   children.length = 0;
+  forgetServices();
 }
 
 function localStackRunning() {

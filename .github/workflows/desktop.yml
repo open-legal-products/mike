@@ -1,33 +1,37 @@
-# CI for the portable desktop app and the macOS-only bundled web stack.
+# CI for the desktop app, on macOS (Apple Silicon) and Windows (x64).
 #
-# Until this workflow existed nothing in CI ran a line of desktop/, so the
-# branch drifted from main silently: main merged a migration written for
-# psql (#505, CREATE INDEX CONCURRENTLY) and the app's own migration runner
-# — which fresh installs never exercise — broke every existing workspace at
-# boot while all sixteen main checks stayed green. The local stack jobs:
+# The app is one window with tabs, and it runs Mike on the computer itself:
+# three services it starts and stops, Postgres, the backend and the web
+# server. Nobody signs in. Two jobs, each on both systems:
 #
-#   unit       `npm test --prefix desktop` on an Apple Silicon runner with
-#              the bundled Postgres fetched, so src/local/upgrade.test.js
-#              really boots a cluster, builds an installation from the
-#              schema baseline and upgrades it through the app's runner
-#              (the desktop counterpart of schema-drift.yml). Every
-#              migration or schema.sql change re-runs it.
+#   shell      The window alone. Unit tests, then `dist:shell` packages the
+#              app without its services (on Windows the installer is run),
+#              and e2e/shell.e2e.mjs drives that package against a loopback
+#              page standing in for the web app: tabs, Back and Forward, the
+#              tabs coming back after a quit. It needs neither the backend's
+#              nor the frontend's dependencies, so it answers first.
 #
-#   packaged   the whole pipeline a release would run — fetch binaries,
-#              build backend + standalone frontend, stage, package MikeOSS.app
-#              (ad-hoc signed), check it against its size budget
-#              (scripts/check-app-size.mjs) — then e2e/local.e2e.mjs drives the PACKAGED app:
-#              cold first run (initdb → signup → project → upload →
-#              blob-token download → guest ×2), quit, and the returning-user
-#              relaunch on the same workspace.
+#   packaged   `npm run dist`, as a person packaging the app runs it: fetch
+#              the pinned Postgres, build the backend and the desktop's own
+#              build of the frontend, stage them and package (ad-hoc signed
+#              MikeOSS.app; an unsigned per-user installer on Windows). The
+#              result is checked against its size budget
+#              (scripts/check-app-size.mjs). The suites that run the
+#              services from source use the builds it made, so nothing is
+#              built twice. Around it:
+#                - `npm test` with the bundled Postgres fetched, so that
+#                  src/local/upgrade.test.js really boots a cluster, builds an
+#                  installation from the schema baseline and upgrades it
+#                  through the app's own runner (the desktop counterpart of
+#                  schema-drift.yml). Every migration or schema.sql change
+#                  re-runs it: main once merged a migration written for psql
+#                  (#505, CREATE INDEX CONCURRENTLY) that the app's runner,
+#                  which fresh installs never exercise, could not apply.
+#                - e2e/services.e2e.mjs: the app with its services, first
+#                  start and reopening, from source and then packaged (on
+#                  Windows, as the installer installed it).
+#                - e2e/shell.e2e.mjs from source and against the package.
 #
-# The shell job packages the app without the bundled stack (dist:shell) on
-# macOS and Windows and runs e2e/shell.e2e.mjs: the connection screen a
-# first launch shows there, and a loopback page standing in for a
-# self-hosted server.
-#
-# The local stack jobs use macOS runners because the stack is darwin/arm64 only (the fetch
-# script pulls darwin-arm64 Postgres/PostgREST and builds GoTrue for it).
 # No secrets, no external services: everything binds to loopback.
 name: Desktop
 
@@ -63,8 +67,9 @@ concurrency:
 
 jobs:
   shell:
-    if: github.repository == 'open-legal-products/mike' || github.event.repository.fork
-    name: Packaged shell (${{ matrix.os }})
+    # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
+    if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
+    name: Window and tabs (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -85,6 +90,8 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci
+      # Without the bundled Postgres the schema-upgrade tests skip here; the
+      # packaged job runs them.
       - run: npm test
       - run: npm run dist:shell
       - name: Install the Windows build
@@ -101,19 +108,34 @@ jobs:
           "MIKE_E2E_BINARY=$($binary.FullName)" >> $env:GITHUB_ENV
       - run: npm run e2e:shell
         env:
-          # The app this job packaged, not the source tree.
+          # The app this job packaged (on Windows, installed), not the source tree.
           MIKE_E2E_PACKAGED: "1"
 
-  unit:
+  packaged:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
     if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
-    name: Desktop unit and upgrade tests
-    runs-on: macos-15
-    timeout-minutes: 20
+    name: Services and packaged app (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     defaults:
       run:
-        working-directory: desktop
+        # The fetch, build and stage steps are bash scripts. On Windows this
+        # is Git Bash, whose own tar, find and openssl they then use.
+        shell: bash
     steps:
+      # Git for Windows would check text files out with CRLF line endings.
+      # upgrade.test.js compares a database made from the schema as git holds
+      # it with one made from the checked-out file, function bodies included,
+      # so the two must have the same line endings; and what is packaged
+      # should be the files as committed.
+      - name: Keep the repository's line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # upgrade.test.js reads the baseline schema straight out of git
@@ -126,62 +148,10 @@ jobs:
           node-version: 22
           check-latest: true
           cache: npm
-          cache-dependency-path: desktop/package-lock.json
-
-      - name: Validate package.json and lockfile parse
-        run: node -e "for (const f of ['package.json','package-lock.json']) JSON.parse(require('fs').readFileSync(f, 'utf8'))"
-
-      - run: npm ci
-
-      # The pinned Postgres build (~60 MB); the key is the fetch script, so a
-      # pin bump invalidates it.
-      - name: Cache bundled Postgres
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: desktop/local-stack/bin/pg
-          key: local-stack-pg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/scripts/fetch-local-stack.sh') }}
-
-      # Needs no network: substituted inputs must be refused before install.
-      - name: Fetch script refuses inputs that do not match their pins
-        run: bash scripts/fetch-local-stack.test.sh
-
-      - name: Fetch bundled Postgres
-        run: MIKE_LOCAL_FETCH_ONLY=postgres npm run local:fetch
-
-      # MIKE_REQUIRE_LOCAL_STACK turns upgrade.test.js's "binaries missing →
-      # skip" (a developer convenience) into a hard failure here, so a broken
-      # fetch can never pass as a green run.
-      - name: Unit, catalog, gateway and schema-upgrade tests
-        run: MIKE_REQUIRE_LOCAL_STACK=1 npm test
-
-  packaged:
-    # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
-    if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
-    name: Packaged app first run and returning user
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-          check-latest: true
-          cache: npm
           cache-dependency-path: |
             backend/package-lock.json
             frontend/package-lock.json
             desktop/package-lock.json
-
-      # GoTrue has no usable macOS release binary (the darwin-arm64 asset is
-      # Linux ELF — see fetch-local-stack.sh), so the pinned tag is built
-      # from source. Cached with the other binaries below.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: stable
-          cache: false
 
       - name: Validate lockfiles parse
         run: node -e "for (const f of ['backend/package-lock.json','frontend/package-lock.json','desktop/package-lock.json']) JSON.parse(require('fs').readFileSync(f, 'utf8'))"
@@ -190,60 +160,80 @@ jobs:
       - run: npm ci --prefix frontend
       - run: npm ci --prefix desktop
 
-      - name: Cache bundled service binaries
+      # Needs no network: substituted inputs must be refused before install.
+      # It covers every platform's pin wherever it runs, so one system does.
+      - name: Fetch script refuses inputs that do not match their pins
+        if: runner.os == 'macOS'
+        run: bash desktop/scripts/fetch-local-stack.test.sh
+
+      # The pinned Postgres build and its licence notices; the key is the
+      # scripts that fetch them, so a pin bump invalidates it.
+      - name: Cache bundled Postgres
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: desktop/local-stack/bin
-          key: local-stack-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/scripts/fetch-local-stack.sh', 'desktop/scripts/fetch-service-notices.mjs', 'desktop/scripts/relocate-postgrest.mjs') }}
+          key: local-stack-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/scripts/fetch-local-stack.sh', 'desktop/scripts/fetch-service-notices.mjs') }}
 
-      - name: Fetch Postgres, PostgREST, GoTrue and their notices
+      - name: Fetch Postgres and its notices
         run: npm run local:fetch --prefix desktop
 
-      - name: Audit fetched PostgREST and test relocation
-        run: MIKE_NATIVE_BIN="$PWD/desktop/local-stack/bin" node --test desktop/src/local/postgrest-linkage.test.js
+      # MIKE_REQUIRE_LOCAL_STACK turns upgrade.test.js's "binaries missing →
+      # skip" (a developer convenience) into a hard failure here, so a broken
+      # fetch can never pass as a green run.
+      - name: Unit and schema-upgrade tests
+        run: npm test --prefix desktop
+        env:
+          MIKE_REQUIRE_LOCAL_STACK: "1"
 
-      # backend tsc + offline skill bundle + Next standalone build, with the
-      # same isolated environment the release build uses (env -i inside the
-      # script: no runner variables leak into the bundled frontend).
+      - name: Window and tabs, from source
+        run: npm run e2e:shell --prefix desktop
+
+      # local:fetch again (nothing to do), then local:build: backend tsc, the
+      # offline skill bundle and the desktop's standalone build of the
+      # frontend (MIKE_DESKTOP_BUILD=1), with the same isolated environment
+      # the release build uses (env -i inside the script: no runner variables
+      # leak into the bundled frontend). Then local:stage and electron-builder.
       #
       # The skill bundle resolves Open-Legal-Products/mike-skills@main
       # through the GitHub API. Unauthenticated calls share a 60/hour budget
       # per source IP, which hosted runners exhaust — the API answers 403 —
       # so the importer gets the job's own read-only token
       # (MIKE_SKILLS_GITHUB_TOKEN, see backend/src/lib/skillCatalogSource.ts).
-      - name: Build backend and standalone frontend
-        run: npm run local:build --prefix desktop
+      - name: Build the services and package the app
+        run: npm run dist --prefix desktop
         env:
           MIKE_SKILLS_GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Stage the stack and package MikeOSS.app (ad-hoc signed)
-        run: |
-          npm run local:stage --prefix desktop
-          npm run dist:local --prefix desktop
 
       - name: Packaged app size within budget
         run: node desktop/scripts/check-app-size.mjs
 
-      # Inspect the shipped binary itself, without repairing a test copy.
-      - name: Audit packaged PostgREST linkage
+      # The suite below runs the services from the checkout: the backend and
+      # frontend builds `npm run dist` just made, which staging copied and
+      # left as they were.
+      - name: First start and reopening with the services, from source
+        run: npm run e2e:services --prefix desktop
+
+      - name: Install the Windows build
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: desktop
         run: |
-          MAC_DIST_DIR=$(node -p 'process.arch === "arm64" ? "mac-arm64" : "mac"')
-          MIKE_NATIVE_BIN="$PWD/desktop/dist/$MAC_DIST_DIR/MikeOSS.app/Contents/Resources/local-stack/bin" node --test --test-name-pattern='actual PostgREST input' desktop/src/local/postgrest-linkage.test.js
+          $setup = Get-Item dist/*.exe
+          $installationDir = Join-Path $env:RUNNER_TEMP "Mike Desktop"
+          $process = Start-Process $setup.FullName -ArgumentList "/S /D=$installationDir" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer exited with $($process.ExitCode)" }
+          # The installed executable is named after the productName that built it.
+          $productName = (Get-Content electron-builder.local.json -Raw | ConvertFrom-Json).productName
+          $binary = Get-Item (Join-Path $installationDir "$productName.exe")
+          "MIKE_E2E_BINARY=$($binary.FullName)" >> $env:GITHUB_ENV
 
-      - name: Packaged first-run + returning-user e2e
-        run: npm run e2e:local --prefix desktop
+      # The app this job packaged (on Windows, installed), not the source tree.
+      - name: First start and reopening with the services, packaged
+        run: npm run e2e:services --prefix desktop
+        env:
+          MIKE_E2E_PACKAGED: "1"
 
-      - name: Model tool call and saved answer through the full desktop workspace
-        run: npm run e2e:workspace-pi --prefix desktop
-
-      - name: Interrupted, unsaved, stopped and refused turns through the full desktop workspace
-        run: npm run e2e:pi-recovery --prefix desktop
-
-      - name: Upload e2e artifacts (screenshots, summary)
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: desktop-local-e2e
-          path: desktop/e2e/artifacts/
-          if-no-files-found: ignore
-          retention-days: 7
+      - name: Window and tabs, packaged
+        run: npm run e2e:shell --prefix desktop
+        env:
+          MIKE_E2E_PACKAGED: "1"

@@ -98,7 +98,15 @@ try {
 
   // 3. A page that heads for a sign-in page is signed in again and carries on.
   await page.evaluate(() => { window.location.href = "/login?next=%2Fprojects"; });
-  await until("leaving the sign-in page", () => new URL(page.url()).pathname === "/projects");
+  // Where it carries on to is the app's business: setup is not finished in
+  // this run, so Projects hands over to it.
+  await until("leaving the sign-in page", () => {
+    const { pathname } = new URL(page.url());
+    if (pathname === "/projects" || pathname.startsWith("/onboarding")) return true;
+    throw new Error(`the page is at ${page.url()}`);
+  }, 30_000);
+  // Asked until the page has stopped moving between its own pages.
+  await until("being signed in again", async () => (await status(page, "/api/auth/session")) === 200, 30_000);
 
   // 4. Only three services ran, and their logs say so.
   const logs = (await readdir(path.join(profile, "local", "logs"))).sort();
