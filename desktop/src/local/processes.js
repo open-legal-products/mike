@@ -7,13 +7,18 @@
 const { spawnSync } = require("child_process");
 const path = require("path");
 
-function ask(program, args) {
+function ask(program, args, timeout = 5_000) {
   const out = spawnSync(program, args, {
     encoding: "utf8",
     windowsHide: true,
-    timeout: 5_000,
-    // Where lsof and ss live is not on every app's PATH.
-    env: { ...process.env, PATH: [process.env.PATH, "/usr/sbin", "/usr/bin", "/sbin", "/bin"].filter(Boolean).join(path.delimiter) },
+    timeout,
+    env: {
+      ...process.env,
+      // Where lsof and ss live is not on every app's PATH.
+      PATH: [process.env.PATH, "/usr/sbin", "/usr/bin", "/sbin", "/bin"].filter(Boolean).join(path.delimiter),
+      // Dates in one form, whatever language the system speaks.
+      LC_ALL: "C",
+    },
   });
   return out.error || typeof out.stdout !== "string" ? null : out.stdout;
 }
@@ -68,16 +73,31 @@ function listenerPids(port, platform = process.platform) {
 }
 
 /**
- * When a process began, as the system words it: the same for as long as the
- * process lives, and different for another that is later given its id.
- * Windows has no quick way to ask, and needs none: ending a process there is
- * done at once (see stopServicesLeftBehind in ./supervisor.js).
+ * When a process began, in milliseconds since 1970, to within a second or
+ * two (Linux works it out afresh each time it is asked). A program that is
+ * later given the same process id began later, which is what tells the two
+ * apart. Windows is asked through PowerShell, which takes about a second:
+ * fine for a start that follows a crash, and nothing is asked on any other.
  */
 function processBegan(pid, platform = process.platform) {
-  if (platform === "win32") return null;
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (platform === "win32") {
+    const powershell = path.join(
+      process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe",
+    );
+    const text = ask(powershell, [
+      "-NoProfile", "-NonInteractive", "-Command",
+      `[DateTimeOffset]::new((Get-Process -Id ${pid} -ErrorAction Stop).StartTime).ToUnixTimeMilliseconds()`,
+    ], 20_000);
+    const began = text === null ? NaN : Number(text.trim());
+    return text !== null && text.trim() !== "" && Number.isFinite(began) ? began : null;
+  }
   const text = ask("ps", ["-o", "lstart=", "-p", String(pid)]);
-  const began = text === null ? "" : text.trim();
-  return began === "" ? null : began;
+  const began = text === null ? NaN : Date.parse(text.trim());
+  return Number.isFinite(began) ? began : null;
 }
 
-module.exports = { listenerPids, processBegan, listenersFromNetstat, listenersFromLsof, listenersFromSs };
+/** How far apart two readings of one process's beginning can be. */
+const BEGAN_SLACK_MS = 2_000;
+
+module.exports = { listenerPids, processBegan, BEGAN_SLACK_MS, listenersFromNetstat, listenersFromLsof, listenersFromSs };

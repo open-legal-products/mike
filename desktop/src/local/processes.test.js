@@ -5,6 +5,7 @@ const net = require("node:net");
 const {
   listenerPids,
   processBegan,
+  BEGAN_SLACK_MS,
   listenersFromNetstat,
   listenersFromLsof,
   listenersFromSs,
@@ -64,15 +65,20 @@ test("the system names the process that listens on a port, and no other", async 
   assert.deepEqual([...listenerPids(free)], []);
 });
 
-test("when a process began is the same each time it is asked, and nothing for a process that is gone", {
-  skip: process.platform === "win32" && "Windows is not asked (see processBegan)",
-}, async () => {
-  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
+// Asked of the real system, PowerShell included: the answer is a time close
+// to when the process was started, and steady from one asking to the next.
+test("when a process began is told to within a moment, and not at all for a process that is gone", async () => {
+  const before = Date.now();
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+  await new Promise((resolve) => child.once("spawn", resolve));
+  const after = Date.now();
   const began = processBegan(child.pid);
-  assert.equal(typeof began, "string");
-  assert.equal(processBegan(child.pid), began);
+  assert.equal(typeof began, "number");
+  assert.ok(began >= before - BEGAN_SLACK_MS && began <= after + BEGAN_SLACK_MS, `began ${began - before} ms from the spawn`);
+  assert.ok(Math.abs(processBegan(child.pid) - began) <= BEGAN_SLACK_MS);
   child.kill("SIGKILL");
   await new Promise((resolve) => child.once("exit", resolve));
-  assert.equal(processBegan(child.pid), null);
-  assert.equal(processBegan(child.pid, "win32"), null);
+  // Windows keeps a process it has ended for as long as anything holds it.
+  if (process.platform !== "win32") assert.equal(processBegan(child.pid), null);
+  assert.equal(processBegan(0), null);
 });
