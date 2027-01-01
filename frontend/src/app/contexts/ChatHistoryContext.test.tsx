@@ -171,9 +171,11 @@ describe("ChatHistoryProvider and the app's other tabs", () => {
         otherTab.close();
     };
     function ListProbe() {
-        const { chats, deleteChat, loadMoreChats } = useChatHistoryContext();
+        const { chats, deleteChat, loadMoreChats, renameChat } = useChatHistoryContext();
         return (
             <div>
+                <button onClick={() => void renameChat("c3", "Renamed here").catch(() => {})}>rename c3</button>
+                <span data-testid="c3-title">{chats?.find((c) => c.id === "c3")?.title ?? ""}</span>
                 <button onClick={() => void loadMoreChats()}>more</button>
                 <button onClick={() => void deleteChat("c3")}>delete c3</button>
                 <button onClick={() => void deleteChat("c22")}>delete c22</button>
@@ -239,6 +241,69 @@ describe("ChatHistoryProvider and the app's other tabs", () => {
         fireEvent.click(screen.getByRole("button", { name: "more" }));
         await waitFor(() => expect(ids()).toHaveLength(130));
         expect(listChats.mock.calls[2][0]).toMatchObject({ beforeId: "c119" });
+    });
+
+    it("holds the next page while the list is being read again", async () => {
+        const all = Array.from({ length: 40 }, (_, index) => chat(index));
+        const serve = async ({ limit, beforeId }: { limit: number; beforeId?: string }) => {
+            const from = beforeId ? all.findIndex((c) => c.id === beforeId) + 1 : 0;
+            return all.slice(from, from + limit);
+        };
+        listChats.mockImplementation(serve);
+        render(<ChatHistoryProvider><ListProbe /></ChatHistoryProvider>);
+        await waitFor(() => expect(ids()).toHaveLength(20));
+
+        // The refresh is held; "more" asked for meanwhile makes no request,
+        // so the refresh cannot then drop a page it never knew of.
+        let answer!: (rows: unknown[]) => void;
+        listChats.mockClear();
+        listChats.mockImplementationOnce(
+            () => new Promise((resolve) => { answer = resolve; }),
+        );
+        announceFromAnotherTab();
+        await waitFor(() => expect(listChats).toHaveBeenCalledTimes(1));
+        fireEvent.click(screen.getByRole("button", { name: "more" }));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(listChats).toHaveBeenCalledTimes(1);
+
+        answer(all.slice(0, 21));
+        await waitFor(() => expect(listChats.mock.settledResults[0].type).toBe("fulfilled"));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        fireEvent.click(screen.getByRole("button", { name: "more" }));
+        await waitFor(() => expect(ids()).toHaveLength(30));
+    });
+
+    it("keeps a title given here over a read that began before it was saved", async () => {
+        const all = Array.from({ length: 5 }, (_, index) => chat(index));
+        listChats.mockResolvedValue(all);
+        render(<ChatHistoryProvider><ListProbe /></ChatHistoryProvider>);
+        await waitFor(() => expect(ids()).toHaveLength(5));
+        const title = () => screen.getByTestId("c3-title").textContent;
+        const before = title();
+
+        // The read starts, the chat is renamed here and saved, and then the
+        // read answers with the list as it was before.
+        let answer!: (rows: unknown[]) => void;
+        listChats.mockClear();
+        listChats.mockImplementationOnce(
+            () => new Promise((resolve) => { answer = resolve; }),
+        );
+        announceFromAnotherTab();
+        await waitFor(() => expect(listChats).toHaveBeenCalledTimes(1));
+        fireEvent.click(screen.getByRole("button", { name: "rename c3" }));
+        await waitFor(() => expect(title()).toBe("Renamed here"));
+        answer(all);
+        await waitFor(() => expect(listChats.mock.settledResults[0].type).toBe("fulfilled"));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(title()).toBe("Renamed here");
+        expect(before).not.toBe("Renamed here");
+
+        // A read that begins after the save has the server's word on it.
+        listChats.mockResolvedValue(
+            all.map((c) => (c.id === "c3" ? { ...c, title: "Renamed elsewhere since" } : c)),
+        );
+        announceFromAnotherTab();
+        await waitFor(() => expect(title()).toBe("Renamed elsewhere since"));
     });
 
     it("does not bring back a chat deleted while its page was on its way", async () => {
