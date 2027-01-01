@@ -1462,6 +1462,29 @@ describe("streamTabularGeneration", () => {
         });
         expect(init.signal).toBe(controller.signal);
     });
+
+    it("tells the app's other tabs once the run is accepted, not when it is refused", async () => {
+        // A second channel of the same name stands in for another tab.
+        const otherTab = new BroadcastChannel("mike:changes");
+        const heard: unknown[] = [];
+        otherTab.onmessage = (event) => heard.push(event.data);
+        const delivered = () => new Promise((resolve) => setTimeout(resolve, 50));
+        try {
+            fetchMock.mockResolvedValue(
+                jsonResponse({ code: "generation_running" }, { status: 409 }),
+            );
+            await streamTabularGeneration("r1", "2026-08-22T10:00:00.000Z");
+            await delivered();
+            expect(heard).toEqual([]);
+
+            fetchMock.mockResolvedValue(streamResponse([]));
+            await streamTabularGeneration("r1", "2026-08-22T10:00:00.000Z");
+            await delivered();
+            expect(heard).toEqual([{ topic: "tabular-review" }]);
+        } finally {
+            otherTab.close();
+        }
+    });
 });
 
 describe("streamTabularGenerationResume", () => {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { announceChange, subscribeOtherTabChanges, topicOfApiPath } from "./crossTab";
+import { announceChange, subscribeOtherTabChanges, topicsOfApiPath } from "./crossTab";
 
 // A second channel of the same name stands in for another tab.
 const otherTab = () => new BroadcastChannel("mike:changes");
@@ -12,12 +12,26 @@ describe("changes announced between tabs", () => {
     });
 
     it("maps API paths to the kind of thing they change", () => {
-        expect(topicOfApiPath("/chat/abc")).toBe("chat");
-        expect(topicOfApiPath("/chat")).toBe("chat");
-        expect(topicOfApiPath("/projects/1/documents")).toBe("projects");
-        expect(topicOfApiPath("/tabular-review/9")).toBe("tabular-review");
-        expect(topicOfApiPath("/chatter")).toBeNull();
-        expect(topicOfApiPath("/user/profile")).toBeNull();
+        expect(topicsOfApiPath("/chat/abc")).toEqual(["chat"]);
+        expect(topicsOfApiPath("/chat")).toEqual(["chat"]);
+        expect(topicsOfApiPath("/projects/1/documents")).toEqual(["projects"]);
+        expect(topicsOfApiPath("/tabular-review/9")).toEqual(["tabular-review"]);
+        expect(topicsOfApiPath("/chatter")).toEqual([]);
+        expect(topicsOfApiPath("/user/profile")).toEqual([]);
+    });
+
+    it("maps Settings' Delete all actions to what they delete", () => {
+        expect(topicsOfApiPath("/user/chats")).toEqual(["chat"]);
+        expect(topicsOfApiPath("/user/chats?workspace=personal")).toEqual(["chat"]);
+        expect(topicsOfApiPath("/user/projects")).toEqual(["projects"]);
+        expect(topicsOfApiPath("/user/tabular-reviews")).toEqual(["tabular-review"]);
+        expect(topicsOfApiPath("/user/data")).toEqual([
+            "chat",
+            "projects",
+            "tabular-review",
+        ]);
+        // The account itself is none of the lists.
+        expect(topicsOfApiPath("/user/account")).toEqual([]);
     });
 
     it("runs a listener once for a burst of changes from another tab", async () => {

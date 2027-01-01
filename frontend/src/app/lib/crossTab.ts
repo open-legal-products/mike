@@ -14,11 +14,17 @@ const SETTLE_MS = 150;
 
 export type ChangeTopic = "chat" | "projects" | "tabular-review";
 
-const TOPIC_OF_PATH: [prefix: string, topic: ChangeTopic][] = [
-    ["/chat", "chat"],
-    ["/projects", "projects"],
-    ["/tabular-review", "tabular-review"],
+const TOPICS_OF_PATH: [prefix: string, topics: ChangeTopic[]][] = [
+    ["/chat", ["chat"]],
+    ["/projects", ["projects"]],
+    ["/tabular-review", ["tabular-review"]],
+    // Settings' "Delete all" actions.
+    ["/user/chats", ["chat"]],
+    ["/user/projects", ["projects"]],
+    ["/user/tabular-reviews", ["tabular-review"]],
+    ["/user/data", ["chat", "projects", "tabular-review"]],
 ];
+const NO_TOPICS: ChangeTopic[] = [];
 
 let channel: BroadcastChannel | null | undefined;
 const listeners = new Map<ChangeTopic, Set<() => void>>();
@@ -49,14 +55,14 @@ function open(): BroadcastChannel | null {
     return channel;
 }
 
-/** Which kind of thing a request to the API changes, if any tab lists it. */
-export function topicOfApiPath(path: string): ChangeTopic | null {
-    for (const [prefix, topic] of TOPIC_OF_PATH) {
+/** Which kinds of thing a request to the API changes, of those tabs list. */
+export function topicsOfApiPath(path: string): ChangeTopic[] {
+    for (const [prefix, topics] of TOPICS_OF_PATH) {
         if (path === prefix || path.startsWith(`${prefix}/`) || path.startsWith(`${prefix}?`)) {
-            return topic;
+            return topics;
         }
     }
-    return null;
+    return NO_TOPICS;
 }
 
 /** Tells the other tabs. This tab's own lists are the caller's to refresh. */

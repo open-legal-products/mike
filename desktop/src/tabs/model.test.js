@@ -11,6 +11,7 @@ const {
   neighbourTab,
   moveTab,
   updateTab,
+  navigateTab,
   rowState,
 } = require("./model");
 
@@ -112,6 +113,27 @@ test("an answer finishing in a background tab leaves a dot until the tab is open
   assert.equal(next.tabs[0].attention, true);
   next = activateTab(next, ids[0]);
   assert.equal(next.tabs[0].attention, false);
+});
+
+test("a tab that comes to the front because another closed loses its dot", () => {
+  const { state, ids } = three();
+  // ids[2] is in front; an answer finishes behind it in the tab to its left.
+  let next = updateTab(updateTab(state, ids[1], { busy: true }), ids[1], { busy: false });
+  assert.equal(next.tabs[1].attention, true);
+  next = closeTab(next, ids[2]);
+  assert.equal(next.activeId, ids[1]);
+  assert.equal(next.tabs[1].attention, false);
+});
+
+test("a page that loads something else stops being busy, and leaves no dot", () => {
+  const { state, ids } = three();
+  let next = updateTab(state, ids[0], { busy: true });
+  next = navigateTab(next, ids[0], "http://localhost:3000/login");
+  assert.deepEqual(
+    { url: next.tabs[0].url, busy: next.tabs[0].busy, attention: next.tabs[0].attention },
+    { url: "http://localhost:3000/login", busy: false, attention: false },
+  );
+  assert.equal(navigateTab(next, 999, "http://localhost:3000/x"), next);
 });
 
 test("an answer finishing in the tab in front leaves no dot", () => {

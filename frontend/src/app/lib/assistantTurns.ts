@@ -47,9 +47,30 @@ function notify(chatId: string, change: RegistryChange, turn: TurnRecord) {
   for (const listener of listeners) listener(chatId, change, turn);
 }
 
-/** Whether an answer is being written in any chat this page has open. */
+// Every answer being written, including a new chat's first, which has no
+// chat id (and so no place in `turns`) until the server names the chat.
+const writing = new Set<TurnRecord>();
+const writingListeners = new Set<() => void>();
+
+function setWriting(record: TurnRecord, on: boolean) {
+  const before = writing.size > 0;
+  if (on) writing.add(record);
+  else writing.delete(record);
+  if (before === writing.size > 0) return;
+  for (const listener of [...writingListeners]) listener();
+}
+
+/** Whether an answer is being written anywhere on this page. */
 export function hasAnyAssistantTurn(): boolean {
-  return turns.size > 0;
+  return writing.size > 0;
+}
+
+/** Runs `listener` when `hasAnyAssistantTurn` changes. */
+export function subscribeAnyAssistantTurn(listener: () => void) {
+  writingListeners.add(listener);
+  return () => {
+    writingListeners.delete(listener);
+  };
 }
 
 export function hasAssistantTurn(chatId?: string): boolean {
@@ -122,6 +143,7 @@ export function beginAssistantTurn(
     turns.set(id, current);
     notify(id, "begin", record);
   };
+  setWriting(record, true);
   if (initialChatId) identify(initialChatId);
   return {
     turn: record as LiveAssistantTurn,
@@ -146,6 +168,7 @@ export function beginAssistantTurn(
       record.loadingCitations = false;
       publish();
       remove();
+      setWriting(record, false);
       resolve();
     },
   };
