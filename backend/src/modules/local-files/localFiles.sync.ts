@@ -664,9 +664,10 @@ export type MoveResult =
   /**
    * `left`: files that stayed in the old folder because they were in use
    * while it was cleared (moved to another disk). Each may say more there
-   * than its copy in the new folder does; Mike reads the new folder.
+   * than its copy in the new folder does; Mike reads the new folder. Null
+   * when the old folder could not be cleared and what is left is not known.
    */
-  | { ok: true; folder: string; left: number }
+  | { ok: true; folder: string; left: number | null }
   | { ok: false; reason: "not_running" | "same" | "inside" | "not_empty" | "failed" };
 
 /**
@@ -711,7 +712,8 @@ async function moveNow(current: State, from: string, to: string): Promise<MoveRe
   // like any other.
   current.leftOriginals.clear();
   const moved = (async () => {
-    let left = 0;
+    // How many files stayed at the old place; null when that is not known.
+    let left: number | null = 0;
     try {
       await fs.mkdir(path.dirname(to), { recursive: true });
       // Remove the empty folder, and nothing else: one filled since the
@@ -728,11 +730,13 @@ async function moveNow(current: State, from: string, to: string): Promise<MoveRe
         // Everything is at the new place now. Whatever cannot be removed from
         // the old one is a copy left behind, not a reason to call the move
         // failed and go on reading a folder that is half gone.
+        // The old place could not be cleared, or not all of it: how much of
+        // it is still there is not known, and the person is told that.
         left = await removeCopied(from, to, copied).catch((error) => {
           reportError(error, { tags: { operation: "local_files.move_cleanup" }, level: "warning" });
-          return 0;
+          return null;
         });
-        if (left > 0) {
+        if (left !== null && left > 0) {
           // Saved at the old place at the very moment it was being cleared:
           // kept there, not removed unread, and the person is told how many
           // (the answer below carries the count to the shell).

@@ -46,8 +46,11 @@ const exportsDir = (folder) => path.join(folder, "Exports");
 
 // What to say when the Mike folder was moved to another disk and some files
 // stayed in the old folder: they were in use while it was cleared, and may
-// say more there than their copies do. Null when none stayed.
+// say more there than their copies do. Null when none stayed. A `left` of
+// null is the backend saying it could not clear the old folder and does not
+// know how much of it is still there.
 function leftBehindNotice(left, from) {
+  if (left === null) return `Some files may still be in ${from}.`;
   if (!Number.isInteger(left) || left <= 0) return null;
   return left === 1
     ? `1 file was in use and stayed in ${from}.`

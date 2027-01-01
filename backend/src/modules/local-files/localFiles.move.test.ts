@@ -162,6 +162,47 @@ describe("moving the Mike folder to another disk", () => {
     }
   });
 
+  // The old folder could not be read to be cleared (a disk that went away
+  // once everything was copied). The move is done; how much is still at the
+  // old place is not known, and the answer says that and not "nothing".
+  it("says it does not know what stayed when the old folder could not be cleared", async () => {
+    const from = path.join(base, "home", "Mike");
+    await fs.mkdir(path.join(from, "Library"), { recursive: true });
+    await fs.writeFile(path.join(from, "Library", "Lease.pdf"), "the lease");
+    await fs.mkdir(path.join(base, "disk"));
+    vi.stubEnv("MIKE_LOCAL_FILES", "1");
+    vi.stubEnv("MIKE_FOLDER", from);
+    setMikeFolder(from);
+    const db = { from: () => ({ select: () => ({ order: () => ({ limit: async () => ({ data: [] }) }) }) }) };
+    const rename = fs.rename.bind(fs);
+    const readdir = fs.readdir.bind(fs) as (...args: unknown[]) => Promise<unknown>;
+    let listings = 0;
+    const spies = [
+      vi.spyOn(fs, "rename").mockImplementation(async (source, target) => {
+        if (String(source) === from) throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
+        return rename(source, target);
+      }),
+      // Everything under it is listed before and after the copy, and then
+      // once more to clear it: that third listing is the one that fails.
+      vi.spyOn(fs, "readdir").mockImplementation((async (...args: unknown[]) => {
+        const options = args[1] as { recursive?: boolean } | undefined;
+        if (String(args[0]) === from && options?.recursive && ++listings > 2) {
+          throw Object.assign(new Error("input/output error"), { code: "EIO" });
+        }
+        return readdir(...args);
+      }) as never),
+    ];
+    try {
+      startLocalFiles(() => db as never);
+      const to = path.join(base, "disk", "Mike");
+      expect(await moveMikeFolder(path.join(base, "disk"))).toEqual({ ok: true, folder: to, left: null });
+      expect(await fs.readFile(path.join(to, "Library", "Lease.pdf"), "utf8")).toBe("the lease");
+      expect(await fs.readFile(path.join(from, "Library", "Lease.pdf"), "utf8")).toBe("the lease");
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
   // A file that could not be taken from the old folder (open in another
   // program) stays there. The move is still done, and the answer says how
   // many stayed, so that the person can be told.

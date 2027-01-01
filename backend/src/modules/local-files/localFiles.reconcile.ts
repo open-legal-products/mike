@@ -120,8 +120,11 @@ type Stamp = { size: number; mtimeMs: number };
 const sameStamp = (a: Stamp | null, b: Stamp | null) =>
   Boolean(a && b) && a!.size === b!.size && a!.mtimeMs === b!.mtimeMs;
 
-/** The original of a copied file: the copy, and what each was when last looked at. */
-export type LeftOriginal = { target: string; source: Stamp; copy: Stamp };
+/**
+ * The original of a copied file: the copy, what each was when last looked
+ * at, and what was copied (null when that could not be read back).
+ */
+export type LeftOriginal = { target: string; source: Stamp; copy: Stamp; sha256: string | null };
 
 /**
  * Remove the original of a file that was copied to another disk, once the
@@ -137,7 +140,11 @@ export type LeftOriginal = { target: string; source: Stamp; copy: Stamp };
 export async function removeOriginal(from: string, left: LeftOriginal): Promise<"gone" | "left" | "kept"> {
   const seen = await fileStamp(from);
   if (!seen) return (await presence(from)) === "gone" ? "gone" : "left";
-  if (!sameStamp(seen, left.source)) {
+  // By what it says, not by its size and time: a save can leave both as
+  // they were (the same length, on a disk that keeps time to two seconds).
+  const says = await hashFile(from).catch(() => null);
+  if (!says) return "left";
+  if (says !== left.sha256) {
     if (!sameStamp(await fileStamp(left.target), left.copy)) return "kept";
     try {
       await fs.copyFile(from, left.target);
@@ -146,6 +153,9 @@ export async function removeOriginal(from: string, left: LeftOriginal): Promise<
     }
     left.source = seen;
     left.copy = (await fileStamp(left.target)) ?? left.copy;
+    left.sha256 = await hashFile(left.target).catch(() => null);
+    // Saved again while it was being copied: looked at again next time.
+    if (left.sha256 !== says) return "left";
   }
   // Looked at once more, as late as can be: still what was copied?
   if (!sameStamp(await fileStamp(from), seen)) return "left";
@@ -509,7 +519,12 @@ export async function reconcileFolder(
       }
       document.localPath = target;
       if (copied && stamp) {
-        const left: LeftOriginal = { target, source, copy: stamp };
+        const left: LeftOriginal = {
+          target,
+          source,
+          copy: stamp,
+          sha256: await hashFile(target).catch(() => null),
+        };
         const outcome = await removeOriginal(from, left);
         // Not removed now (open in another program): remembered, so that
         // the folder it is in does not take it for a new document, and

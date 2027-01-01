@@ -78,5 +78,7 @@ test("a move that left files in the old folder says how many, and where", () => 
   assert.equal(leftBehindNotice(1, from), `1 file was in use and stayed in ${from}.`);
   assert.equal(leftBehindNotice(3, from), `3 files were in use and stayed in ${from}.`);
   // Nothing stayed, or the answer did not say: nothing is said.
-  for (const none of [0, undefined, null, "2", -1, 1.5]) assert.equal(leftBehindNotice(none, from), null);
+  for (const none of [0, undefined, "2", -1, 1.5]) assert.equal(leftBehindNotice(none, from), null);
+  // The old folder could not be cleared, and how much is left is not known.
+  assert.equal(leftBehindNotice(null, from), `Some files may still be in ${from}.`);
 });

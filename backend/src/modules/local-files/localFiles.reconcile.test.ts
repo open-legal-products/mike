@@ -767,6 +767,27 @@ describe("a document that was moved to another folder in the app", () => {
       expect(store.documentRows.map((row) => row.id)).toEqual([id]);
     });
 
+    // The same, by a save that left the file's length and its time as they
+    // were (a disk that keeps time to two seconds): it is known by what it
+    // says, and is not removed unread.
+    it("takes across a save that changed neither the size nor the time", async () => {
+      const { file } = await movedInApp();
+      const before = await fs.stat(file);
+      const record = store.moveDocument.bind(store);
+      store.moveDocument = async (document, place) => {
+        await fs.writeFile(file, "THE LEASE");
+        await fs.utimes(file, before.atime, before.mtime);
+        return record(document, place);
+      };
+
+      const result = await look(root, store, { missing, graceMs: 2000, now, keptByMike: () => true });
+
+      expect(result.moved).toBe(1);
+      expect((await fs.stat(path.join(root, "Lease.pdf"))).size).toBe(before.size);
+      expect(await fs.readFile(path.join(root, "Lease.pdf"), "utf8")).toBe("THE LEASE");
+      expect(await fs.readdir(library)).toEqual([]);
+    });
+
     // Open in another program, which will not let it go: the original stays,
     // is not taken for a new document by the folder it is in, and is removed
     // when it can be.
