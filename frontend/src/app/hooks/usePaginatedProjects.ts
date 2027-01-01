@@ -8,7 +8,7 @@ import {
 } from "react";
 import type { Project } from "@/app/components/shared/types";
 import { listProjectIds, listProjectsPage } from "@/app/lib/mikeApi";
-import { appendUniqueRows, createRemovedRows, paginationError, splitOverfetchedPage } from "@/app/lib/paginatedRows";
+import { appendUniqueRows, createLocalChanges, paginationError, splitOverfetchedPage } from "@/app/lib/paginatedRows";
 import { reportFault } from "@/app/lib/userFacingError";
 import { subscribeOtherTabChanges } from "@/app/lib/crossTab";
 import { useWorkspaceParam } from "@/app/contexts/WorkspaceContext";
@@ -54,18 +54,18 @@ export function usePaginatedProjects(options: {
     } | null;
 }) {
     const [projects, setLoadedProjects] = useState<Project[]>([]);
-    // Rows the screen takes out itself, such as projects it is deleting: a
-    // read already on its way when one went must not bring it back.
-    const [removedRows] = useState(() => createRemovedRows<Project>());
+    // What the screen does to the rows itself, such as deleting or renaming
+    // a project: a read already on its way then must not undo it.
+    const [localChanges] = useState(() => createLocalChanges<Project>());
     const setProjects = useCallback<Dispatch<SetStateAction<Project[]>>>(
         (update) =>
             setLoadedProjects((current) => {
                 const next =
                     typeof update === "function" ? update(current) : update;
-                removedRows.track(current, next);
+                localChanges.track(current, next);
                 return next;
             }),
-        [removedRows],
+        [localChanges],
     );
     const [loading, setLoading] = useState(true);
     const [loadingMore, setLoadingMore] = useState(false);
@@ -169,6 +169,7 @@ export function usePaginatedProjects(options: {
         const pageCount = retainRows ? loadedPagesRef.current : 1;
         const requestVersion = ++requestVersionRef.current;
         refreshingRef.current = true;
+        localChanges.readBegins();
         const controller = new AbortController();
         loadMoreControllerRef.current?.abort();
         loadMoreControllerRef.current = null;
@@ -176,7 +177,7 @@ export function usePaginatedProjects(options: {
         if (!retainRows) {
             loadedQueryRef.current = null;
             loadedPagesRef.current = 1;
-            removedRows.clear();
+            localChanges.clear();
             setLoadedProjects([]);
             setHasMore(true);
             setError(null);
@@ -211,7 +212,7 @@ export function usePaginatedProjects(options: {
             }
             loadedQueryRef.current = requestKey;
             loadedPagesRef.current = pages;
-            setLoadedProjects(removedRows.without(refreshed));
+            setLoadedProjects(localChanges.apply(refreshed));
             setHasMore(more);
         })()
             .catch((error) => {
@@ -245,7 +246,7 @@ export function usePaginatedProjects(options: {
             loadMoreControllerRef.current?.abort();
         };
     }, [
-        removedRows,
+        localChanges,
         retryVersion,
         scope,
         practiceFilter,
@@ -285,7 +286,7 @@ export function usePaginatedProjects(options: {
 
       const nextPage = splitOverfetchedPage(rows, PAGE_SIZE);
             loadedPagesRef.current += 1;
-      setLoadedProjects((current) => appendUniqueRows(current, removedRows.without(nextPage.rows)));
+      setLoadedProjects((current) => appendUniqueRows(current, localChanges.apply(nextPage.rows)));
             setHasMore(nextPage.hasMore);
         } catch (error) {
             if (
@@ -306,7 +307,7 @@ export function usePaginatedProjects(options: {
             }
         }
     }, [
-        removedRows,
+        localChanges,
         hasMore,
         loading,
         projects.length,

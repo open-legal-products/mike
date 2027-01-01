@@ -11,6 +11,20 @@ import { reportError } from "@/app/lib/errorReporting";
 import { listProjectIds, listProjectsPage } from "@/app/lib/mikeApi";
 import { usePaginatedProjects } from "./usePaginatedProjects";
 
+// The real channel between tabs, with the listeners kept so a test can say
+// exactly when an announcement arrives.
+const otherTabListeners = vi.hoisted(() => [] as (() => void)[]);
+vi.mock("@/app/lib/crossTab", async (original) => {
+    const real = await original<typeof import("@/app/lib/crossTab")>();
+    return {
+        ...real,
+        subscribeOtherTabChanges: (...args: Parameters<typeof real.subscribeOtherTabChanges>) => {
+            otherTabListeners.push(args[1]);
+            return real.subscribeOtherTabChanges(...args);
+        },
+    };
+});
+
 vi.mock("@/app/lib/errorReporting", async (original) => ({
     ...(await original<typeof import("@/app/lib/errorReporting")>()),
     reportError: vi.fn(),
@@ -218,6 +232,35 @@ describe("usePaginatedProjects and the app's other tabs", () => {
         expect(result.current.projects.map((row) => row.id)).toContain("row-3");
     });
 
+    it("keeps a project renamed here while that read was on its way", async () => {
+        const { result } = renderList();
+        await waitFor(() => expect(result.current.projects).toHaveLength(30));
+        const beforeRename = rows.slice(0, 31);
+
+        // The read starts, the project is renamed here and saved, and then
+        // the read answers with the list as it was before.
+        listProjectsPageMock.mockClear();
+        const answer = holdNextRead();
+        announceFromAnotherTab();
+        await waitFor(() => expect(listProjectsPageMock).toHaveBeenCalledTimes(1));
+        act(() => {
+            result.current.setProjects((current) =>
+                current.map((candidate) =>
+                    candidate.id === "row-3" ? { ...candidate, name: "Renamed here" } : candidate,
+                ),
+            );
+        });
+        await act(async () => answer(beforeRename));
+
+        expect(result.current.projects).toHaveLength(30);
+        expect(result.current.projects[3]).toMatchObject({ id: "row-3", name: "Renamed here" });
+
+        // A read that begins after the rename has the server's word on it.
+        rows = rows.map((row) => (row.id === "row-3" ? { ...row, name: "Renamed elsewhere since" } : row));
+        announceFromAnotherTab();
+        await waitFor(() => expect(result.current.projects[3]?.name).toBe("Renamed elsewhere since"));
+    });
+
     it("holds the next page until that read has landed", async () => {
         const { result } = renderList();
         await waitFor(() => expect(result.current.projects).toHaveLength(30));
@@ -253,8 +296,10 @@ describe("usePaginatedProjects and the app's other tabs", () => {
         // The announcement and a new search arrive together: the rows of
         // the old search are not kept for the new one.
         const before = seen.length;
-        announceFromAnotherTab();
-        rerender({ search: "lease" });
+        act(() => {
+            otherTabListeners.at(-1)?.();
+            rerender({ search: "lease" });
+        });
         await waitFor(() => expect(seen.slice(before)).toContain(0));
         await waitFor(() => expect(result.current.loading).toBe(false));
         expect(result.current.projects).toHaveLength(30);
