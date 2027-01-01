@@ -27,19 +27,30 @@ const { pageBounds } = require("./layout");
  * @param {(title: string) => boolean} options.confirmLeave
  *   a page has work that is not saved; true when the person lets it go
  */
-// How long a page is given to answer before it is closed regardless: one
-// that has stopped responding would otherwise keep its tab open for good.
-const UNLOAD_WAIT_MS = 3_000;
+// How long a page is given to say whether it has unsaved work: one that has
+// stopped responding would otherwise keep its tab, and the window, open for
+// good.
+const UNSAVED_WAIT_MS = 3_000;
+
+// Asks a page whether it has work that is not saved, without unloading it:
+// the event a browser sends a page before it unloads it, answered the same
+// ways. A page that is kept is left exactly as it was, and so is every
+// other page, whatever they hold that no page would warn about.
+const HAS_UNSAVED_WORK = `(() => {
+  const event = document.createEvent("BeforeUnloadEvent");
+  event.initEvent("beforeunload", false, true);
+  window.dispatchEvent(event);
+  return event.defaultPrevented || (typeof event.returnValue === "string" && event.returnValue !== "");
+})()`;
 
 function createTabHost({ win, preload, origin, homePath, configure, onChange, onEmpty, onLoadFailed, confirmLeave }) {
   let state = model.createTabs();
   let hidden = false;
-  // id -> { view, pending, tried, unloading, left, contentStart, dark, pageReports }
+  // id -> { view, pending, tried, contentStart, dark, pageReports }
   // `pending` is the address (and history) a tab has yet to load. Tabs brought
   // back at launch load when they are first opened, not all at once, and have
   // no view until then. `tried` is the history a tab is being brought back
-  // with; `unloading` is a close that waits on the page, and `left` the
-  // history the page had when it was asked to go.
+  // with.
   const records = new Map();
 
   const isHttp = (url) => /^https?:\/\//i.test(url);
@@ -68,7 +79,7 @@ function createTabHost({ win, preload, origin, homePath, configure, onChange, on
     if (record.pending?.history || !record.view) return record.pending?.history ?? null;
     // A closed page's view no longer has one.
     const contents = record.view.webContents;
-    if (!contents || contents.isDestroyed()) return record.left;
+    if (!contents || contents.isDestroyed()) return null;
     const history = contents.navigationHistory;
     return {
       entries: history.getAllEntries().map(({ url, title }) => ({ url, title })),
@@ -139,18 +150,13 @@ function createTabHost({ win, preload, origin, homePath, configure, onChange, on
       if (isHttp(failedUrl) && inWorkspace(failedUrl)) record.pending = { url: failedUrl, history };
       onLoadFailed(id);
     });
-    // The page is about to be unloaded (its tab or the window closed, or it
-    // is loading something else) and says it has work that is not saved.
-    // The person decides.
+    // The page is about to load something else, or be reloaded, and says it
+    // has work that is not saved. The person decides. (A tab or the window
+    // closing asks through mayLeave, before any page is unloaded.)
     contents.on("will-prevent-unload", (event) => {
       const tab = state.tabs.find((candidate) => candidate.id === id);
-      if (confirmLeave(tab?.title ?? "")) {
-        event.preventDefault();
-        return;
-      }
-      record.unloading?.settle(false);
+      if (confirmLeave(tab?.title ?? "")) event.preventDefault();
     });
-    contents.once("destroyed", () => record.unloading?.settle(true));
     win.contentView.addChildView(view);
   }
 
@@ -161,43 +167,44 @@ function createTabHost({ win, preload, origin, homePath, configure, onChange, on
       pending: { url, history },
       restoring: false,
       tried: null,
-      unloading: null,
-      left: null,
       contentStart: 0,
       dark: null,
       pageReports: false,
     });
   }
 
+  async function hasUnsavedWork(contents) {
+    // A page that has crashed, or has yet to load, holds nothing.
+    if (contents.isDestroyed() || contents.isCrashed() || contents.isLoadingMainFrame()) return false;
+    let timer;
+    try {
+      return await Promise.race([
+        contents.executeJavaScript(HAS_UNSAVED_WORK).then(Boolean),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, UNSAVED_WAIT_MS, false);
+        }),
+      ]);
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /**
-   * Unloads a tab's page as a browser would: the page may say it has work
-   * that is not saved, and then the person decides. Resolves true once the
-   * page is gone, false when it was kept.
+   * Whether a tab's page may be closed: yes, unless it has work that is not
+   * saved and the person keeps it. Nothing is unloaded here. The tab is
+   * brought forward before the person is asked, so they see what about.
    */
-  function unload(id) {
+  async function mayLeave(id) {
     const record = records.get(id);
     const contents = record?.view?.webContents;
-    if (!contents || contents.isDestroyed()) return Promise.resolve(true);
-    if (record.unloading) return record.unloading.promise;
-    record.left = historyOf(id);
-    let resolve;
-    const promise = new Promise((done) => {
-      resolve = done;
-    });
-    const timer = setTimeout(() => {
-      if (!contents.isDestroyed()) contents.close();
-    }, UNLOAD_WAIT_MS);
-    record.unloading = {
-      promise,
-      settle(gone) {
-        clearTimeout(timer);
-        record.unloading = null;
-        resolve(gone);
-      },
-    };
-    if (contents.isCrashed()) contents.close();
-    else contents.close({ waitForBeforeUnload: true });
-    return promise;
+    if (!contents) return true;
+    if (!(await hasUnsavedWork(contents))) return true;
+    if (records.get(id) !== record || win.isDestroyed()) return true;
+    activate(id);
+    const tab = state.tabs.find((candidate) => candidate.id === id);
+    return confirmLeave(tab?.title ?? "");
   }
 
   function open({ url = new URL(homePath, origin()).href, title, icon, history = null, beside = null, background = false } = {}) {
@@ -233,11 +240,15 @@ function createTabHost({ win, preload, origin, homePath, configure, onChange, on
   function close(id) {
     const record = records.get(id);
     if (!record || closing.has(id)) return;
-    const history = historyOf(id);
     closing.add(id);
-    void unload(id).then((gone) => {
-      closing.delete(id);
-      if (gone && records.get(id) === record) closed(id, history);
+    void mayLeave(id).then((leave) => {
+      // The tab counts as closing until it is gone, so that closeFront,
+      // asked again meanwhile, does not pick it a second time.
+      try {
+        if (leave && records.get(id) === record) closed(id, historyOf(id));
+      } finally {
+        closing.delete(id);
+      }
     });
   }
 
@@ -273,7 +284,7 @@ function createTabHost({ win, preload, origin, homePath, configure, onChange, on
   }
 
   function reopen() {
-    const next = model.reopenTab(state);
+    const next = model.reopenTab(state, session.MAX_TABS);
     if (next.id === null) return null;
     state = next.state;
     const tab = state.tabs.find((candidate) => candidate.id === next.id);
@@ -393,34 +404,19 @@ function createTabHost({ win, preload, origin, homePath, configure, onChange, on
   }
 
   /**
-   * Before the window goes, every open page is unloaded as a browser would
-   * unload it. The first page the person keeps keeps the window: false, and
-   * the pages already unloaded load again when their tabs are next opened.
-   * The tabs themselves stay as they are, to be brought back at the next
-   * launch.
+   * Before the window goes, every page is asked whether it may: false as
+   * soon as the person keeps one. No page is unloaded until all of them may
+   * go, so keeping the window keeps every page as it was. A tab opened
+   * while the others were being asked is asked too.
    */
   async function leaveAll() {
-    const gone = [];
-    for (const { id, url } of [...state.tabs]) {
-      const record = records.get(id);
-      if (!record?.view) continue;
-      if (await unload(id)) {
-        gone.push({ record, url });
-        continue;
-      }
-      for (const left of gone) {
-        if (!win.isDestroyed()) win.contentView.removeChildView(left.record.view);
-        left.record.view = null;
-        left.record.pending = { url: left.url, history: left.record.left };
-        left.record.pageReports = false;
-      }
-      ensureLoaded(state.activeId);
-      layoutViews();
-      focus();
-      onChange();
-      return false;
+    const asked = new Set();
+    for (;;) {
+      const next = state.tabs.find((tab) => !asked.has(tab.id));
+      if (!next) return true;
+      asked.add(next.id);
+      if (!(await mayLeave(next.id))) return false;
     }
-    return true;
   }
 
   return {

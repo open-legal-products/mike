@@ -24,7 +24,7 @@ import {
     listChats,
     renameChat,
 } from "@/app/lib/mikeApi";
-import { notifyError } from "@/app/lib/userFacingError";
+import { notifyError, reportFault } from "@/app/lib/userFacingError";
 import type { Chat, Message } from "@/app/components/shared/types";
 import type { ProjectRole } from "@/app/lib/permissions";
 import { subscribeAssistantTurns } from "@/app/lib/assistantTurns";
@@ -143,6 +143,8 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
         [],
     );
     const loadedChatCountRef = useRef<number | null>(null);
+    // Another tab's change arrived before the first read of the list did.
+    const refreshPendingRef = useRef(false);
     useEffect(() => {
         loadedChatCountRef.current = chats ? chats.length : null;
     }, [chats]);
@@ -188,6 +190,7 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
         if (loadedScopeRef.current !== scopeKey) {
             loadedScopeRef.current = scopeKey;
             ++scopeVersionRef.current;
+            refreshPendingRef.current = false;
             setChats(null);
             setHasMoreChats(false);
             nextChatCursorRef.current = null;
@@ -205,8 +208,13 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
     const refreshChats = useCallback(async () => {
         if (loadedScopeRef.current !== scopeKey || activeIdentity.current !== identity) return;
         const loaded = loadedChatCountRef.current;
-        // The first read is still on its way, and will have the change.
-        if (!user || loaded === null) return;
+        if (!user) return;
+        // The first read is still on its way and may have been answered
+        // before the change was made: the list is read again once it lands.
+        if (loaded === null) {
+            refreshPendingRef.current = true;
+            return;
+        }
         const request = ++chatsRequestRef.current;
         loadingMoreChatsRef.current = false;
         setLoadingMoreChats(false);
@@ -221,11 +229,19 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
             setChats(sortChatsByActivity(withoutDeleted(page)));
             nextChatCursorRef.current = cursorFor(page.at(-1));
             setHasMoreChats(data.length > wanted);
-        } catch {
+        } catch (error) {
+            if (request !== chatsRequestRef.current || activeIdentity.current !== identity) return;
             // The list on screen stays as it is; the other tab's change
-            // shows at the next read that succeeds.
+            // shows at the next read that succeeds. Nothing is shown, so a
+            // fault nobody else reported is reported here.
+            reportFault(error, { operation: "chat.history" });
         }
     }, [user, workspace, scopeKey, identity, withoutDeleted]);
+    useEffect(() => {
+        if (chats === null || !refreshPendingRef.current) return;
+        refreshPendingRef.current = false;
+        void refreshChats();
+    }, [chats, refreshChats]);
     useEffect(
         () => subscribeOtherTabChanges("chat", () => void refreshChats()),
         [refreshChats],

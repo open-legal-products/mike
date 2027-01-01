@@ -8,7 +8,8 @@ import {
 } from "react";
 import type { Project } from "@/app/components/shared/types";
 import { listProjectIds, listProjectsPage } from "@/app/lib/mikeApi";
-import { appendUniqueRows, paginationError, splitOverfetchedPage } from "@/app/lib/paginatedRows";
+import { appendUniqueRows, createRemovedRows, paginationError, splitOverfetchedPage } from "@/app/lib/paginatedRows";
+import { reportFault } from "@/app/lib/userFacingError";
 import { subscribeOtherTabChanges } from "@/app/lib/crossTab";
 import { useWorkspaceParam } from "@/app/contexts/WorkspaceContext";
 
@@ -52,7 +53,20 @@ export function usePaginatedProjects(options: {
         direction: ProjectSortDirection;
     } | null;
 }) {
-    const [projects, setProjects] = useState<Project[]>([]);
+    const [projects, setLoadedProjects] = useState<Project[]>([]);
+    // Rows the screen takes out itself, such as projects it is deleting: a
+    // read already on its way when one went must not bring it back.
+    const [removedRows] = useState(() => createRemovedRows<Project>());
+    const setProjects = useCallback<Dispatch<SetStateAction<Project[]>>>(
+        (update) =>
+            setLoadedProjects((current) => {
+                const next =
+                    typeof update === "function" ? update(current) : update;
+                removedRows.track(current, next);
+                return next;
+            }),
+        [removedRows],
+    );
     const [loading, setLoading] = useState(true);
     const [loadingMore, setLoadingMore] = useState(false);
     const [hasMore, setHasMore] = useState(true);
@@ -73,6 +87,9 @@ export function usePaginatedProjects(options: {
     const quietRefreshRef = useRef(false);
     const loadedQueryRef = useRef<string | null>(null);
     const loadedPagesRef = useRef(1);
+    // True while that read is on its way: the next page waits for it, as it
+    // would be added to rows the read is about to replace.
+    const refreshingRef = useRef(false);
     useEffect(
         () =>
             subscribeOtherTabChanges("projects", () => {
@@ -151,6 +168,7 @@ export function usePaginatedProjects(options: {
         quietRefreshRef.current = false;
         const pageCount = retainRows ? loadedPagesRef.current : 1;
         const requestVersion = ++requestVersionRef.current;
+        refreshingRef.current = true;
         const controller = new AbortController();
         loadMoreControllerRef.current?.abort();
         loadMoreControllerRef.current = null;
@@ -158,7 +176,8 @@ export function usePaginatedProjects(options: {
         if (!retainRows) {
             loadedQueryRef.current = null;
             loadedPagesRef.current = 1;
-            setProjects([]);
+            removedRows.clear();
+            setLoadedProjects([]);
             setHasMore(true);
             setError(null);
             setLoading(true);
@@ -192,7 +211,7 @@ export function usePaginatedProjects(options: {
             }
             loadedQueryRef.current = requestKey;
             loadedPagesRef.current = pages;
-            setProjects(refreshed);
+            setLoadedProjects(removedRows.without(refreshed));
             setHasMore(more);
         })()
             .catch((error) => {
@@ -202,8 +221,12 @@ export function usePaginatedProjects(options: {
                 )
                     return;
                 // The rows on screen stay as they were: the other tab's
-                // change shows at the next read that succeeds.
-                if (retainRows) return;
+                // change shows at the next read that succeeds. Nothing is
+                // shown, so a fault nobody else reported is reported here.
+                if (retainRows) {
+                    reportFault(error, { operation: "projects.list" });
+                    return;
+                }
                 console.error("[projects] failed to load", error);
         setError(paginationError(error, "Unable to load projects"));
                 setHasMore(false);
@@ -212,14 +235,17 @@ export function usePaginatedProjects(options: {
                 if (
                     !controller.signal.aborted &&
                     requestVersion === requestVersionRef.current
-                )
+                ) {
+                    refreshingRef.current = false;
                     setLoading(false);
+                }
             });
         return () => {
             controller.abort();
             loadMoreControllerRef.current?.abort();
         };
     }, [
+        removedRows,
         retryVersion,
         scope,
         practiceFilter,
@@ -231,7 +257,7 @@ export function usePaginatedProjects(options: {
     ]);
 
     const loadMore = useCallback(async () => {
-        if (loading || loadingMoreRef.current || !hasMore) return;
+        if (loading || refreshingRef.current || loadingMoreRef.current || !hasMore) return;
 
         const requestVersion = requestVersionRef.current;
         const offset = projects.length;
@@ -259,7 +285,7 @@ export function usePaginatedProjects(options: {
 
       const nextPage = splitOverfetchedPage(rows, PAGE_SIZE);
             loadedPagesRef.current += 1;
-      setProjects((current) => appendUniqueRows(current, nextPage.rows));
+      setLoadedProjects((current) => appendUniqueRows(current, removedRows.without(nextPage.rows)));
             setHasMore(nextPage.hasMore);
         } catch (error) {
             if (
@@ -280,6 +306,7 @@ export function usePaginatedProjects(options: {
             }
         }
     }, [
+        removedRows,
         hasMore,
         loading,
         projects.length,

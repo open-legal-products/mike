@@ -121,8 +121,9 @@ export function AssistantChatPane({
     const [chatLoading, setChatLoading] = useState<boolean>(!startsFresh);
     const [chat, setChat] = useState<Chat | null>(null);
     // The chat list names a chat's tab, but holds only its newest chats:
-    // an older chat opened directly is named from the chat itself.
-    useDesktopTabName(chat?.title);
+    // an older chat opened directly is named from the chat itself. A chat
+    // beside a document names nothing: the tab is the document's.
+    useDesktopTabName(isSideChat ? null : chat?.title);
     const [chatModel, setChatModel] = useState<string | null | undefined>(
         initialMessages.length > 0
             ? (initialMessages[0]?.model ?? null)
