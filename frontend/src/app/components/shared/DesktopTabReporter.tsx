@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { useChatHistoryContext } from "@/app/contexts/ChatHistoryContext";
 import {
     hasAnyAssistantTurn,
-    subscribeAssistantTurns,
+    subscribeAnyAssistantTurn,
 } from "@/app/lib/assistantTurns";
 import {
     chatIdOfPath,
@@ -36,7 +36,9 @@ export function DesktopTabReporter() {
     const chatTitle = chatId
         ? (chats?.find((chat) => chat.id === chatId)?.title ?? null)
         : null;
-    const title = chatId ? (chatTitle ?? sectionTitle) : (pageName ?? sectionTitle);
+    // A chat's name comes from the chat list, which hears of a rename at
+    // once; a chat too old to be in the list is named by its own page.
+    const title = (chatId ? chatTitle : null) ?? pageName ?? sectionTitle;
 
     useEffect(() => {
         desktopBridge()?.updateTab?.({ title, icon });
@@ -49,7 +51,7 @@ export function DesktopTabReporter() {
 
         const reportBusy = () => update({ busy: hasAnyAssistantTurn() });
         reportBusy();
-        const stopTurns = subscribeAssistantTurns(reportBusy);
+        const stopTurns = subscribeAnyAssistantTurn(reportBusy);
 
         const root = document.documentElement;
         const reportDark = () => update({ dark: root.classList.contains("dark") });
@@ -76,6 +78,9 @@ export function DesktopTabReporter() {
 
         return () => {
             stopTurns();
+            // Nobody is left to say when the answer finishes (signing out
+            // removes this reporter), so the tab must not keep its spinner.
+            update({ busy: false });
             theme.disconnect();
             window.removeEventListener("resize", reportStart);
             size?.disconnect();

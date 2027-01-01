@@ -6,6 +6,7 @@ import {
     getDesktopTabName,
     offerDesktopTabName,
     openedInNewTab,
+    opensTabs,
     subscribeDesktopTabName,
 } from "./desktopTab";
 
@@ -105,6 +106,15 @@ describe("a click that asks for a new tab", () => {
         expect(openedInNewTab(click({ ctrlKey: true }), "/projects")).toBe(false);
         expect(openedInNewTab(click({ metaKey: true }), "/projects")).toBe(true);
         expect(openTab).toHaveBeenCalledExactlyOnceWith("/projects", { background: true });
+    });
+
+    it("opens tabs of its own in the desktop app only", () => {
+        delete window.mikeDesktop;
+        expect(opensTabs()).toBe(false);
+        window.mikeDesktop = { platform: "darwin" };
+        expect(opensTabs()).toBe(false);
+        window.mikeDesktop = { platform: "darwin", openTab: vi.fn() };
+        expect(opensTabs()).toBe(true);
     });
 
     it("uses Control on Windows, and the middle button anywhere", () => {

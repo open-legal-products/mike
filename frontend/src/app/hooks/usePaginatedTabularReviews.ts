@@ -10,6 +10,7 @@ import type { TabularReview } from "@/app/components/shared/types";
 import { listTabularReviewIds, listTabularReviews } from "@/app/lib/mikeApi";
 import { appendUniqueRows, paginationError, splitOverfetchedPage } from "@/app/lib/paginatedRows";
 import { useWorkspaceParam } from "@/app/contexts/WorkspaceContext";
+import { subscribeOtherTabChanges } from "@/app/lib/crossTab";
 
 export type TabularReviewSortKey = "name" | "columns" | "documents" | "created" | "updated";
 export type TabularReviewSortDirection = "asc" | "desc";
@@ -53,6 +54,17 @@ export function usePaginatedTabularReviews(options: {
     const loadedQueryRef = useRef<string | null>(null);
     const loadedPagesRef = useRef(1);
     const refreshingRef = useRef(false);
+    // A change made in another tab of the app reads the rows on screen again
+    // in place, whether or not this list retains its rows on other refreshes.
+    const quietRefreshRef = useRef(false);
+    useEffect(
+        () =>
+            subscribeOtherTabChanges("tabular-review", () => {
+                quietRefreshRef.current = true;
+                setRetryVersion((current) => current + 1);
+            }),
+        [],
+    );
 
     const { projectId, search, selectionKey, scope = "all", sort, includeStatus, retainOnRefresh = false } = options;
     const ownerUserId = options.ownerUserId ?? undefined;
@@ -113,7 +125,10 @@ export function usePaginatedTabularReviews(options: {
         const requestKey = JSON.stringify([
             projectId, search, workspace, scope, ownerUserId, sortKey, sortDirection, includeStatus,
         ]);
-        const retainRows = retainOnRefresh && loadedQueryRef.current === requestKey;
+        const retainRows =
+            (retainOnRefresh || quietRefreshRef.current) &&
+            loadedQueryRef.current === requestKey;
+        quietRefreshRef.current = false;
         const pageCount = retainRows ? loadedPagesRef.current : 1;
         const requestVersion = ++requestVersionRef.current;
         refreshingRef.current = true;

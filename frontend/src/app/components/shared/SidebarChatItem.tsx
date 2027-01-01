@@ -21,6 +21,7 @@ import { useChatHistoryContext } from "@/app/contexts/ChatHistoryContext";
 import { RenameModal } from "@/app/components/modals/RenameModal";
 import { LeaveChatPopup } from "@/app/components/assistant/LeaveChatPopup";
 import { WarningPopup } from "@/app/components/popups/WarningPopup";
+import { opensTabs } from "@/app/lib/desktopTab";
 import { can, roleFrom } from "@/app/lib/permissions";
 import { userFacingApiError } from "@/app/lib/userFacingError";
 import type { Chat } from "@/app/components/shared/types";
@@ -165,7 +166,7 @@ export function SidebarChatItem({
                     type="button"
                     onClick={onSelect}
                     onAuxClick={(event) => {
-                        if (event.button === 1) onSelect(event);
+                        if (event.button === 1 && opensTabs()) onSelect(event);
                     }}
                     {...slideHandlers}
                     // The row owns the hover fill, so it draws the ring.
