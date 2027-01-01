@@ -28,7 +28,7 @@ const {
 const { loadOrCreateSecrets } = require("./secrets");
 const { localEnvironment } = require("./environment");
 const { installBundledSkills } = require("./skills");
-const { startPostgres, stopPostgresAndWait, postmasterPid, processAlive } = require("./postgres");
+const { startPostgres, stopPostgresAndWait, postmasterPid, postmasterStarted, processAlive } = require("./postgres");
 const { listenerPids, processBegan, BEGAN_SLACK_MS } = require("./processes");
 
 const children = []; // [{name, proc}] in boot order
@@ -320,9 +320,12 @@ function stopPostgres(proc) {
 // Only one copy of the app runs, so a Postgres still serving this
 // installation's data when the app starts is one a crash or a forced quit
 // left behind: it is asked to stop, and the start goes on. A pid file alone,
-// with nothing behind it, would only block the start, and is removed. The
-// port is checked as well as the process, so that an unrelated program which
-// has since been given the same process id is left alone.
+// with nothing behind it, would only block the start, and is removed.
+// pg_ctl signals whatever process the file names, so it is asked only when
+// that process is the server that wrote the file: the one the system names
+// as the port's listener, begun no later than the file says its server
+// started. An unrelated program which has since been given the same process
+// id is left alone, and the check of the ports says what is in the way.
 async function stopPostgresLeftBehind(paths, dirs) {
   const pid = postmasterPid(dirs.pgdata);
   if (pid === null) return;
@@ -331,6 +334,11 @@ async function stopPostgresLeftBehind(paths, dirs) {
     return;
   }
   if (!(await portTaken(PORTS.postgres))) return;
+  if (!listenerPids(PORTS.postgres)?.has(pid)) return;
+  const began = processBegan(pid);
+  const started = postmasterStarted(dirs.pgdata);
+  // The file keeps whole seconds.
+  if (began === null || started === null || began > started + 1_000 + BEGAN_SLACK_MS) return;
   stopPostgresAndWait({
     pgCtl: pgProgram(paths, "pg_ctl"),
     pgdata: dirs.pgdata,
