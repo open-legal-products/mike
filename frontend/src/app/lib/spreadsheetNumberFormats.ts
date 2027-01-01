@@ -7,7 +7,13 @@ type NumberFormatter = {
 };
 export type ParsedCell = { v?: unknown; m?: unknown; ct?: { fa?: string; t?: string } };
 
-/** Whether the workbook counts dates from 1904, or null if that can't be read. */
+/** Days between Excel's 1900 and 1904 date systems. */
+const DAYS_FROM_1900_TO_1904 = 1462;
+
+/**
+ * Whether the workbook counts dates from 1904, as early Excel for Mac did,
+ * instead of 1900. Null if that can't be read.
+ */
 export async function readUses1904Dates(bytes: ArrayBuffer): Promise<boolean | null> {
     try {
         const zip = await JSZip.loadAsync(bytes);
@@ -68,7 +74,7 @@ function displayText(
         return formatter.update(dateFormat, isUnderOneDay ? value + 1 : value);
     }
     if (uses1904 === null) return null;
-    return formatter.update(dateFormat, uses1904 ? value + 1462 : value);
+    return formatter.update(dateFormat, uses1904 ? value + DAYS_FROM_1900_TO_1904 : value);
 }
 
 /**
