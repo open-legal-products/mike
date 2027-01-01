@@ -101,6 +101,9 @@ the backend's `local-files` module keeps documents as files:
   The folder is renamed when the project is.
 - `<Mike folder>/Exports`: downloads.
 
+The backend can also record a folder elsewhere as a project's folder; it never
+renames or moves such a folder.
+
 The module watches these folders and also re-reads them at least once a
 minute. The file decides what a document says and whether it exists; the app
 decides what it was just asked to do (add, rename, move). A file that

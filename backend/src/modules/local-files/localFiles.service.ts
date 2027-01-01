@@ -8,6 +8,7 @@ export {
   noteAppChange,
   localFilesRevisions,
   moveMikeFolder,
+  relocateProjectFolder,
 } from "./localFiles.sync";
 
 export {
@@ -15,6 +16,7 @@ export {
   getDocumentPath,
   getFolderPath,
   getProjectFolder,
+  summarizeFolder,
 } from "./localFiles.info";
 
 export { localFilesEnabled } from "./localFiles.paths";

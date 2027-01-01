@@ -4,7 +4,7 @@
 // to be shown or binned. main.js accepts each only from the web app's own
 // origin.
 
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("mikeDesktop", {
   platform: process.platform,
@@ -27,6 +27,16 @@ contextBridge.exposeInMainWorld("mikeDesktop", {
     trashProjectFolder: (projectId) => ipcRenderer.invoke("mike:files-trash-project", projectId),
     // Open "mike", "library", "exports" or { project: id } in Finder or Explorer.
     open: (target) => ipcRenderer.invoke("mike:files-open", target),
+    // Ask the person for a folder; resolves its path, or null.
+    chooseFolder: () => ipcRenderer.invoke("mike:files-choose-folder"),
+    // Where a dropped file or folder is on this computer, or "".
+    pathFor: (file) => {
+      try {
+        return webUtils.getPathForFile(file);
+      } catch {
+        return "";
+      }
+    },
   },
 });
 

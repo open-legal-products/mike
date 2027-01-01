@@ -25727,6 +25727,15 @@ create index if not exists idx_documents_local_path
   on public.documents(local_path)
   where local_path is not null;
 
+-- backend/migrations/20261231_02_local_edit_base.sql
+-- Migration date: 2026-12-31
+-- In the desktop app an edit the assistant proposes is applied, when the
+-- person accepts it, to the document's own file. This is the hash that file
+-- had when the proposal was made (and after each accepted change since), so
+-- that a file changed in another program meanwhile is never overwritten.
+-- Null when nothing is proposed.
+alter table public.documents add column if not exists local_edit_base_sha256 text;
+
 insert into public.schema_migrations (filename) values
   ('20260419_tabular_chat_jsonb.sql'),
   ('20260421_01_docx_editing.sql'),
@@ -25966,5 +25975,6 @@ insert into public.schema_migrations (filename) values
   ('20261229_24_authz_finalize.sql'),
   ('20261230_01_policies_never_refuse.sql'),
   ('20261230_02_key_status_refuses_first.sql'),
-  ('20261231_01_local_folders.sql')
+  ('20261231_01_local_folders.sql'),
+  ('20261231_02_local_edit_base.sql')
 on conflict (filename) do nothing;

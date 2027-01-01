@@ -108,7 +108,7 @@ try {
   ));
   assert.deepEqual(bridge, {
     show: "function", trash: "function", trashFolder: "function", trashProjectFolder: "function",
-    open: "function",
+    open: "function", chooseFolder: "function", pathFor: "function",
   });
   assert.equal(await page.evaluate(() => window.mikeDesktop.files.show("00000000-0000-4000-8000-000000000000")), false);
   assert.equal(await page.evaluate(() => window.mikeDesktop.files.trash("../../etc/passwd")), false);

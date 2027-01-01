@@ -1,18 +1,22 @@
 /**
  * What the app and the desktop shell ask about the folders: where they are,
- * where one document's file is, and how far a project's reading has got.
+ * where one document's file is, how far a project's reading has got, and
+ * whether a folder can become a project.
  */
 
+import path from "node:path";
 import { type Db } from "../../lib/supabase";
 import { ok, failure, type ServiceResult } from "../../lib/serviceResult";
 import {
   exportsRoot,
+  folderRefusal,
   libraryRoot,
   mikeFolder,
   projectsRoot,
+  type FolderRefusal,
 } from "./localFiles.paths";
-import { isDirectory } from "./localFiles.scan";
-import { projectFolderMissing } from "./localFiles.sync";
+import { isDirectory, scanFolder } from "./localFiles.scan";
+import { homeFolder, projectFolderMissing } from "./localFiles.sync";
 
 export type LocalFolders = { folder: string; library: string; projects: string; exports: string };
 
@@ -125,4 +129,39 @@ export async function getProjectFolder(
     read,
     unreadable,
   });
+}
+
+export type FolderSummary =
+  | { ok: true; folder: string; name: string; documents: number; folders: number; otherFiles: number }
+  | { ok: false; folder: string; refusal: FolderRefusal | { reason: "not_found" } };
+
+/** What making a project from `folder` would take in, or why it cannot be one. */
+export async function summarizeFolder(
+  db: Db,
+  args: { userId: string; folder: string; exceptProjectId?: string },
+): Promise<FolderSummary> {
+  const folder = path.resolve(args.folder);
+  if (!path.isAbsolute(args.folder) || !(await isDirectory(folder))) {
+    return { ok: false, folder, refusal: { reason: "not_found" } };
+  }
+  const { data } = await db
+    .from("projects")
+    .select("id, name, local_folder")
+    .eq("user_id", args.userId);
+  const projects = ((data ?? []) as { id: string; name: string; local_folder: string | null }[])
+    .filter((project) => project.local_folder && project.id !== args.exceptProjectId)
+    .map((project) => ({ id: project.id, name: project.name, folder: project.local_folder! }));
+  const refusal = folderRefusal(folder, { home: homeFolder(), mikeFolder: mikeFolder(), projects });
+  if (refusal) return { ok: false, folder, refusal };
+  const scan = await scanFolder(folder);
+  // "In 18 folders" counts the folders that hold a document, the chosen one included.
+  const holding = new Set(scan.files.map((file) => file.dir));
+  return {
+    ok: true,
+    folder,
+    name: path.basename(folder),
+    documents: scan.files.length,
+    folders: holding.size,
+    otherFiles: scan.otherFiles,
+  };
 }

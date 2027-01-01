@@ -950,6 +950,16 @@ ipcMain.handle("mike:files-open", async (event, target) => {
   if (!dir || !fs.existsSync(dir)) return false;
   return (await shell.openPath(dir)) === "";
 });
+// The folder picker for a project made from a folder the person has.
+ipcMain.handle("mike:files-choose-folder", async (event) => {
+  if (!fromTab(event) || !win) return null;
+  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    title: "Choose a folder",
+    buttonLabel: "Choose",
+    properties: ["openDirectory"],
+  });
+  return canceled || !filePaths[0] ? null : filePaths[0];
+});
 
 async function moveMikeFolder() {
   if (!win) return;

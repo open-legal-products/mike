@@ -17,6 +17,7 @@ import {
   createDocumentVersion,
   updateDocumentVersion,
 } from "./documents.lifecycle";
+import { noteProposalBase } from "./documents.localFile";
 
 /**
  * Resolve the current .docx bytes for a document, preferring the active
@@ -238,6 +239,9 @@ export async function applyTrackedEditsToDocument(params: {
     versionRowId = versionRow.id as string;
     nextVersionNumber = versionRow.version_number;
   }
+
+  // Desktop: remember what the person's file said when this was proposed.
+  await noteProposalBase(db, documentId, { storagePath: current.storage_path, bytes: current.bytes });
 
   // Insert one row per change
   const editRows = changes.map((c) => ({

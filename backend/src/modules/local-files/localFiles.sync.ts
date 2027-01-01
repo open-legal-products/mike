@@ -16,6 +16,7 @@
 
 import { watch, type FSWatcher } from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { reportError } from "../../lib/observability/sentry";
 import { linkLocalFile } from "../../lib/storage";
@@ -501,4 +502,42 @@ export async function moveMikeFolder(parent: string): Promise<MoveResult> {
   current.timer.unref();
   void syncLocalFiles({ everything: true });
   return result;
+}
+
+/**
+ * A project's folder was moved or renamed outside Mike and the person has
+ * said where it is now. The documents keep their place in it.
+ */
+export async function relocateProjectFolder(
+  db: Db,
+  args: { userId: string; projectId: string; folder: string },
+): Promise<boolean> {
+  const { data } = await db
+    .from("projects")
+    .select("id, local_folder")
+    .eq("id", args.projectId)
+    .eq("user_id", args.userId)
+    .maybeSingle();
+  const from = (data as { local_folder: string | null } | null)?.local_folder;
+  if (!from) return false;
+  const to = path.resolve(args.folder);
+  await state?.running?.catch(() => {});
+  await rebase(db, { kind: "project", projectId: args.projectId }, from, to);
+  // An existing-folder project from now on, wherever it was made.
+  await db
+    .from("projects")
+    .update({ local_folder: to, local_folder_kind: "existing" })
+    .eq("id", args.projectId);
+  const root = state?.roots.get(args.projectId);
+  if (root) {
+    root.watcher?.close();
+    state!.roots.delete(args.projectId);
+  }
+  noteAppChange();
+  return true;
+}
+
+/** The home folder, for the rules about which folders a project can be made from. */
+export function homeFolder(): string {
+  return os.homedir();
 }

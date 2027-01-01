@@ -49,6 +49,7 @@ import {
   normalizeOptionalString,
   type ProjectAccessFailure,
 } from "./projects.service";
+import { localFilesEnabled, summarizeFolder } from "../local-files/localFiles.service";
 
 export const projectsRouter = Router();
 
@@ -188,6 +189,23 @@ projectsRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
     };
   const db = requestDb(res);
 
+  // Desktop: a project made from a folder the person already has. The folder
+  // is checked here, with the reason given when it cannot be one.
+  let localFolder: string | undefined;
+  const requestedFolder = (req.body as { folder?: unknown }).folder;
+  if (requestedFolder !== undefined && requestedFolder !== null) {
+    if (!localFilesEnabled() || typeof requestedFolder !== "string")
+      return void res.status(400).json({ detail: "folder is not supported" });
+    const summary = await summarizeFolder(db, { userId, folder: requestedFolder });
+    if (!summary.ok)
+      return void res.status(400).json({
+        code: "folder_refused",
+        detail: "This folder cannot be used for a project.",
+        refusal: summary.refusal,
+      });
+    localFolder = summary.folder;
+  }
+
   const result = await createProject(db, {
     userId,
     userEmail: res.locals.userEmail as string | undefined,
@@ -197,6 +215,7 @@ projectsRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
     org_id,
     visibility,
     memory_enabled,
+    localFolder,
   });
   if (!result.ok) {
     if (result.kind === "db_error")

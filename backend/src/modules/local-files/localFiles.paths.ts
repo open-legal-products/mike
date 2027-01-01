@@ -80,3 +80,77 @@ export function isInside(child: string, parent: string): boolean {
   const relative = path.relative(parent, child);
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
+
+export type FolderRefusal =
+  | { reason: "home" }
+  | { reason: "disk" }
+  | { reason: "system" }
+  | { reason: "mike_folder" }
+  | { reason: "inside_project"; projectId: string; projectName: string }
+  | { reason: "contains_project"; projectId: string; projectName: string };
+
+const SYSTEM_FOLDERS_MAC = ["/Applications", "/System", "/Library", "/usr", "/bin", "/sbin", "/private", "/Volumes"];
+const SYSTEM_FOLDERS_WINDOWS = ["Windows", "Program Files", "Program Files (x86)", "ProgramData"];
+
+/**
+ * Why a folder cannot become a project, or null when it can. A folder that
+ * is too much (the home folder, a whole disk), not the person's (a system
+ * folder), Mike's own, or already part of another project.
+ */
+export function folderRefusal(
+  folder: string,
+  context: {
+    home: string;
+    mikeFolder: string | null;
+    projects: { id: string; name: string; folder: string }[];
+    platform?: NodeJS.Platform;
+  },
+): FolderRefusal | null {
+  const platform = context.platform ?? process.platform;
+  const pathFor = platform === "win32" ? path.win32 : path.posix;
+  const same = (a: string, b: string) =>
+    platform === "linux" ? a === b : a.toLowerCase() === b.toLowerCase();
+  const inside = (child: string, parent: string) => {
+    const relative = pathFor.relative(
+      platform === "linux" ? parent : parent.toLowerCase(),
+      platform === "linux" ? child : child.toLowerCase(),
+    );
+    return relative === "" || (!relative.startsWith("..") && !pathFor.isAbsolute(relative));
+  };
+  const target = pathFor.resolve(folder);
+
+  if (pathFor.parse(target).root === target) return { reason: "disk" };
+  if (platform !== "win32" && /^\/Volumes\/[^/]+$/.test(target)) return { reason: "disk" };
+  if (same(target, pathFor.resolve(context.home))) return { reason: "home" };
+  // A folder that holds the home folder holds everyone's.
+  if (inside(pathFor.resolve(context.home), target)) return { reason: "home" };
+
+  if (platform === "win32") {
+    const root = pathFor.parse(target).root;
+    if (SYSTEM_FOLDERS_WINDOWS.some((name) => inside(target, pathFor.join(root, name)))) {
+      return { reason: "system" };
+    }
+  } else if (
+    SYSTEM_FOLDERS_MAC.some((system) =>
+      system === "/Volumes" ? same(target, system) : inside(target, system),
+    )
+  ) {
+    return { reason: "system" };
+  }
+
+  if (context.mikeFolder) {
+    const mike = pathFor.resolve(context.mikeFolder);
+    if (inside(target, mike) || inside(mike, target)) return { reason: "mike_folder" };
+  }
+
+  for (const project of context.projects) {
+    const other = pathFor.resolve(project.folder);
+    if (inside(target, other)) {
+      return { reason: "inside_project", projectId: project.id, projectName: project.name };
+    }
+    if (inside(other, target)) {
+      return { reason: "contains_project", projectId: project.id, projectName: project.name };
+    }
+  }
+  return null;
+}

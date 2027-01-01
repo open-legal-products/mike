@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   documentTypeOf,
+  folderRefusal,
   freeName,
   isInside,
   isLeftOut,
@@ -69,5 +70,69 @@ describe("names", () => {
     expect(isInside("/a/b", "/a/b")).toBe(true);
     expect(isInside("/a/bc", "/a/b")).toBe(false);
     expect(isInside("/a", "/a/b")).toBe(false);
+  });
+});
+
+describe("folders that cannot become a project", () => {
+  const mac = {
+    home: "/Users/sam",
+    mikeFolder: "/Users/sam/Mike",
+    projects: [{ id: "p1", name: "Acme", folder: "/Users/sam/Documents/Acme" }],
+    platform: "darwin" as const,
+  };
+
+  it("accepts an ordinary folder", () => {
+    expect(folderRefusal("/Users/sam/Documents/Matters/Globex", mac)).toBeNull();
+    expect(folderRefusal("/Volumes/Work/Matters/Globex", mac)).toBeNull();
+  });
+
+  it("refuses the home folder, a whole disk and system folders", () => {
+    expect(folderRefusal("/Users/sam", mac)).toEqual({ reason: "home" });
+    expect(folderRefusal("/Users/sam/", mac)).toEqual({ reason: "home" });
+    expect(folderRefusal("/Users", mac)).toEqual({ reason: "home" });
+    expect(folderRefusal("/", mac)).toEqual({ reason: "disk" });
+    expect(folderRefusal("/Volumes/Work", mac)).toEqual({ reason: "disk" });
+    expect(folderRefusal("/Applications/Mike.app", mac)).toEqual({ reason: "system" });
+    expect(folderRefusal("/System/Library", mac)).toEqual({ reason: "system" });
+    // The person's own Library is theirs, not the system's.
+    expect(folderRefusal("/Users/sam/Library/Mobile Documents/Work", mac)).toBeNull();
+  });
+
+  it("refuses the Mike folder, anything in it and anything holding it", () => {
+    expect(folderRefusal("/Users/sam/Mike", mac)).toEqual({ reason: "mike_folder" });
+    expect(folderRefusal("/Users/sam/Mike/Library/Leases", mac)).toEqual({ reason: "mike_folder" });
+    expect(folderRefusal("/Users/sam/mike", mac)).toEqual({ reason: "mike_folder" });
+  });
+
+  it("refuses a folder inside another project's, or holding one, and names the project", () => {
+    expect(folderRefusal("/Users/sam/Documents/Acme/Leases", mac)).toEqual({
+      reason: "inside_project",
+      projectId: "p1",
+      projectName: "Acme",
+    });
+    expect(folderRefusal("/Users/sam/Documents", mac)).toEqual({
+      reason: "contains_project",
+      projectId: "p1",
+      projectName: "Acme",
+    });
+    expect(folderRefusal("/Users/sam/Documents/Acme 2", mac)).toBeNull();
+  });
+
+  it("applies the same rules on Windows", () => {
+    const windows = {
+      home: "C:\\Users\\sam",
+      mikeFolder: "C:\\Users\\sam\\Mike",
+      projects: [{ id: "p1", name: "Acme", folder: "D:\\Matters\\Acme" }],
+      platform: "win32" as const,
+    };
+    expect(folderRefusal("D:\\Matters\\Globex", windows)).toBeNull();
+    expect(folderRefusal("C:\\", windows)).toEqual({ reason: "disk" });
+    expect(folderRefusal("D:\\", windows)).toEqual({ reason: "disk" });
+    expect(folderRefusal("C:\\Users\\sam", windows)).toEqual({ reason: "home" });
+    expect(folderRefusal("C:\\Windows\\System32", windows)).toEqual({ reason: "system" });
+    expect(folderRefusal("C:\\Program Files\\Mike", windows)).toEqual({ reason: "system" });
+    expect(folderRefusal("c:\\users\\sam\\mike\\Library", windows)).toEqual({ reason: "mike_folder" });
+    expect(folderRefusal("d:\\matters\\acme\\Leases", windows)).toMatchObject({ reason: "inside_project" });
+    expect(folderRefusal("D:\\Matters", windows)).toMatchObject({ reason: "contains_project" });
   });
 });

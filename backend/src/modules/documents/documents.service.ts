@@ -41,6 +41,7 @@ export {
 
 export {
     resolveEdit,
+    saveEditsAsCopy,
 } from "./documents.edits";
 
 export {
