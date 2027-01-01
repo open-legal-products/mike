@@ -107,6 +107,23 @@ export type StorageAdapter = {
   ): Promise<string | null>;
 
   /**
+   * Optional: a store that can keep an object's bytes in a file of the
+   * person's own instead of holding them itself (the filesystem driver in the
+   * desktop app; see filesystem.ts). The key keeps working for every other
+   * operation, and deleting it never deletes that file.
+   */
+  readonly localFiles?: {
+    /** The file `key` is kept in, or null when the store holds its bytes. */
+    linkedPath(key: string): string | null;
+    /** From now on `key` is the file at `target`, an absolute path. */
+    link(key: string, target: string): Promise<void>;
+    /** Copy `key`'s bytes to `target`, which must not exist, and link it. */
+    moveInto(key: string, target: string): Promise<void>;
+    /** Forget the link. The file it named is left alone. */
+    unlink(key: string): Promise<void>;
+  };
+
+  /**
    * Optional: redeem a backend-minted upload capability by streaming a
    * request body to `key`, rejecting any body that is not exactly `maxBytes`
    * long, and resolve with the byte count written. Needed only by transports

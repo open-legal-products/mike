@@ -1,0 +1,418 @@
+/**
+ * Keeping one folder and the app in step.
+ *
+ * The files are the source of truth for what a document says and whether it
+ * exists; the app is the source of truth for what it has just been asked to
+ * do (add, rename, move, make a folder). One pass settles both directions:
+ *
+ *   in the app, not yet on disk     a document added in Mike is put in the
+ *                                   folder under its own name; a folder made
+ *                                   in Mike is made on disk; a rename or move
+ *                                   in Mike is done to the file.
+ *   on disk, not yet in the app     a new file is listed; an edited file is
+ *                                   the same document with new contents (no
+ *                                   version, no copy); a renamed or moved
+ *                                   file keeps its document, so chats and
+ *                                   saved versions stay with it; a file that
+ *                                   is gone takes its document with it.
+ *
+ * How the two are told apart: every document and folder records where it was
+ * on disk when Mike last looked (`localPath`). A file still at that place but
+ * named or placed differently in the app was changed in the app. A file no
+ * longer at that place was changed on disk.
+ *
+ * The pass reads and writes the app's side through a `Store`, so the rules
+ * can be tested against a real folder without a database.
+ */
+
+import fs from "node:fs/promises";
+import path from "node:path";
+import { documentTypeOf, freeName, nameKey, safeName } from "./localFiles.paths";
+import { fileStamp, hashFile, isDirectory, scanFolder, type ScannedFile } from "./localFiles.scan";
+
+export type FolderRow = {
+  id: string;
+  name: string;
+  parentId: string | null;
+  localPath: string | null;
+};
+
+export type DocumentRow = {
+  id: string;
+  folderId: string | null;
+  /** The name the app shows. */
+  filename: string;
+  /** Where its file was when Mike last looked; null for one not yet on disk. */
+  localPath: string | null;
+  size: number | null;
+  mtimeMs: number | null;
+  /** The hash of the contents the app holds for the file. */
+  sha256: string | null;
+};
+
+export type FilePlace = { localPath: string; size: number; mtimeMs: number };
+
+export interface Store {
+  folders(): Promise<FolderRow[]>;
+  documents(): Promise<DocumentRow[]>;
+  createFolder(folder: { name: string; parentId: string | null; localPath: string }): Promise<FolderRow>;
+  setFolderPath(id: string, localPath: string): Promise<void>;
+  deleteFolder(id: string): Promise<void>;
+  /** A file found on disk becomes a document. */
+  createDocument(
+    file: FilePlace & { folderId: string | null; filename: string; type: string; sha256: string },
+  ): Promise<void>;
+  /** Put a document that is only in the app into `target`, which is free. */
+  placeDocument(document: DocumentRow, target: string, filename: string): Promise<FilePlace | null>;
+  /** The document's file is now at this place, under this name, in this folder. */
+  moveDocument(
+    document: DocumentRow,
+    place: FilePlace & { folderId: string | null; filename: string },
+  ): Promise<void>;
+  /** The same document, with new contents. */
+  contentsChanged(document: DocumentRow, place: FilePlace & { sha256: string }): Promise<void>;
+  /** Same contents; only what the disk reports about the file has changed. */
+  stampChanged(document: DocumentRow, place: FilePlace): Promise<void>;
+  deleteDocument(document: DocumentRow): Promise<void>;
+}
+
+export type ReconcileOptions = {
+  /**
+   * Documents whose files were not found, by id, with when that was first
+   * noticed. Kept by the caller between passes: a file is only treated as
+   * gone when it is still missing after `graceMs`, because programs that
+   * save by writing a new file and swapping it in leave a moment with none.
+   */
+  missing: Map<string, number>;
+  graceMs: number;
+  now: number;
+};
+
+export type ReconcileResult = {
+  /** The folder itself is not there (moved, renamed, or its disk is not connected). */
+  rootMissing: boolean;
+  added: number;
+  changed: number;
+  moved: number;
+  removed: number;
+  placed: number;
+  /** Something is still waiting out its grace period: look again soon. */
+  again: boolean;
+};
+
+const key = (file: string) => nameKey(path.resolve(file));
+
+export async function reconcileFolder(
+  root: string,
+  store: Store,
+  options: ReconcileOptions,
+): Promise<ReconcileResult> {
+  const result: ReconcileResult = {
+    rootMissing: false,
+    added: 0,
+    changed: 0,
+    moved: 0,
+    removed: 0,
+    placed: 0,
+    again: false,
+  };
+  if (!(await isDirectory(root))) {
+    result.rootMissing = true;
+    return result;
+  }
+
+  const folders = await store.folders();
+  const documents = await store.documents();
+  const folderById = new Map(folders.map((folder) => [folder.id, folder]));
+
+  // ---- Folders made, renamed or moved in the app --------------------------
+
+  const depthOf = (folder: FolderRow): number => {
+    let depth = 0;
+    for (let at: FolderRow | undefined = folder; at?.parentId; at = folderById.get(at.parentId)) {
+      depth += 1;
+      if (depth > 64) break;
+    }
+    return depth;
+  };
+  const dirOf = (folderId: string | null): string | null => {
+    if (!folderId) return root;
+    return folderById.get(folderId)?.localPath ?? null;
+  };
+  const takenIn = async (dir: string) => {
+    const names = await fs.readdir(dir).catch(() => [] as string[]);
+    return new Set(names.map(nameKey));
+  };
+
+  for (const folder of [...folders].sort((a, b) => depthOf(a) - depthOf(b))) {
+    const parent = dirOf(folder.parentId);
+    if (!parent) continue; // Its parent could not be placed; next pass.
+    const expected = path.join(parent, safeName(folder.name, "Untitled folder"));
+    // Compared as Mike would write them, so a folder whose name on disk has a
+    // character Mike would not use is left exactly as the person named it.
+    if (
+      folder.localPath &&
+      key(path.dirname(folder.localPath)) === key(parent) &&
+      sameName(path.basename(folder.localPath), folder.name)
+    ) {
+      continue;
+    }
+
+    if (!folder.localPath) {
+      // Made in the app. A folder already there under that name is the same one.
+      await fs.mkdir(expected, { recursive: true });
+      folder.localPath = expected;
+      await store.setFolderPath(folder.id, expected);
+      continue;
+    }
+    if (!(await isDirectory(folder.localPath))) continue; // Changed on disk; settled below.
+
+    // Renamed or moved in the app: do the same to the folder on disk.
+    const names = await takenIn(parent);
+    const name = freeName(path.basename(expected), (candidate) => names.has(nameKey(candidate)));
+    const target = path.join(parent, name);
+    const from = folder.localPath;
+    try {
+      await fs.rename(from, target);
+    } catch {
+      continue;
+    }
+    // Everything inside came with it.
+    const moved = (previous: string) => path.join(target, path.relative(from, previous));
+    for (const other of folders) {
+      if (other.localPath && isUnder(other.localPath, from)) {
+        other.localPath = moved(other.localPath);
+        await store.setFolderPath(other.id, other.localPath);
+      }
+    }
+    for (const document of documents) {
+      if (document.localPath && isUnder(document.localPath, from)) {
+        const next = moved(document.localPath);
+        await store.moveDocument(document, {
+          localPath: next,
+          size: document.size ?? 0,
+          mtimeMs: document.mtimeMs ?? 0,
+          folderId: document.folderId,
+          filename: document.filename,
+        });
+        document.localPath = next;
+      }
+    }
+  }
+
+  // ---- What is on disk ------------------------------------------------------
+
+  const scan = await scanFolder(root);
+
+  // Subfolders found on disk that the app does not list yet.
+  const folderByPath = new Map<string, FolderRow>();
+  for (const folder of folders) if (folder.localPath) folderByPath.set(key(folder.localPath), folder);
+  const folderIdFor = (dir: string): string | null | undefined => {
+    if (key(dir) === key(root)) return null;
+    return folderByPath.get(key(dir))?.id;
+  };
+  for (const dir of scan.dirs) {
+    if (folderByPath.has(key(dir))) continue;
+    const parentId = folderIdFor(path.dirname(dir));
+    if (parentId === undefined) continue;
+    const created = await store.createFolder({ name: path.basename(dir), parentId, localPath: dir });
+    folders.push(created);
+    folderById.set(created.id, created);
+    folderByPath.set(key(dir), created);
+  }
+
+  const onDisk = new Map<string, ScannedFile>();
+  for (const file of scan.files) onDisk.set(key(file.path), file);
+  const claimed = new Set<string>();
+  const lost: DocumentRow[] = [];
+
+  // ---- Documents the app already has on disk --------------------------------
+
+  for (const document of documents) {
+    if (!document.localPath) continue;
+    let file = onDisk.get(key(document.localPath));
+    if (!file) {
+      lost.push(document);
+      continue;
+    }
+    claimed.add(key(file.path));
+
+    // Renamed or moved in the app: do the same to the file.
+    // Compared as Mike would write the name, so a file whose name has a
+    // character Mike would not use is never renamed for that alone.
+    const dir = dirOf(document.folderId);
+    const renamed = !sameName(file.name, document.filename);
+    const wanted =
+      dir && (renamed || key(dir) !== key(file.dir))
+        ? path.join(dir, renamed ? safeName(document.filename, "Untitled document") : file.name)
+        : null;
+    if (wanted && key(wanted) !== key(file.path) && sameType(wanted, file.path)) {
+      const names = await takenIn(path.dirname(wanted));
+      const name = freeName(path.basename(wanted), (candidate) => names.has(nameKey(candidate)));
+      const target = path.join(path.dirname(wanted), name);
+      try {
+        await fs.mkdir(path.dirname(target), { recursive: true });
+        await fs.rename(file.path, target);
+        const stamp = (await fileStamp(target)) ?? file;
+        file = { ...file, path: target, dir: path.dirname(target), name, ...stamp };
+        claimed.add(key(target));
+        await store.moveDocument(document, {
+          localPath: target,
+          size: file.size,
+          mtimeMs: file.mtimeMs,
+          folderId: document.folderId,
+          filename: name,
+        });
+        document.localPath = target;
+        document.filename = name;
+        document.size = file.size;
+        document.mtimeMs = file.mtimeMs;
+        result.moved += 1;
+      } catch {
+        // Left where it is; tried again on the next pass.
+      }
+    }
+
+    // Edited on disk: the same document, with what the file now says.
+    if (file.size !== document.size || file.mtimeMs !== document.mtimeMs) {
+      const place = { localPath: file.path, size: file.size, mtimeMs: file.mtimeMs };
+      const sha256 = await hashFile(file.path).catch(() => null);
+      if (!sha256) continue; // Being written, or locked: the next pass reads it.
+      if (sha256 === document.sha256) {
+        // Saved without a change, or saved by Mike itself.
+        await store.stampChanged(document, place);
+      } else {
+        await store.contentsChanged(document, { ...place, sha256 });
+        result.changed += 1;
+      }
+    }
+  }
+
+  // ---- Files the app does not have: moved here, or new ----------------------
+
+  const lostBySize = new Map<number, DocumentRow[]>();
+  for (const document of lost) {
+    if (document.size === null) continue;
+    lostBySize.set(document.size, [...(lostBySize.get(document.size) ?? []), document]);
+  }
+  const found = new Set<string>();
+
+  for (const file of scan.files) {
+    if (claimed.has(key(file.path))) continue;
+    const folderId = folderIdFor(file.dir);
+    if (folderId === undefined) continue;
+
+    // A file with the contents of a document whose own file has gone is that
+    // document, renamed or moved. Only files of the same size are read.
+    const candidates = (lostBySize.get(file.size) ?? []).filter(
+      (document) => !found.has(document.id) && sameType(document.localPath!, file.path),
+    );
+    let sha256: string | null = null;
+    if (candidates.length > 0) {
+      sha256 = await hashFile(file.path).catch(() => null);
+      const match = sha256 ? candidates.find((document) => document.sha256 === sha256) : undefined;
+      if (match) {
+        found.add(match.id);
+        options.missing.delete(match.id);
+        await store.moveDocument(match, {
+          localPath: file.path,
+          size: file.size,
+          mtimeMs: file.mtimeMs,
+          folderId,
+          filename: file.name,
+        });
+        result.moved += 1;
+        continue;
+      }
+    }
+
+    sha256 ??= await hashFile(file.path).catch(() => null);
+    if (!sha256) continue;
+    await store.createDocument({
+      localPath: file.path,
+      size: file.size,
+      mtimeMs: file.mtimeMs,
+      folderId,
+      filename: file.name,
+      type: file.type,
+      sha256,
+    });
+    result.added += 1;
+  }
+
+  // ---- Documents whose files are gone ---------------------------------------
+
+  for (const document of lost) {
+    if (found.has(document.id)) continue;
+    // Look once more: the scan may have run in the instant a program was
+    // swapping its saved file into place.
+    if (await fileStamp(document.localPath!)) {
+      options.missing.delete(document.id);
+      result.again = true;
+      continue;
+    }
+    const since = options.missing.get(document.id);
+    if (since === undefined) {
+      options.missing.set(document.id, options.now);
+      result.again = true;
+      continue;
+    }
+    if (options.now - since < options.graceMs) {
+      result.again = true;
+      continue;
+    }
+    options.missing.delete(document.id);
+    await store.deleteDocument(document);
+    result.removed += 1;
+  }
+  for (const id of [...options.missing.keys()]) {
+    if (!lost.some((document) => document.id === id)) options.missing.delete(id);
+  }
+
+  // ---- Documents added in the app -------------------------------------------
+
+  for (const document of documents) {
+    if (document.localPath) continue;
+    const dir = dirOf(document.folderId);
+    if (!dir) continue;
+    const wanted = safeName(document.filename, "Untitled document");
+    if (!documentTypeOf(wanted)) continue;
+    await fs.mkdir(dir, { recursive: true });
+    const names = await takenIn(dir);
+    const name = freeName(wanted, (candidate) => names.has(nameKey(candidate)));
+    const place = await store.placeDocument(document, path.join(dir, name), name);
+    if (place) result.placed += 1;
+  }
+
+  // ---- Folders removed on disk ----------------------------------------------
+
+  const remaining = new Set(
+    (await store.documents()).map((document) => document.folderId).filter(Boolean) as string[],
+  );
+  const parents = new Set(folders.map((folder) => folder.parentId).filter(Boolean) as string[]);
+  for (const folder of [...folders].sort((a, b) => depthOf(b) - depthOf(a))) {
+    if (!folder.localPath || (await isDirectory(folder.localPath))) continue;
+    if (remaining.has(folder.id) || parents.has(folder.id)) continue;
+    await store.deleteFolder(folder.id);
+    // Its own parent may now be empty too.
+    if (folder.parentId && !folders.some((other) => other.id !== folder.id && other.parentId === folder.parentId)) {
+      parents.delete(folder.parentId);
+    }
+    folders.splice(folders.indexOf(folder), 1);
+  }
+
+  return result;
+}
+
+function isUnder(child: string, parent: string): boolean {
+  const relative = path.relative(parent, child);
+  return !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+
+function sameName(onDisk: string, inApp: string): boolean {
+  return nameKey(safeName(onDisk)) === nameKey(safeName(inApp));
+}
+
+function sameType(a: string, b: string): boolean {
+  return documentTypeOf(a) === documentTypeOf(b);
+}

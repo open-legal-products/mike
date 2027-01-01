@@ -350,7 +350,9 @@ function localModelPort() {
     ? port : 11434;
 }
 
-async function startLocalStack(app, status = () => {}) {
+// `files` is where the person's documents are kept and the token only the
+// shell knows: { mikeFolder, shellToken } (see ./mike-folder.js).
+async function startLocalStack(app, status = () => {}, files = {}) {
   if (running) return { frontendUrl: FRONTEND_URL };
   if (booting) throw new Error("local stack is already starting");
   const paths = stackPaths(app);
@@ -430,6 +432,11 @@ async function startLocalStack(app, status = () => {}) {
         STORAGE_DRIVER: "fs",
         STORAGE_FS_ROOT: dirs.storage,
         MIKE_DESKTOP_BACKEND: "1",
+        // Documents are files in the Mike folder and in project folders; the
+        // storage above holds only Mike's own working files.
+        ...(files.mikeFolder
+          ? { MIKE_LOCAL_FILES: "1", MIKE_FOLDER: files.mikeFolder, MIKE_SHELL_TOKEN: files.shellToken ?? "" }
+          : {}),
         MIKE_DESKTOP_PI_JOURNAL_DIR: path.join(dirs.root, "pi-turn-journal"),
         BACKEND_PUBLIC_URL: BACKEND_URL,
         DOWNLOAD_SIGNING_SECRET: secrets.downloadSigningSecret,

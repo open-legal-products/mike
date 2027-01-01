@@ -30,22 +30,41 @@ about using the source: building, running, testing and packaging.
   for an email address or a password.
 - **No sharing and no organizations.** The desktop build of the web app leaves
   those screens out, and the backend is started with them turned off.
+- **Documents are ordinary files** in the Mike folder (below).
 
 LibreOffice is not part of the app. Where it is installed in its usual place
 (`/Applications/LibreOffice.app`, or `LibreOffice` under Program Files), the
 backend uses it to convert Word documents for display.
 
-## Where Mike keeps its files
+## The Mike folder
 
-Everything Mike keeps is in the app's
+Documents are kept as files the person can open in Finder or Explorer:
+
+| Folder | What is in it |
+| --- | --- |
+| `~/Mike/Library` | The library, with the same subfolders the app shows. |
+| `~/Mike/Projects/<name>` | A project that Mike made a folder for. |
+| `~/Mike/Exports` | What is exported or downloaded from the app. It is saved here without a dialog. |
+
+The folder is made in the home folder on first start. **File > Open Mike
+Folder** shows it, and **File > Move Mike Folder…** moves it, documents and
+all, to a place the person chooses.
+
+The Library folder and the project folders are kept in step with the app
+while it is open. A document added to one of them is listed in the app. An
+edited file is the same document with new contents. A renamed or moved file keeps its document, and a deleted
+file takes its document with it. In the other direction, a document added,
+renamed or moved in the app is added, renamed or moved on disk.
+
+Mike's own working files are not in the Mike folder. They are in the app's
 data folder (`~/Library/Application Support/Mike` on macOS, `%LOCALAPPDATA%\Mike`
 on Windows):
 
 | Path | What it is |
 | --- | --- |
-| `settings.json` | Window size and position, and the open tabs. |
+| `settings.json` | Window size and position, the open tabs, where the Mike folder is. |
 | `local/pgdata` | The database. |
-| `local/storage` | The documents, and files the backend keeps for itself. |
+| `local/storage` | Files the backend keeps for itself. The person's documents are not here. |
 | `local/secrets.json` | Passwords and signing secrets made on this computer on first start. |
 | `local/logs` | One log per service: `postgres.log`, `backend.log`, `frontend.log`. |
 
@@ -100,6 +119,7 @@ offers it.
 ```bash
 npm test               # unit tests (node --test)
 npm run e2e:shell      # the window and its tabs
+npm run e2e:folder     # the three services and the Mike folder, without a window
 npm run e2e:services   # the app with its three services
 bash scripts/fetch-local-stack.test.sh
 ```
@@ -112,16 +132,17 @@ bash scripts/fetch-local-stack.test.sh
   not run as root, so neither does this test.
 - `e2e:shell` drives the window against a small local page standing in for the
   web app. It needs no services.
-- `e2e:services` needs `local:fetch` and `local:build`. It uses the app's
-  fixed ports, so it cannot run while Mike is running.
+- `e2e:folder` and `e2e:services` need `local:fetch` and `local:build`. They
+  use the app's fixed ports, so they cannot run while Mike, or another of
+  them, is running.
 - `e2e:shell` and `e2e:services` run the app from source. With
   `MIKE_E2E_PACKAGED=1` they run the app `npm run dist` left in `dist/`
   instead, and with `MIKE_E2E_BINARY=<path>` the app at that path.
 - `scripts/fetch-local-stack.test.sh` checks, without the network, that the
   fetch script refuses a download that does not match its pin.
 
-Every suite keeps its data in a temporary directory, so none touches the
-person's own.
+Every suite keeps its data and its Mike folder in a temporary directory, so
+none touches the person's own.
 
 `.github/workflows/desktop.yml` runs all of this on macOS and on Windows.
 
@@ -242,7 +263,7 @@ renders `assets/icon-1024.png` from it with Electron and makes
 | --- | --- |
 | `src/main.js` | The window, the menu, navigation rules, downloads, starting and stopping. |
 | `src/tabs/`, `src/pages/` | The tabs and the top row that shows them. |
-| `src/local/` | The three services: starting them, the database, the account, secrets. |
+| `src/local/` | The three services: starting them, the database, the account, secrets, the Mike folder. |
 | `scripts/` | Fetch, build, stage, package, and the size check. |
 | `e2e/` | The suites above. |
 | `local-stack/` | Fetched and staged files that go into the package. Not committed. |

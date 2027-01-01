@@ -17,13 +17,15 @@ web app (`src/tabs/session.js`) and brought back at the next start. A restored
 tab loads its page when it is first opened.
 
 The web app's pages get a small bridge (`src/preload.js`): they can say what
-their tab shows and ask for another tab. The top row has a bridge of its own
+their tab shows, ask for another tab, and ask for a document or folder of the
+person's to be shown in Finder or Explorer or moved to the Trash. They name a
+document or a project, never a path. The top row has a bridge of its own
 (`src/shell-preload.js`). Neither page has Node.
 
 A tab shows the web app and nothing else. Links to other sites open in the
 default browser. A page may open a window of its own, which exists for the
 sign-in flow of a connector; that window gets no bridge. Downloads are saved
-to the Downloads folder without a dialog.
+to the Mike folder's `Exports` without a dialog.
 
 ## The three services
 
@@ -88,6 +90,26 @@ The pages are built from `frontend/` with `MIKE_DESKTOP_BUILD=1`
 (`frontend/desktopBuild.ts`). Pages that belong to the web app only (sign-in,
 sign-up, passwords, organizations, invitations) are not built, and the sharing
 controls shared screens would draw are replaced by ones that draw nothing.
+
+## Documents
+
+With `MIKE_LOCAL_FILES=1` and `MIKE_FOLDER` set, which the supervisor does,
+the backend's `local-files` module keeps documents as files:
+
+- `<Mike folder>/Library`: the library and its subfolders.
+- `<Mike folder>/Projects/<name>`: a project the backend made a folder for.
+  The folder is renamed when the project is.
+- `<Mike folder>/Exports`: downloads.
+
+The module watches these folders and also re-reads them at least once a
+minute. The file decides what a document says and whether it exists; the app
+decides what it was just asked to do (add, rename, move). A file that
+disappears takes its document with it once it has stayed missing for a short
+while.
+
+The Mike folder is `~/Mike` unless it has been moved (`src/local/mike-folder.js`).
+Moving it is done by the backend, and only the window can ask for it: the
+request carries a token the app makes at start and gives to nobody else.
 
 ## What is in a package
 
