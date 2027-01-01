@@ -30,7 +30,10 @@ export async function readUses1904Dates(bytes: ArrayBuffer): Promise<boolean | n
     }
 }
 
-/** The number cells that need display text: those with an Excel format or a very long decimal. */
+/**
+ * Find the number cells that need display text: those with an Excel format,
+ * such as a date or currency, and those with a very long decimal.
+ */
 export function findFormattedNumbers(sheets: LuckyExcelSheet[]): ParsedCell[] {
     return sheets
         .flatMap(({ celldata }) => (Array.isArray(celldata) ? celldata : []))
@@ -53,6 +56,11 @@ function escapeDateDots(format: string): string {
     );
 }
 
+/**
+ * Work out the text to show for one number, using its Excel format. For
+ * example, 45306 with the format "d-mmm-yy" becomes "15-Jan-24". Returns null
+ * for a date when the workbook's date system is unknown.
+ */
 function displayText(
     format: string,
     value: number,
@@ -78,8 +86,10 @@ function displayText(
 }
 
 /**
- * Fill in the display text (`m`) that LuckyExcel leaves out. The stored value
- * is unchanged, and a cell that cannot be formatted keeps showing it.
+ * Set the display text (`m`) on each of the given number cells, because
+ * LuckyExcel only provides the stored value (`v`) and the format. Fortune-sheet
+ * shows `m` when it is set and `v` otherwise, so a cell that cannot be
+ * formatted still shows its stored number. `v` is never changed.
  */
 export function applyNumberFormats(
     cells: ParsedCell[],
