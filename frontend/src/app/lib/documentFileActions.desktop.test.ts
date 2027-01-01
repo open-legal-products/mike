@@ -125,4 +125,14 @@ describe("the notice after documents are added", () => {
         // Only the notice itself: no error was raised.
         expect(getSnapshot().filter((toast) => toast.tone === "error")).toHaveLength(0);
     });
+
+    it("treats a window that cannot answer as a file not yet there", async () => {
+        vi.useFakeTimers();
+        showDocumentFile.mockRejectedValueOnce(new Error("window closed")).mockResolvedValueOnce(true);
+        notifyDocumentsAdded([{ id: "doc-1", filename: "Lease.pdf" }]);
+        const shown = getSnapshot()[0].actions![0].onClick();
+        await vi.runAllTimersAsync();
+        await expect(shown).resolves.toBeUndefined();
+        expect(showDocumentFile).toHaveBeenCalledTimes(2);
+    });
 });

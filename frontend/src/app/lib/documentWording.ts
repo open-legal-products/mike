@@ -41,14 +41,12 @@ export function addWording(text: string): string {
         .replace(/\bcould not be uploaded\b/g, "could not be added");
 }
 
-const plural = (count: number, one: string) => `${count} ${count === 1 ? one : `${one}s`}`;
-
 /**
  * Desktop: Delete moves a file to the Trash, and asks first by name.
  * "Move Lease.pdf to the Trash?" / "Move 3 documents to the Trash?".
  */
 export function moveDocumentsToTrashQuestion(filenames: readonly string[]): string {
-    const what = filenames.length === 1 ? filenames[0] : plural(filenames.length, "document");
+    const what = filenames.length === 1 ? filenames[0] : `${filenames.length} documents`;
     return `Move ${what} to the ${trashName()}?`;
 }
 
