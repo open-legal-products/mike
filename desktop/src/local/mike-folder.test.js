@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { mikeFolderPath, ensureMikeFolder, exportsDir } = require("./mike-folder");
+const { mikeFolderPath, ensureMikeFolder, exportsDir, leftBehindNotice } = require("./mike-folder");
 
 test("the Mike folder is in the home folder unless it was moved", () => {
   const home = path.join(os.tmpdir(), "home", "sam");
@@ -69,4 +69,14 @@ test("making the folder keeps what is there", () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// Moved to another disk, with a file open in another program: it stays in
+// the old folder, and the person is told so, in one sentence.
+test("a move that left files in the old folder says how many, and where", () => {
+  const from = path.join(os.tmpdir(), "home", "sam", "Mike");
+  assert.equal(leftBehindNotice(1, from), `1 file was in use and stayed in ${from}.`);
+  assert.equal(leftBehindNotice(3, from), `3 files were in use and stayed in ${from}.`);
+  // Nothing stayed, or the answer did not say: nothing is said.
+  for (const none of [0, undefined, null, "2", -1, 1.5]) assert.equal(leftBehindNotice(none, from), null);
 });

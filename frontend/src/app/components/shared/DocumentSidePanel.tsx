@@ -1138,18 +1138,15 @@ export function DocumentSidePanel({
                 message={
                     trashes
                         ? // The history says how many versions there are once
-                          // it has loaded. Until then the document's own row
-                          // does, and a row that does not say is taken to
-                          // have some: the Trash holds only the file.
+                          // it has loaded. Until then only the row's latest
+                          // version number does: the one in use can be the
+                          // first of several. A row that does not say is
+                          // taken to have some: the Trash holds only the file.
                           (
                               versions.length > 0
                                   ? versions.length > 1
-                                  : mayHaveEarlierVersions(
-                                        doc.active_version_number == null &&
-                                            doc.latest_version_number == null
-                                            ? null
-                                            : doc,
-                                    )
+                                  : doc.latest_version_number == null ||
+                                    mayHaveEarlierVersions(doc)
                           )
                             ? OTHER_VERSIONS_DELETED.document
                             : undefined

@@ -47,6 +47,26 @@ describe("names", () => {
 
   // " (Mike's edits)" and " (2)" are added to a name that was already as
   // long as safeName lets one be.
+  // "Smith v. Jones" has no extension, whatever comes after its last dot: a
+  // long one used to be kept whole as if it were one, and the folder could
+  // not be made.
+  it("keeps a name with a dot in it inside what a disk takes", () => {
+    const long = "Smith v. " + "案".repeat(85);
+    const safe = safeName(long, "Untitled project");
+    expect(Buffer.byteLength(safe)).toBeLessThanOrEqual(240);
+    expect(safe.startsWith("Smith v. 案")).toBe(true);
+    const numbered = freeName(safe, (candidate) => candidate === safe);
+    expect(Buffer.byteLength(numbered)).toBeLessThanOrEqual(255);
+    expect(numbered.endsWith(" (2)")).toBe(true);
+
+    const dotted = safeName("x." + "a".repeat(260));
+    expect(Buffer.byteLength(dotted)).toBeLessThanOrEqual(240);
+    // And a name that is taken is numbered at its end, not in its middle.
+    expect(freeName("Smith v. Jones", (candidate) => candidate === "Smith v. Jones")).toBe("Smith v. Jones (2)");
+    // A name cut at a space or a dot does not end in one.
+    expect(safeName("a".repeat(239) + " b c")).toBe("a".repeat(239));
+  });
+
   it("keeps a name that was added to inside what a disk takes", () => {
     const long = `${"L".repeat(250)}.docx`;
     const copy = freeName(`${"L".repeat(250)} (Mike's edits).docx`, () => false);

@@ -80,6 +80,21 @@ describe("a long project name", () => {
         expect(cut.isWellFormed()).toBe(true);
         expect(projectFolderName(`${"🙂".repeat(80)}.v2`)).toBe(`${"🙂".repeat(59)}.v2`);
     });
+
+    // "v. 案…" is part of a name, not an extension to keep whole: kept whole
+    // it would be longer than any folder's name can be.
+    it("shortens a long name with a dot in it from its end", () => {
+        const bytes = (text: string) => new TextEncoder().encode(text).length;
+        const cut = projectFolderName(`Smith v. ${"案".repeat(85)}`);
+        expect(cut).toBe(`Smith v. ${"案".repeat(77)}`);
+        expect(bytes(cut)).toBeLessThanOrEqual(240);
+        expect(projectFolderName(`x.${"a".repeat(260)}`)).toBe(`x.${"a".repeat(238)}`);
+        // What a cut leaves at the end is not a dot or a space.
+        expect(projectFolderName(`${"a".repeat(239)}. b c`)).toBe("a".repeat(239));
+        const dots = projectFolderName(`.${" .".repeat(200)} x y`);
+        expect(dots).not.toBe("");
+        expect(bytes(dots)).toBeLessThanOrEqual(240);
+    });
 });
 
 describe("newProjectFolderPath", () => {

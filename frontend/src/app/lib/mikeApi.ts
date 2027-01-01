@@ -3244,12 +3244,29 @@ export async function saveDocumentEditsAsCopy(documentId: string): Promise<{
      * proposed while the copy was being written is not among them.
      */
     accepted_edit_ids: string[];
+    /**
+     * The version the document shows now, and where to download it. With
+     * every edit decided the proposal is gone, so what named it names this
+     * instead. Null when the server could not say.
+     */
+    version_id: string | null;
+    download_url: string | null;
 }> {
-    return apiRequest(
+    const saved = await apiRequest<{
+        filename: string;
+        accepted_edit_ids: string[];
+        version_id?: string | null;
+        download_url?: string | null;
+    }>(
         "documents.directory",
         `/single-documents/${encodeURIComponent(documentId)}/edits/save-copy`,
         { method: "POST" },
     );
+    return {
+        ...saved,
+        version_id: saved.version_id ?? null,
+        download_url: saved.download_url ?? null,
+    };
 }
 
 interface DocumentEditResolution {

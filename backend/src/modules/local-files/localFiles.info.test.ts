@@ -3,7 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "../../lib/supabase";
-import { getDocumentPath, oneFolderAtATime, summarizeFolder } from "./localFiles.info";
+import { oneFolderAtATime } from "./localFiles.attaching";
+import { getDocumentPath, onDisk, summarizeFolder } from "./localFiles.info";
+import { folderRefusal } from "./localFiles.paths";
 import { scanFolder } from "./localFiles.scan";
 
 type Row = Record<string, unknown>;
@@ -78,10 +80,30 @@ describe("where a document's file is", () => {
 describe("whether a folder can become a project", () => {
   let base: string;
 
+  /**
+   * Where these folders are made: the temporary folder, unless that is one
+   * no project can be made from. On macOS it is under /private, a system
+   * folder, and every folder here would be refused for that alone. There
+   * they are made beside the installed packages, which nothing checks in.
+   */
+  async function fixtureParent(): Promise<string> {
+    const temporary = await fs.realpath(os.tmpdir());
+    const usable =
+      folderRefusal(path.join(temporary, "mike-folder-x", "Acme"), {
+        home: os.homedir(),
+        mikeFolder: null,
+        projects: [],
+      }) === null;
+    if (usable) return temporary;
+    const beside = path.join(process.cwd(), "node_modules", ".cache", "mike-tests");
+    await fs.mkdir(beside, { recursive: true });
+    return fs.realpath(beside);
+  }
+
   beforeEach(async () => {
     // As the disk names it, so that a refusal is about the folder and not
     // about a temporary directory that is itself reached through a link.
-    base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "mike-folder-")));
+    base = await fs.realpath(await fs.mkdtemp(path.join(await fixtureParent(), "mike-folder-")));
   });
 
   afterEach(async () => {
@@ -191,6 +213,44 @@ describe("whether a folder can become a project", () => {
     // Its own project is not in its own way (Locate folder).
     expect(await summarizeFolder(db, { userId: "u1", folder: alias, exceptProjectId: "p1" })).toMatchObject({
       ok: true,
+    });
+  });
+
+  // A project's folder that is away for now (its disk is not connected) is
+  // still at the place its path leads to, links and all.
+  it.skipIf(process.platform === "win32")(
+    "refuses the folder above a project's that is away and was reached through a link",
+    async () => {
+      const real = path.join(base, "real");
+      const alias = path.join(base, "alias");
+      await fs.mkdir(real);
+      await fs.symlink(real, alias, "dir");
+      const recorded = path.join(alias, "Matter"); // Not there just now.
+      expect(await onDisk(recorded)).toBe(path.join(real, "Matter"));
+      expect(await onDisk(path.join(recorded, "Leases", "2024"))).toBe(path.join(real, "Matter", "Leases", "2024"));
+      const db = projectsDb({ data: [{ id: "p1", name: "Matter", local_folder: recorded }], error: null });
+
+      const refused = { reason: "contains_project", projectId: "p1", projectName: "Matter" };
+      expect(await summarizeFolder(db, { userId: "u1", folder: alias })).toMatchObject({ ok: false, refusal: refused });
+      expect(await summarizeFolder(db, { userId: "u1", folder: real })).toMatchObject({ ok: false, refusal: refused });
+      // And the same once it is back.
+      await fs.mkdir(path.join(real, "Matter"));
+      expect(await summarizeFolder(db, { userId: "u1", folder: real })).toMatchObject({ ok: false, refusal: refused });
+    },
+  );
+
+  // A link to a system folder is that folder.
+  it.skipIf(process.platform === "win32")("refuses a link to a system folder", async () => {
+    const alias = path.join(base, "SystemDocs");
+    await fs.symlink("/usr", alias, "dir");
+    const db = projectsDb({ data: [], error: null });
+    expect(await summarizeFolder(db, { userId: "u1", folder: "/usr" })).toMatchObject({
+      ok: false,
+      refusal: { reason: "system" },
+    });
+    expect(await summarizeFolder(db, { userId: "u1", folder: alias })).toMatchObject({
+      ok: false,
+      refusal: { reason: "system" },
     });
   });
 });

@@ -71,5 +71,5 @@ export { getDocumentStatuses } from "./documents.status";
 
 // Desktop, where a document is a file in the person's folder: what a save
 // that replaces a version's bytes needs to know to write that file safely.
-export { isLocalFileVersion, localFileInUse, withLocalDocumentLock } from "./documents.localFile";
+export { isHeldFileError, isLocalFileVersion, localFileInUse, withLocalDocumentLock } from "./documents.localFile";
 export { prepareDocumentReviewEdits, publishDocumentReview, discardUnpublishedReviewUpload, DocumentReviewRetryableError } from "./documents.reviewPublication";

@@ -168,10 +168,24 @@ describe("a project's folder", () => {
     });
 
     it("keeps proposed edits as a copy beside the original", async () => {
-        const saved = { ok: true, filename: "Lease (Mike's edits).docx", accepted_edit_ids: ["e1", "e2"] };
+        const saved = {
+            ok: true,
+            filename: "Lease (Mike's edits).docx",
+            accepted_edit_ids: ["e1", "e2"],
+            // What the document shows now that the proposal is decided.
+            version_id: "version-file",
+            download_url: "/documents/doc-1/download",
+        };
         fetchMock.mockImplementation(async () => json(saved));
         expect(await saveDocumentEditsAsCopy("doc 1")).toEqual(saved);
         expect(requests()).toEqual(["POST /api/single-documents/doc%201/edits/save-copy"]);
+    });
+
+    // The server could not read what the document shows; the copy is saved all the same.
+    it("answers null for the version when the server did not say", async () => {
+        fetchMock.mockImplementation(async () =>
+            json({ ok: true, filename: "Lease (Mike's edits).docx", accepted_edit_ids: ["e1"] }));
+        expect(await saveDocumentEditsAsCopy("doc 1")).toMatchObject({ version_id: null, download_url: null });
     });
 });
 

@@ -150,29 +150,54 @@ export async function noteProposalBase(
   if (error) throw failed("recording what the file said", error);
 }
 
-/** Whether the document's file no longer says what the proposal was made from. */
-export async function localFileChangedSinceProposal(db: Db, documentId: string): Promise<boolean> {
+/**
+ * The same record, made before a proposal is published rather than after, so
+ * that a proposal is never published without it: thrown when it cannot be
+ * written, and the caller then does not publish.
+ *
+ * Returns how to put the earlier record back, for a publication that turns
+ * out not to have happened; null when there was nothing to record. Call it,
+ * and publish, inside `withLocalDocumentLock`: nothing else can then read the
+ * record in between.
+ *
+ * Nothing is recorded when the document no longer shows the version the
+ * proposal was made from: another proposal was published first, this one
+ * will not be, and the record is that other proposal's.
+ */
+export async function noteProposalBaseAhead(
+  db: Db,
+  documentId: string,
+  source: { versionId: string; storagePath: string; sha256: string },
+): Promise<(() => Promise<void>) | null> {
   const document = await localDocument(db, documentId);
-  if (!document) return false;
-  const key = document.local_storage_key!;
-  if (!document.local_edit_base_sha256) {
-    // Nothing was recorded. That is as it should be while the file itself is
-    // what the app shows. With a proposal open it means the file cannot be
-    // shown to be unchanged, and then it is not written over.
-    const fileVersion = await fileVersionOf(db, documentId, key);
-    return Boolean(fileVersion && document.current_version_id && fileVersion.id !== document.current_version_id);
-  }
-  const bytes = await downloadFile(key);
-  // Gone counts as changed: there is no file to apply the change to.
-  if (!bytes) return true;
-  return contentSha256(bytes) !== document.local_edit_base_sha256;
+  if (!document || document.local_storage_key !== source.storagePath) return null;
+  if (document.current_version_id !== source.versionId) return null;
+  const earlier = document.local_edit_base_sha256;
+  const { error } = await db
+    .from("documents")
+    .update({ local_edit_base_sha256: source.sha256 })
+    .eq("id", documentId);
+  if (error) throw failed("recording what the file said", error);
+  return async () => {
+    const back = await db.from("documents").update({ local_edit_base_sha256: earlier }).eq("id", documentId);
+    if (back.error) throw failed("putting back what the file said", back.error);
+  };
 }
 
 const HELD = new Set(["EBUSY", "EPERM", "EACCES"]);
 
-/** Whether a write failed because another program holds the file, or it is read-only. */
+/**
+ * Whether a write failed because another program holds the file, or it is
+ * read-only. Storage wraps what the disk said (`StorageOperationError`), so
+ * the code is looked for on the error and on what caused it.
+ */
 export function isHeldFileError(error: unknown): boolean {
-  return HELD.has((error as NodeJS.ErrnoException | null)?.code ?? "");
+  let at: unknown = error;
+  for (let depth = 0; depth < 4 && at && typeof at === "object"; depth++) {
+    if (HELD.has((at as NodeJS.ErrnoException).code ?? "")) return true;
+    at = (at as { cause?: unknown }).cause;
+  }
+  return false;
 }
 
 /**
@@ -204,12 +229,61 @@ export async function localFileInUse(db: Db, documentId: string): Promise<boolea
 export type CarryOutcome = "not_a_file" | "written" | "changed" | "in_use";
 
 /**
+ * What this process last wrote into each document's file. A file that still
+ * says it was not changed by anyone else, even when the record of the write
+ * (`local_edit_base_sha256`) could not be made.
+ */
+const lastWritten = new Map<string, string>();
+
+/** The proposal as a file: everything decided, and nothing that is still only proposed. */
+async function withoutUndecided(proposal: Buffer, undecided: readonly PendingEdit[]): Promise<Buffer> {
+  const ids = revisionIds(undecided);
+  return ids.length > 0 ? Buffer.from((await resolveDocxRevisions(proposal, ids, "reject")).bytes) : proposal;
+}
+
+/** Write `bytes` into the person's file and record what it now says. */
+async function writeIntoFile(
+  db: Db,
+  args: { documentId: string; key: string; fileVersionId: string; bytes: Buffer; alreadyThere: boolean },
+): Promise<"written" | "in_use"> {
+  const { bytes } = args;
+  const sha256 = contentSha256(bytes);
+  if (!args.alreadyThere) {
+    const body = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+    try {
+      // Through the key, so the write lands in the person's file, whole or not at all.
+      await uploadFile(args.key, body, DOCX);
+    } catch (error) {
+      if (isHeldFileError(error)) return "in_use";
+      throw error;
+    }
+    lastWritten.set(args.documentId, sha256);
+  }
+  // First what the next accept compares the file with: were it missed, the
+  // file just written would look changed by someone else.
+  const noted = await db
+    .from("documents")
+    .update({ local_edit_base_sha256: sha256, updated_at: new Date().toISOString() })
+    .eq("id", args.documentId);
+  if (noted.error) throw failed("recording what the file now says", noted.error);
+  const { error } = await updateDocumentVersion(db, args.documentId, args.fileVersionId, {
+    content_sha256: sha256,
+    size_bytes: bytes.byteLength,
+  });
+  if (error) throw failed("recording the accepted change", error);
+  return "written";
+}
+
+/**
  * A change has been accepted in the proposal (`proposal.bytes` is the
  * proposal with it applied). Write the file: everything accepted so far, and
  * nothing that is still only proposed.
  *
  * Call this before the change is recorded as accepted. If the file cannot be
- * written the change stays undecided, so asking again tries again.
+ * written, or a later step fails, the change stays undecided and asking
+ * again finishes it: the same proposal always makes the same file, so a file
+ * that already says what is about to be written is an earlier try's, and
+ * only the record is left to make.
  *
  * The file is read once more here and compared with what the proposal was
  * made from, immediately before it is replaced. Another program can still
@@ -227,44 +301,90 @@ export async function carryAcceptedChangeIntoFile(
   if (!fileVersion || fileVersion.id === args.proposal.id) return "not_a_file";
 
   // The undecided changes are taken back out of the file's copy.
-  const undecided = revisionIds(
+  const bytes = await withoutUndecided(
+    args.proposal.bytes,
     (await pendingEdits(db, args.documentId)).filter((edit) => edit.id !== args.decidedEditId),
   );
-  const bytes =
-    undecided.length > 0
-      ? Buffer.from((await resolveDocxRevisions(args.proposal.bytes, undecided, "reject")).bytes)
-      : args.proposal.bytes;
-
-  const sha256 = contentSha256(bytes);
   const onDisk = await downloadFile(key);
   const says = onDisk ? contentSha256(onDisk) : null;
-  // Already there: an earlier try wrote the file and then could not record
-  // it. Only the record is left to make.
-  if (says !== sha256) {
-    if (!says || !document.local_edit_base_sha256 || says !== document.local_edit_base_sha256) return "changed";
-    const body = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-    try {
-      // Through the key, so the write lands in the person's file, whole or not at all.
-      await uploadFile(key, body, DOCX);
-    } catch (error) {
-      if (isHeldFileError(error)) return "in_use";
-      throw error;
-    }
+  const alreadyThere = says === contentSha256(bytes);
+  // Anything but what the proposal was made from, or what Mike itself wrote
+  // last, is someone else's and is not written over. So is a file nothing
+  // was recorded about: it cannot be shown to be unchanged.
+  if (
+    !alreadyThere &&
+    (!says || (says !== document.local_edit_base_sha256 && says !== lastWritten.get(args.documentId)))
+  ) {
+    return "changed";
   }
-  // First what the next accept compares the file with: were it missed, the
-  // file just written would look changed by someone else.
-  const noted = await db
-    .from("documents")
-    .update({ local_edit_base_sha256: sha256, updated_at: new Date().toISOString() })
-    .eq("id", args.documentId);
-  if (noted.error) throw failed("recording what the file now says", noted.error);
-  const { error } = await updateDocumentVersion(db, args.documentId, fileVersion.id, {
-    content_sha256: sha256,
-    size_bytes: bytes.byteLength,
-  });
-  if (error) throw failed("recording the accepted change", error);
-  return "written";
+  return writeIntoFile(db, { documentId: args.documentId, key, fileVersionId: fileVersion.id, bytes, alreadyThere });
 }
+
+/**
+ * A change is being rejected. Normally the file never held it and nothing
+ * here touches the file. But an accept of this same change may have written
+ * the file and then failed before it was recorded, which leaves the change
+ * undecided and in the file; rejecting it then has to take it out again, or
+ * the file would keep a change its own record says was refused.
+ *
+ * That state is recognised by the file itself: it says exactly what the
+ * accept would have written (the proposal with this change applied and the
+ * rest taken out). Then, and only then, the file is written again without
+ * the change. Call this before the rejection is recorded.
+ *
+ * - `not_a_file`: nothing to do, which includes a file that holds no such
+ *   unrecorded accept.
+ * - `written`: the change was taken out of the file.
+ * - `in_use`: another program holds the file, so it could not be.
+ */
+export async function takeUnrecordedAcceptOutOfFile(
+  db: Db,
+  args: {
+    documentId: string;
+    /** The stored proposal, which still holds the change as a proposal. */
+    proposal: { id: string; bytes: Buffer };
+    /** The proposal with the change rejected. */
+    rejected: Buffer;
+    edit: { id: string; del_w_id: string | null; ins_w_id: string | null };
+  },
+): Promise<Exclude<CarryOutcome, "changed">> {
+  const document = await localDocument(db, args.documentId);
+  if (!document) return "not_a_file";
+  const key = document.local_storage_key!;
+  const fileVersion = await fileVersionOf(db, args.documentId, key);
+  if (!fileVersion || fileVersion.id === args.proposal.id) return "not_a_file";
+  const onDisk = await downloadFile(key);
+  if (!onDisk) return "not_a_file";
+
+  const others = (await pendingEdits(db, args.documentId)).filter((edit) => edit.id !== args.edit.id);
+  const accepted = await resolveDocxRevisions(args.proposal.bytes, revisionIds([args.edit]), "accept");
+  if (!accepted.found) return "not_a_file";
+  const held = await withoutUndecided(Buffer.from(accepted.bytes), others);
+  if (contentSha256(onDisk) !== contentSha256(held)) return "not_a_file";
+
+  return writeIntoFile(db, {
+    documentId: args.documentId,
+    key,
+    fileVersionId: fileVersion.id,
+    bytes: await withoutUndecided(args.rejected, others),
+    alreadyThere: false,
+  });
+}
+
+/**
+ * Accepts that are in the person's file and in the proposal, and that the
+ * database then refused to record. The change is still "undecided" on
+ * record, and the stored proposal no longer shows it as a proposal, so a
+ * rejection could neither be told from the file nor undo it: until the
+ * accept is recorded, rejecting that change is refused. Kept by this process
+ * only; see the note in documents.edits.ts on what a restart leaves.
+ */
+const unrecordedAccepts = new Set<string>();
+export const unrecordedAccept = {
+  note: (editId: string) => void unrecordedAccepts.add(editId),
+  recorded: (editId: string) => void unrecordedAccepts.delete(editId),
+  awaits: (editId: string) => unrecordedAccepts.has(editId),
+};
 
 export type ShownVersion = {
   versionId: string;
@@ -341,6 +461,7 @@ export async function closeProposalIfDecided(
     .update({ local_edit_base_sha256: null, updated_at: new Date().toISOString() })
     .eq("id", args.documentId);
   if (cleared.error) throw failed("closing the proposal", cleared.error);
+  lastWritten.delete(args.documentId);
   if (shown === fileVersion.id && proposals.length === 0) return null;
   return {
     versionId: fileVersion.id,
@@ -392,8 +513,21 @@ export async function saveProposalAsCopy(
   // here the file is this call's own, and is taken back if it cannot be
   // finished: half a document must not be left for the folder to list.
   const handle = await fs.open(copy, "wx");
-  const takeBack = () => fs.rm(copy, { force: true }).catch(() => {});
+  // Which file that is, from the handle that made it. Taking it back goes by
+  // this and not by the name: a file another program has since put under the
+  // name is not this call's to remove.
+  let made: { dev: bigint; ino: bigint } | null = null;
+  const takeBack = async () => {
+    if (!made) return;
+    try {
+      const there = await fs.lstat(copy, { bigint: true });
+      if (there.dev === made.dev && there.ino === made.ino) await fs.rm(copy, { force: true });
+    } catch {
+      // Gone already, or not to be looked at: either way not removed here.
+    }
+  };
   try {
+    made = await handle.stat({ bigint: true });
     await handle.writeFile(bytes);
   } catch (error) {
     await handle.close().catch(() => {});
@@ -403,6 +537,7 @@ export async function saveProposalAsCopy(
   await handle.close();
 
   const ids = included.map((edit) => edit.id);
+  let accepted = ids;
   try {
     // Is the proposal still the one the copy was made of?
     const still = await db
@@ -417,21 +552,38 @@ export async function saveProposalAsCopy(
       await takeBack();
       return { ok: false, kind: "changed" };
     }
-    // The changes in the copy are decided; any proposed since are not.
-    if (ids.length > 0) {
-      const decided = await db
-        .from("document_edits")
-        .update({ status: "accepted", resolved_at: new Date().toISOString() })
-        .in("id", ids)
-        .eq("document_id", args.documentId)
-        .eq("status", "pending");
-      if (decided.error) throw failed("recording the copy's changes", decided.error);
-    }
   } catch (error) {
-    // Nothing says the copy holds decided changes: without this a second try
-    // would leave two copies.
+    // Nothing has been recorded: without this a second try would leave two copies.
     await takeBack();
     throw error;
+  }
+  // The changes in the copy are decided; any proposed since are not.
+  if (ids.length > 0) {
+    const decided = await db
+      .from("document_edits")
+      .update({ status: "accepted", resolved_at: new Date().toISOString() })
+      .in("id", ids)
+      .eq("document_id", args.documentId)
+      .eq("status", "pending");
+    if (decided.error) {
+      // An error does not say the update was not made: the answer can be
+      // lost after the commit. The copy goes only when the record shows
+      // that none of its changes was decided. If that cannot be read
+      // either, the copy stays: a copy too many is put right by deleting
+      // it, and a recorded decision with no file behind it is not.
+      const recorded = await db
+        .from("document_edits")
+        .select("id, del_w_id, ins_w_id")
+        .in("id", ids)
+        .eq("document_id", args.documentId)
+        .eq("status", "accepted");
+      if (recorded.error) throw failed("recording the copy's changes", decided.error);
+      accepted = ((recorded.data ?? []) as PendingEdit[]).map((edit) => edit.id);
+      if (accepted.length === 0) {
+        await takeBack();
+        throw failed("recording the copy's changes", decided.error);
+      }
+    }
   }
   try {
     await closeProposalIfDecided(db, { documentId: args.documentId, userId: args.userId });
@@ -440,5 +592,5 @@ export async function saveProposalAsCopy(
     // the next time anything asks about one of its changes.
     reportError(error, { tags: { component: "documents", operation: "documents.local_file_close" } });
   }
-  return { ok: true, filename, acceptedEditIds: ids };
+  return { ok: true, filename, acceptedEditIds: accepted };
 }

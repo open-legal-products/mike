@@ -69,6 +69,11 @@ export interface Store {
     document: DocumentRow,
     place: FilePlace & { folderId: string | null; filename: string },
   ): Promise<void>;
+  /**
+   * The document's file is where `document` says after all: it was moved,
+   * the move could not be recorded whole, and it was put back.
+   */
+  fileStayed(document: DocumentRow): Promise<void>;
   /** The same document, with new contents. */
   contentsChanged(document: DocumentRow, place: FilePlace & { sha256: string }): Promise<void>;
   /** Same contents; only what the disk reports about the file has changed. */
@@ -101,7 +106,56 @@ export type ReconcileOptions = {
    * file anywhere else is left where it is.
    */
   keptByMike?: (file: string) => boolean;
+  /**
+   * Originals of files that were fetched from another disk and could not be
+   * removed then (open in another program), by their path. Kept by the
+   * caller between passes and shared by every folder: the folder such a
+   * file is in does not take it for a new document, and removes it when it
+   * can.
+   */
+  leftOriginals?: Map<string, LeftOriginal>;
 };
+
+type Stamp = { size: number; mtimeMs: number };
+const sameStamp = (a: Stamp | null, b: Stamp | null) =>
+  Boolean(a && b) && a!.size === b!.size && a!.mtimeMs === b!.mtimeMs;
+
+/** The original of a copied file: the copy, and what each was when last looked at. */
+export type LeftOriginal = { target: string; source: Stamp; copy: Stamp };
+
+/**
+ * Remove the original of a file that was copied to another disk, once the
+ * document is recorded at the copy. It is looked at again first: saved since
+ * it was copied, what it says now is taken across before it goes, and one
+ * that is still changing, or cannot be removed, is left for the next look.
+ *
+ *   gone  removed, or no longer there
+ *   left  still there; to be tried again
+ *   kept  still there, and to stay: it was saved since, and the copy is no
+ *         longer the file that was made of it, so nothing is written there
+ */
+export async function removeOriginal(from: string, left: LeftOriginal): Promise<"gone" | "left" | "kept"> {
+  const seen = await fileStamp(from);
+  if (!seen) return (await presence(from)) === "gone" ? "gone" : "left";
+  if (!sameStamp(seen, left.source)) {
+    if (!sameStamp(await fileStamp(left.target), left.copy)) return "kept";
+    try {
+      await fs.copyFile(from, left.target);
+    } catch {
+      return "left";
+    }
+    left.source = seen;
+    left.copy = (await fileStamp(left.target)) ?? left.copy;
+  }
+  // Looked at once more, as late as can be: still what was copied?
+  if (!sameStamp(await fileStamp(from), seen)) return "left";
+  try {
+    await fs.unlink(from);
+    return "gone";
+  } catch {
+    return "left";
+  }
+}
 
 export type ReconcileResult = {
   /** The folder itself is not there (moved, renamed, or its disk is not connected). */
@@ -144,6 +198,12 @@ export async function reconcileFolder(
   const folds = await foldsCase(root);
   const key = (file: string) =>
     folds ? nameKey(path.resolve(file)) : path.resolve(file).normalize("NFC");
+
+  // Originals left in this folder when their files were fetched to another
+  // disk: removed now if they can be, before the folder is read.
+  for (const [from, left] of options.leftOriginals ?? []) {
+    if (isUnder(from, root) && (await removeOriginal(from, left)) !== "left") options.leftOriginals!.delete(from);
+  }
 
   const folders = await store.folders();
   const documents = await store.documents();
@@ -348,6 +408,8 @@ export async function reconcileFolder(
     elsewhere ??= new Set(((await options.heldElsewhere?.()) ?? []).map(key));
     // Another folder's document, on its way there: not a new one here.
     if (elsewhere.has(key(file.path))) continue;
+    // The original of a file that is another folder's by now, not yet removed.
+    if ([...(options.leftOriginals?.keys() ?? [])].some((left) => key(left) === key(file.path))) continue;
 
     // A file with the contents of a document whose own file has gone is that
     // document, renamed or moved. Only files of the same size are read.
@@ -400,6 +462,8 @@ export async function reconcileFolder(
       const names = await takenIn(dir);
       const name = freeName(path.basename(from), (candidate) => names.has(nameKey(candidate)));
       const target = path.join(dir, name);
+      const source = await fileStamp(from);
+      if (!source) return false;
       // On another disk the file cannot be moved, only copied; the original
       // is removed once the document is recorded at the copy.
       const copied = await moveFile(from, target).then(
@@ -411,17 +475,47 @@ export async function reconcileFolder(
         },
       );
       const stamp = await fileStamp(target);
-      // Under the size and time the app already held, so that an edit made
-      // on disk before this is still seen and read by the next pass.
-      await store.moveDocument(document, {
-        localPath: target,
-        size: document.size ?? stamp?.size ?? 0,
-        mtimeMs: document.mtimeMs ?? stamp?.mtimeMs ?? 0,
-        folderId: document.folderId,
-        filename: name === path.basename(from) ? document.filename : name,
-      });
+      try {
+        // Under the size and time the app already held, so that an edit made
+        // on disk before this is still seen and read by the next pass.
+        await store.moveDocument(document, {
+          localPath: target,
+          size: document.size ?? stamp?.size ?? 0,
+          mtimeMs: document.mtimeMs ?? stamp?.mtimeMs ?? 0,
+          folderId: document.folderId,
+          filename: name === path.basename(from) ? document.filename : name,
+        });
+      } catch {
+        // The document could not be told, or not all of it was written (its
+        // place, and then its name). The file goes back where it was and the
+        // record is made to say so, and the next pass brings it again. Left
+        // at a place its record does not give, it would be known again only
+        // by its contents, and one edited on disk since would be taken for a
+        // new document and this one for deleted.
+        const back = copied
+          ? // The copy is this pass's own, made a moment ago under a free name.
+            await fs.unlink(target).then(
+              () => true,
+              () => false,
+            )
+          : await moveFile(target, from).then(
+              () => true,
+              () => false,
+            );
+        // If that cannot be written either, nothing of the move was: the
+        // record still says where the file was, which is where it is.
+        if (back) await store.fileStayed(document).catch(() => {});
+        return false;
+      }
       document.localPath = target;
-      if (copied) await fs.unlink(from).catch(() => {});
+      if (copied && stamp) {
+        const left: LeftOriginal = { target, source, copy: stamp };
+        const outcome = await removeOriginal(from, left);
+        // Not removed now (open in another program): remembered, so that
+        // the folder it is in does not take it for a new document, and
+        // removes it when it can.
+        if (outcome === "left") options.leftOriginals?.set(from, left);
+      }
       return true;
     } catch {
       return false;

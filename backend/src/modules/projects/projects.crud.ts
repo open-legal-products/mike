@@ -31,6 +31,8 @@ import {
   listOrgAccessPeople,
 } from "../../lib/orgAccessOverrides";
 import { deleteProjectsByIds } from "./projects.lifecycle";
+import { reportError } from "../../lib/observability/sentry";
+import { releaseProjectFolder, withholdProjectFolder } from "../local-files/localFiles.service";
 import { loadCreatorProfiles, loadProfileUsersByEmail } from "../../lib/userLookup";
 import { ensureResourceAccessSummaries } from "../../lib/resourceAccessSummary";
 import {
@@ -391,6 +393,31 @@ export type CreateProjectResult =
   | { ok: false; kind: "validation"; detail: string }
   | { ok: false; kind: "db_error"; error: unknown };
 
+/**
+ * Projects that were to be made from a folder of the person's own, could not
+ * be given it, and could not be taken back either, with whose they are. Kept
+ * while this backend runs (the desktop app's is one process). A project
+ * still here when the app is closed is, at the next start, a project without
+ * a folder like any other: it is given one in the Mike folder, and is there
+ * to delete.
+ */
+const leftBehind = new Map<string, string>();
+
+/** Take back what could not be taken back before. The failure, if it still cannot be. */
+async function takeBackLeftBehind(db: Db, userId: string): Promise<unknown | null> {
+  for (const [id, owner] of leftBehind) {
+    if (owner !== userId) continue;
+    try {
+      await deleteProjectsByIds(db, [id]);
+    } catch (cause) {
+      return cause ?? new Error("projects: take back a project without its folder failed");
+    }
+    leftBehind.delete(id);
+    releaseProjectFolder(id);
+  }
+  return null;
+}
+
 /** Create a project with a non-blank name in a workspace the caller may use. */
 export async function createProject(
   db: Db,
@@ -450,6 +477,9 @@ export async function createProject(
     };
   const visibility = requestedVisibility.visibility ?? "private";
 
+  const stillThere = await takeBackLeftBehind(db, userId);
+  if (stillThere) return { ok: false, kind: "db_error", error: stillThere };
+
   const resolvedMemoryEnabled =
     memory_enabled ?? (await projectMemoryDefaultFor(db, userId));
   // The explicit opt-in/out and the project row are one transaction. A crash
@@ -476,17 +506,34 @@ export async function createProject(
       return { ok: false, kind: "db_error", error: visibilityError };
   }
   if (args.localFolder) {
-    const { error: folderError } = await db
-      .from("projects")
-      .update({ local_folder: args.localFolder, local_folder_kind: "existing" })
-      .eq("id", (data as { id: string }).id);
+    const id = (data as { id: string }).id;
+    const attach = () =>
+      db
+        .from("projects")
+        .update({ local_folder: args.localFolder, local_folder_kind: "existing" })
+        .eq("id", id);
+    let { error: folderError } = await attach();
+    // Once more before giving up: the same write, so one that was made and
+    // only not answered is made again to no effect.
+    if (folderError) ({ error: folderError } = await attach());
     if (folderError) {
       // Made, but not from the folder that was asked for. Left as it is, it
       // would be given a new folder of Mike's own, and asking again would
       // make a second project: it is taken back, so that asking again makes
-      // the one that was meant. (If it cannot be taken back either, the
-      // answer is the same failure, and the project is there to delete.)
-      await deleteProjectsByIds(db, [(data as { id: string }).id]).catch(() => 0);
+      // the one that was meant.
+      try {
+        await deleteProjectsByIds(db, [id]);
+      } catch (cause) {
+        // Not taken back either. It is remembered: Mike makes no folder for
+        // it, and it is taken back before this person's next project is
+        // made, so that asking again still makes one project and not two.
+        leftBehind.set(id, userId);
+        withholdProjectFolder(id);
+        reportError(new Error("projects: take back a project without its folder failed", { cause }), {
+          tags: { operation: "projects.create_rollback" },
+          level: "error",
+        });
+      }
       return { ok: false, kind: "db_error", error: folderError };
     }
   }

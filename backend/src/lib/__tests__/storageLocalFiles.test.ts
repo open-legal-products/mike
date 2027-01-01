@@ -253,6 +253,38 @@ describe("files kept in the person's folders", () => {
       expect(await modeOf(file)).toBe(0o640);
     });
 
+    // A group this user can give a file to, other than the one a new file gets.
+    const otherGroup = (() => {
+      const own = process.platform === "win32" ? undefined : process.getegid?.();
+      if (own === undefined) return null;
+      if (process.geteuid?.() === 0) return own + 54321;
+      return process.getgroups?.().find((gid) => gid !== own) ?? null;
+    })();
+
+    it.skipIf(otherGroup === null)(
+      "gives the group's access to no other group when the group cannot be kept",
+      async () => {
+        const storage = await loadStorage(root);
+        const file = path.join(folder, "Lease.docx");
+        await fs.writeFile(file, "before");
+        await fs.chown(file, process.getuid!(), otherGroup!);
+        await fs.chmod(file, 0o640);
+        await storage.linkLocalFile(key, file);
+        const refused = Object.assign(new Error("not permitted"), { code: "EPERM" });
+        const chown = vi.spyOn(fs, "chown").mockRejectedValue(refused);
+
+        try {
+          await storage.uploadFile(key, bytes("after"), "application/octet-stream");
+        } finally {
+          chown.mockRestore();
+        }
+
+        expect(await fs.readFile(file, "utf8")).toBe("after");
+        expect((await fs.stat(file)).gid).not.toBe(otherGroup);
+        expect(await modeOf(file)).toBe(0o600);
+      },
+    );
+
     it("writes beside the file only what nobody else can read", async () => {
       const storage = await loadStorage(root);
       const file = path.join(folder, "Lease.docx");

@@ -1,6 +1,7 @@
 import {
   completeInlineDocumentCleanup,
   createDocumentVersion,
+  isHeldFileError,
   isLocalFileVersion,
   localFileInUse,
   updateDocumentVersion,
@@ -177,8 +178,6 @@ class LocalFileHeldError extends AppError {
     super("upload.local_file_held", "local_file_held", options);
   }
 }
-
-const HELD_FILE_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
 
 class UploadDestinationChangedError extends AppError {
   constructor(readonly stagedKeys: string[] = []) {
@@ -407,6 +406,13 @@ async function buildPdfRendition(args: {
   }
 }
 
+/** What the stored object says now, read through. */
+async function storedSha256(key: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of await createFileReadStream(key)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
 /** All three writes finish slow file processing before the final permission
  * check. Standalone uploads need no extra DB reads. */
 async function prepareVersionFiles(
@@ -422,11 +428,16 @@ async function prepareVersionFiles(
      * file, under the key it already has, instead of going to a new object.
      * The key is never among the returned `keys`: those are deleted when the
      * save loses, and deleting this one would remove the document's file.
+     *
+     * `sha256` is what the file said when it was found safe to replace. It
+     * is read again here, after every wait on the database and immediately
+     * before the write: a save in another program meanwhile is not replaced.
      */
-    inPlaceKey?: string;
+    inPlace?: { key: string; sha256: string };
   },
 ) {
-  const { session, file, artifact, documentId, skillId, inPlaceKey } = args;
+  const { session, file, artifact, documentId, skillId } = args;
+  const inPlaceKey = args.inPlace?.key;
   const versionSlug = session.purpose === "document_create"
     ? undefined
     : file.resource_id.replace(/-/g, "");
@@ -440,10 +451,16 @@ async function prepareVersionFiles(
       const access = await validateSkillAssetAccess(skillId, session.user_id, session.user_email ?? undefined, db);
       if (!access.ok) throw new UploadDestinationChangedError();
     }
+    if ((await storedSha256(inPlaceKey)) !== args.inPlace!.sha256) throw new ChangedDocumentError();
     try {
       await copyFile(file.sealed_storage_path, inPlaceKey);
     } catch (error) {
-      if (HELD_FILE_CODES.has((error as NodeJS.ErrnoException)?.code ?? "")) throw new LocalFileHeldError({ cause: error });
+      // Storage wraps what the disk said; the code is on its cause. The
+      // disk's own error is kept as the cause here, not the wrapper: this is
+      // a held file and is named as one, not as a storage failure.
+      if (isHeldFileError(error)) {
+        throw new LocalFileHeldError({ cause: error instanceof StorageOperationError ? error.cause : error });
+      }
       throw error;
     }
   } else {
@@ -878,9 +895,11 @@ const LOCAL_VERSION_COLUMNS =
  *
  * What is compared with the hash the editor loaded is the file itself, read
  * here, not the row: another program may have saved since the folder was last
- * read. That read and the replacement cannot be made one step, so a save in
- * another program that lands between them (the time the write takes) is
- * still replaced.
+ * read. It is read twice: here, to decide what kind of save this is, and
+ * again once the save has been authorized, immediately before the write
+ * (prepareVersionFiles). A read and the replacement cannot be made one step,
+ * so a save in another program that lands between that second read and the
+ * write (the time the write takes) is still replaced.
  */
 async function replaceLocalFile(
   db: Db,
@@ -911,9 +930,7 @@ async function replaceLocalFile(
   }
   const key = current.storage_path as string;
 
-  const hash = createHash("sha256");
-  for await (const chunk of await createFileReadStream(key)) hash.update(chunk);
-  const onDisk = hash.digest("hex");
+  const onDisk = await storedSha256(key);
   const expectedHash = session.destination.expected_content_sha256 as string | undefined;
   // Already there: this job ran before and stopped after writing the file.
   const written = onDisk === artifact.sha256;
@@ -925,7 +942,7 @@ async function replaceLocalFile(
   const { metadata, keys } = written
     ? { metadata: { size_bytes: artifact.size }, keys: [] as string[] }
     : await prepareVersionFiles(db, {
-        session, file, artifact, documentId, skillId: access.skillId, inPlaceKey: key,
+        session, file, artifact, documentId, skillId: access.skillId, inPlace: { key, sha256: onDisk },
       });
 
   // The name stays the file's own: the save replaced its contents, not its name.

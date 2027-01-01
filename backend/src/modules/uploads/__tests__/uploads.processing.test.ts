@@ -16,6 +16,7 @@ import { EXTRACTION_OPS } from "../../../lib/extraction/ops";
 import { ExtractionBusyError, ExtractionLimitError, withExtractionRequest, withExtractionSlot } from "../../../lib/extraction/isolated";
 import { Document, Packer, Paragraph } from "docx";
 import { diagnosticErrorTags } from "../../../lib/observability/sentryPrivacy";
+import { StorageOperationError } from "../../../lib/storage";
 
 const mocks = vi.hoisted(() => ({
   maxUploadBytes: 100 * 1024 * 1024,
@@ -1632,9 +1633,59 @@ describe("upload processing", () => {
       expect(thrown).toMatchObject({ message: "document_changed", orphanedKeys: [] });
     });
 
+    // The re-read is the last thing before the write: after every wait on
+    // the database, which is when a save in another program can land.
+    it("does not replace a file that was saved in another program while the save was being authorized", async () => {
+      let reads = 0;
+      mocks.createFileReadStream.mockImplementation((key: string) => {
+        if (key !== KEY) return Readable.from([pdfBytes]);
+        // First read: as the editor loaded it. Second, just before the write: saved elsewhere.
+        return Readable.from([reads++ === 0 ? onDisk : Buffer.from("saved in Word meanwhile")]);
+      });
+      const db = fakeDb({
+        documents: [local, local, local, ownDocument],
+        document_versions: [fileVersion(), fileVersion(), { data: currentVersion }],
+      });
+
+      const thrown = await save(db).catch((error: unknown) => error);
+
+      expect(thrown).toMatchObject({ message: "document_changed", orphanedKeys: [] });
+      expect(reads).toBe(2);
+      expect(mocks.copyFile).not.toHaveBeenCalled();
+      expect(db.calls.some((call) => call.operation === "update")).toBe(false);
+    });
+
+    it("reads the file again only once the save has been authorized", async () => {
+      const seen: Array<[string, number]> = [];
+      const answers = {
+        documents: [local, local, local, ownDocument],
+        document_versions: [fileVersion(), fileVersion(), { data: currentVersion }, { data: { id: "v" } }],
+      };
+      // How many of the database's answers are still to be asked for.
+      const unasked = () => answers.documents.length + answers.document_versions.length;
+      const db = fakeDb(answers);
+      mocks.createFileReadStream.mockImplementation((key: string) => {
+        if (key === KEY) seen.push(["file read", unasked()]);
+        return Readable.from([key === KEY ? onDisk : pdfBytes]);
+      });
+      mocks.copyFile.mockImplementation(async () => void seen.push(["file replaced", unasked()]));
+
+      expect(await save(db)).toEqual({ id: "v" });
+
+      expect(seen.map(([what]) => what)).toEqual(["file read", "file read", "file replaced"]);
+      // The database was asked things after the first read, and nothing
+      // between the second and the write. Only recording the save is left.
+      expect(seen[1][1]).toBeLessThan(seen[0][1]);
+      expect(seen[2][1]).toBe(seen[1][1]);
+      expect(seen[2][1]).toBe(1);
+    });
+
+    // Storage wraps what the disk said: the code is on the cause, not the error.
     it("says the file is held when another program will not let it be replaced", async () => {
       fileSays(onDisk);
-      mocks.copyFile.mockRejectedValue(Object.assign(new Error("resource busy or locked"), { code: "EBUSY" }));
+      mocks.copyFile.mockRejectedValue(new StorageOperationError("copy", {
+        cause: Object.assign(new Error("resource busy or locked"), { code: "EBUSY" }),
+      }));
       const db = fakeDb({
         documents: [local, local, local, ownDocument],
         document_versions: [fileVersion(), fileVersion(), { data: currentVersion }],
@@ -1996,7 +2047,9 @@ describe("upload processing", () => {
     const onDisk = Buffer.from("what the file said");
     const expected = createHash("sha256").update(onDisk).digest("hex");
     mocks.createFileReadStream.mockImplementation((key: string) => Readable.from([key === KEY ? onDisk : pdfBytes]));
-    mocks.copyFile.mockRejectedValue(Object.assign(new Error("resource busy or locked"), { code: "EBUSY" }));
+    mocks.copyFile.mockRejectedValue(new StorageOperationError("copy", {
+      cause: Object.assign(new Error("resource busy or locked"), { code: "EBUSY" }),
+    }));
     const local = { data: { local_storage_key: KEY, local_path: null, local_edit_base_sha256: null, current_version_id: "v" } };
     const version = { data: { id: "v", storage_path: KEY, content_sha256: expected } };
     const db = scriptedDb([

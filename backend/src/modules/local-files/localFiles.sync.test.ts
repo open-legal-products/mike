@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ensureMikeFolder,
   relocateProjectFolder,
@@ -10,6 +10,7 @@ import {
   stopLocalFiles,
   syncLocalFiles,
 } from "./localFiles.sync";
+import { oneFolderAtATime, releaseProjectFolder, withholdProjectFolder } from "./localFiles.attaching";
 
 // Starting listens for chosen folders on the channel to the process that
 // started this one, and lets go of that channel so that listening is not what
@@ -161,6 +162,148 @@ describe("a project whose record did not follow the Mike folder when it moved", 
     await settleProjectFolders(db, [row]);
     expect(row.local_folder).toBe(old);
     expect(writes).toEqual([]);
+  });
+});
+
+describe("a project that has no folder yet", () => {
+  let mike: string;
+  type Placed = { name: string; local_folder: string | null; local_folder_kind: string | null };
+
+  /** The projects as the database holds them now, which may be ahead of what a pass read. */
+  function projectsDb(stored: Map<string, Placed>) {
+    const db = {
+      from: () => ({
+        update(values: Partial<Placed>) {
+          let id = "";
+          let onlyWithout = false;
+          const query = {
+            eq(_column: string, value: string) {
+              id = value;
+              return query;
+            },
+            is() {
+              onlyWithout = true;
+              return query;
+            },
+            async select() {
+              const row = stored.get(id);
+              if (!row || (onlyWithout && row.local_folder !== null)) return { data: [], error: null };
+              Object.assign(row, values);
+              return { data: [{ id }], error: null };
+            },
+          };
+          return query;
+        },
+        select() {
+          let id = "";
+          const query = {
+            eq(_column: string, value: string) {
+              id = value;
+              return query;
+            },
+            async maybeSingle() {
+              const row = stored.get(id);
+              return { data: row ? { id, ...row } : null, error: null };
+            },
+          };
+          return query;
+        },
+      }),
+    };
+    return db as never;
+  }
+
+  const without = (id: string, name: string) => ({ id, name, local_folder: null as string | null, local_folder_kind: null as string | null });
+
+  beforeEach(async () => {
+    mike = await fs.mkdtemp(path.join(os.tmpdir(), "mike-place-"));
+    vi.stubEnv("MIKE_LOCAL_FILES", "1");
+    vi.stubEnv("MIKE_FOLDER", mike);
+  });
+
+  afterEach(async () => {
+    await fs.rm(mike, { recursive: true, force: true });
+  });
+
+  it("is given one in the Mike folder", async () => {
+    const row = without("p1", "Acme");
+    const stored = new Map([["p1", { name: "Acme", local_folder: null, local_folder_kind: null } as Placed]]);
+    await settleProjectFolders(projectsDb(stored), [row], "u1");
+    const folder = path.join(mike, "Projects", "Acme");
+    expect(row).toMatchObject({ local_folder: folder, local_folder_kind: "new" });
+    expect(stored.get("p1")).toMatchObject({ local_folder: folder, local_folder_kind: "new" });
+    expect(await fs.readdir(path.join(mike, "Projects"))).toEqual(["Acme"]);
+  });
+
+  // Made from a folder of the person's own, and given it after the pass had
+  // read the project without one: that folder is the project's, and the one
+  // made here is not left behind.
+  it("keeps the folder it was given while the pass was at work", async () => {
+    const row = without("p1", "Acme");
+    const chosen = path.join(mike, "elsewhere", "Acme matter");
+    const stored = new Map([["p1", { name: "Acme", local_folder: chosen, local_folder_kind: "existing" } as Placed]]);
+    await settleProjectFolders(projectsDb(stored), [row], "u1");
+    expect(stored.get("p1")).toMatchObject({ local_folder: chosen, local_folder_kind: "existing" });
+    expect(row).toMatchObject({ local_folder: chosen, local_folder_kind: "existing" });
+    expect(await fs.readdir(path.join(mike, "Projects"))).toEqual([]);
+  });
+
+  it("is left alone while a request is giving that person's project a folder", async () => {
+    const row = without("p1", "Acme");
+    const stored = new Map([["p1", { name: "Acme", local_folder: null, local_folder_kind: null } as Placed]]);
+    await oneFolderAtATime("u1", () => settleProjectFolders(projectsDb(stored), [row], "u1"));
+    expect(row.local_folder).toBeNull();
+    expect(await fs.readdir(mike)).toEqual([]);
+    // Another person's request is not a reason to wait.
+    await oneFolderAtATime("u2", () => settleProjectFolders(projectsDb(stored), [row], "u1"));
+    expect(row.local_folder).toBe(path.join(mike, "Projects", "Acme"));
+  });
+
+  it("is left without one while it is waiting to be taken back", async () => {
+    const row = without("p1", "Acme");
+    const stored = new Map([["p1", { name: "Acme", local_folder: null, local_folder_kind: null } as Placed]]);
+    withholdProjectFolder("p1");
+    try {
+      await settleProjectFolders(projectsDb(stored), [row], "u1");
+      expect(row.local_folder).toBeNull();
+    } finally {
+      releaseProjectFolder("p1");
+    }
+    await settleProjectFolders(projectsDb(stored), [row], "u1");
+    expect(row.local_folder).toBe(path.join(mike, "Projects", "Acme"));
+  });
+
+  // A name the disk refuses, or a project that cannot be told: said, and the
+  // other projects are still given their folders and read.
+  it("does not stop the others when one cannot be given a folder", async () => {
+    const first = without("p1", "Refused");
+    const second = without("p2", "Globex");
+    const stored = new Map([
+      ["p1", { name: "Refused", local_folder: null, local_folder_kind: null } as Placed],
+      ["p2", { name: "Globex", local_folder: null, local_folder_kind: null } as Placed],
+    ]);
+    const mkdir = fs.mkdir.bind(fs);
+    const spy = vi.spyOn(fs, "mkdir").mockImplementation(async (dir, options) => {
+      if (path.basename(String(dir)) === "Refused") throw Object.assign(new Error("name too long"), { code: "ENAMETOOLONG" });
+      return mkdir(dir, options);
+    });
+    try {
+      await expect(settleProjectFolders(projectsDb(stored), [first, second], "u1")).resolves.toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(first.local_folder).toBeNull();
+    expect(second.local_folder).toBe(path.join(mike, "Projects", "Globex"));
+  });
+
+  // A name as long as a project may have is still a folder that can be made.
+  it("is given a folder whatever the length of its name", async () => {
+    const name = "Smith v. " + "案".repeat(85);
+    const row = without("p1", name);
+    const stored = new Map([["p1", { name, local_folder: null, local_folder_kind: null } as Placed]]);
+    await settleProjectFolders(projectsDb(stored), [row], "u1");
+    expect(row.local_folder).not.toBeNull();
+    expect((await fs.stat(row.local_folder!)).isDirectory()).toBe(true);
   });
 });
 

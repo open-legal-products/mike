@@ -16,9 +16,14 @@ export {
   getDocumentPath,
   getFolderPath,
   getProjectFolder,
-  oneFolderAtATime,
   summarizeFolder,
 } from "./localFiles.info";
+
+export {
+  oneFolderAtATime,
+  withholdProjectFolder,
+  releaseProjectFolder,
+} from "./localFiles.attaching";
 
 export { localFilesEnabled } from "./localFiles.paths";
 

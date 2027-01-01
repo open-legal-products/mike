@@ -67,6 +67,12 @@ type CopyListener = (saved: {
     accepted: ReadonlySet<string>;
     /** Those of them whose screen has already been told. */
     told: ReadonlySet<string>;
+    /**
+     * What the document shows now, and where to download it: the proposal a
+     * card named is gone once every change is decided. Null when not known.
+     */
+    versionId: string | null;
+    downloadUrl: string | null;
 }) => void;
 const copyListeners = new Set<CopyListener>();
 
@@ -95,9 +101,12 @@ async function filenameOf(conflict: EditConflict): Promise<string | null> {
 
 async function saveAsCopy(conflict: EditConflict): Promise<void> {
     try {
-        const { filename, accepted_edit_ids } = await saveDocumentEditsAsCopy(
-            conflict.documentId,
-        );
+        const {
+            filename,
+            accepted_edit_ids,
+            version_id: versionId,
+            download_url: downloadUrl,
+        } = await saveDocumentEditsAsCopy(conflict.documentId);
         // The changes that are in the copy are decided. One that was
         // proposed while the copy was being written is not in it, and its
         // card stays as it was.
@@ -110,12 +119,21 @@ async function saveAsCopy(conflict: EditConflict): Promise<void> {
                 editId: annotation.edit_id,
                 documentId: conflict.documentId,
                 status: "accepted",
-                versionId: null,
-                downloadUrl: null,
+                // What the document shows now. The card for its download
+                // named the proposal, which is gone when this was the last
+                // change to decide.
+                versionId,
+                downloadUrl,
             });
         }
         for (const listener of [...copyListeners]) {
-            listener({ documentId: conflict.documentId, accepted, told });
+            listener({
+                documentId: conflict.documentId,
+                accepted,
+                told,
+                versionId,
+                downloadUrl,
+            });
         }
         notifySuccess("Saved as a copy", filename);
     } catch (error) {

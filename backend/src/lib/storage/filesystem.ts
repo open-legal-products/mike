@@ -113,16 +113,22 @@ const PRIVATE_MODE = 0o600;
  * Give the file about to replace `target` the permissions `target` has, so
  * that a document the person keeps to themselves is not opened to everyone
  * who can reach the folder by being edited. (Its group too, where this user
- * may give it; a rename would otherwise make it this user's own group's.)
+ * may give it; a rename would otherwise make it this user's own group's.
+ * Where the group cannot be given, the group's permissions are dropped.)
  * With nothing there to take after, it stays the person's own.
  */
 async function takeAccessOf(target: string, temp: string): Promise<void> {
   const existing = await fs.stat(target).catch(() => null);
   if (!existing) return;
+  let mode = existing.mode & 0o7777;
   if (process.platform !== "win32" && typeof process.getuid === "function") {
     await fs.chown(temp, process.getuid(), existing.gid).catch(() => {});
+    // Where the group could not be given, what the old group could do must
+    // not pass to this user's own group: nobody gains access by an edit.
+    const made = await fs.stat(temp);
+    if (made.gid !== existing.gid) mode &= ~0o2070;
   }
-  await fs.chmod(temp, existing.mode & 0o7777);
+  await fs.chmod(temp, mode);
 }
 
 /**

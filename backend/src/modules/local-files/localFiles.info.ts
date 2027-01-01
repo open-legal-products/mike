@@ -10,7 +10,6 @@ import { type Db } from "../../lib/supabase";
 import { ok, failure, type ServiceResult } from "../../lib/serviceResult";
 import {
   exportsRoot,
-  folderOverlap,
   folderRefusal,
   libraryRoot,
   mikeFolder,
@@ -170,33 +169,23 @@ export type FolderSummary =
   | { ok: false; folder: string; refusal: FolderRefusal | { reason: "not_found" } };
 
 /**
- * A folder's path with every link in it followed, or the path as given when
- * the disk will not say (the folder is not there, or cannot be reached).
+ * A folder's path with every link in it followed. Of a folder that is not
+ * there (a project's, while its disk is away), the nearest folder above it
+ * that is there is followed, and the rest of the path is put back on: a
+ * folder reached through a link is known for the same place whether or not
+ * it is there just now.
  */
-async function onDisk(folder: string): Promise<string> {
-  return fs.realpath(folder).catch(() => path.resolve(folder));
-}
-
-/**
- * Whether a folder is free, and giving it to a project, are two steps: the
- * person's projects are read, and some time later one of them is written.
- * Run through here, one person's requests take those steps one after the
- * other, so of two that ask for the same folder the second reads what the
- * first wrote, and is refused. (Only the desktop app's backend gives folders
- * to projects, and it is one process.)
- */
-const attaching = new Map<string, Promise<void>>();
-export function oneFolderAtATime<T>(userId: string, work: () => Promise<T>): Promise<T> {
-  const run = (attaching.get(userId) ?? Promise.resolve()).then(work, work);
-  const settled = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  attaching.set(userId, settled);
-  void settled.then(() => {
-    if (attaching.get(userId) === settled) attaching.delete(userId);
-  });
-  return run;
+export async function onDisk(folder: string): Promise<string> {
+  const whole = path.resolve(folder);
+  const rest: string[] = [];
+  for (let at = whole; ; ) {
+    const real = await fs.realpath(at).catch(() => null);
+    if (real) return path.join(real, ...rest);
+    const above = path.dirname(at);
+    if (above === at) return whole; // Nothing of it is there, not even its disk.
+    rest.unshift(path.basename(at));
+    at = above;
+  }
 }
 
 /** What making a project from `folder` would take in, or why it cannot be one. */
@@ -221,9 +210,10 @@ export async function summarizeFolder(
   const context = { home: homeFolder(), mikeFolder: mikeFolder(), projects };
   const refusal =
     folderRefusal(folder, context) ??
-    // And once more by the names the disk itself gives: a link to a
-    // project's folder, or to the Mike folder, is that folder.
-    folderOverlap(await onDisk(folder), {
+    // And once more by the names the disk itself gives, with every rule: a
+    // link to a project's folder, to the Mike folder or to a system folder
+    // is that folder.
+    folderRefusal(await onDisk(folder), {
       home: await onDisk(context.home),
       mikeFolder: context.mikeFolder ? await onDisk(context.mikeFolder) : null,
       projects: await Promise.all(

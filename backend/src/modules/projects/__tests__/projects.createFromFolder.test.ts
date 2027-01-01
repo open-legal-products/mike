@@ -11,6 +11,7 @@ vi.mock("../../../lib/audit", async (original) => ({
   recordAudit: mocks.recordAudit,
 }));
 import { createProject } from "../projects.service";
+import { projectFolderWithheld } from "../../local-files/localFiles.attaching";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -41,22 +42,62 @@ describe("a project made from a folder", () => {
   // one chosen, and asking again would make a second project.
   it("is taken back when its folder could not be recorded", async () => {
     const away = { message: "the database is away" };
-    const fake = scriptedDb([made, { table: "projects", op: "update", error: away }]);
+    const refused = { table: "projects", op: "update", error: away } as const;
+    const fake = scriptedDb([made, refused, refused]);
 
     const result = await createProject(fake.db, asked);
 
     expect(result).toEqual({ ok: false, kind: "db_error", error: away });
     expect(mocks.deleteProjectsByIds).toHaveBeenCalledWith(fake.db, ["p1"]);
     expect(mocks.recordAudit).not.toHaveBeenCalled();
+    expect(projectFolderWithheld("p1")).toBe(false);
     fake.done();
   });
 
-  it("answers with the same failure when it cannot be taken back either", async () => {
+  it("is given its folder at the second try when the first did not go through", async () => {
+    const fake = scriptedDb([
+      made,
+      { table: "projects", op: "update", error: { message: "a moment's trouble" } },
+      { table: "projects", op: "update" },
+    ]);
+
+    expect(await createProject(fake.db, asked)).toMatchObject({
+      ok: true,
+      project: { id: "p1", local_folder: asked.localFolder, local_folder_kind: "existing" },
+    });
+    expect(mocks.deleteProjectsByIds).not.toHaveBeenCalled();
+    fake.done();
+  });
+
+  // Neither given its folder nor taken back: it is there, and asking again
+  // must not leave two. Mike makes no folder for it meanwhile, and it is
+  // taken back before the next project is made.
+  it("is taken back before the next project is made when it could not be at the time", async () => {
     mocks.deleteProjectsByIds.mockRejectedValue(new Error("still away"));
     const away = { message: "the database is away" };
-    const fake = scriptedDb([made, { table: "projects", op: "update", error: away }]);
+    const refused = { table: "projects", op: "update", error: away } as const;
+    const first = scriptedDb([made, refused, refused]);
 
-    expect(await createProject(fake.db, asked)).toEqual({ ok: false, kind: "db_error", error: away });
-    fake.done();
+    expect(await createProject(first.db, asked)).toEqual({ ok: false, kind: "db_error", error: away });
+    first.done();
+    expect(projectFolderWithheld("p1")).toBe(true);
+
+    // Asked again while it still cannot be taken back: nothing is made.
+    const second = scriptedDb([]);
+    expect(await createProject(second.db, asked)).toMatchObject({ ok: false, kind: "db_error" });
+    second.done();
+    expect(mocks.deleteProjectsByIds).toHaveBeenLastCalledWith(second.db, ["p1"]);
+    expect(projectFolderWithheld("p1")).toBe(true);
+
+    // And once it can be: it goes, and the project that was meant is made.
+    mocks.deleteProjectsByIds.mockResolvedValue(1);
+    const third = scriptedDb([
+      { rpc: "create_project_with_memory", data: { id: "p2", name: "Acme" } },
+      { table: "projects", op: "update" },
+    ]);
+    expect(await createProject(third.db, asked)).toMatchObject({ ok: true, project: { id: "p2" } });
+    third.done();
+    expect(mocks.deleteProjectsByIds).toHaveBeenLastCalledWith(third.db, ["p1"]);
+    expect(projectFolderWithheld("p1")).toBe(false);
   });
 });

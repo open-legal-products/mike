@@ -246,21 +246,23 @@ function useEditsSavedAsCopy(
     });
     useEffect(
         () =>
-            onEditsSavedAsCopy(({ documentId, accepted, told }) => {
-                for (const { annotation } of latest.current.pending) {
-                    if (annotation.document_id !== documentId) continue;
-                    // Not in the copy: still to be decided.
-                    if (!accepted.has(annotation.edit_id)) continue;
-                    if (told.has(annotation.edit_id)) continue;
-                    latest.current.onResolved?.({
-                        editId: annotation.edit_id,
-                        documentId,
-                        status: "accepted",
-                        versionId: null,
-                        downloadUrl: null,
-                    });
-                }
-            }),
+            onEditsSavedAsCopy(
+                ({ documentId, accepted, told, versionId, downloadUrl }) => {
+                    for (const { annotation } of latest.current.pending) {
+                        if (annotation.document_id !== documentId) continue;
+                        // Not in the copy: still to be decided.
+                        if (!accepted.has(annotation.edit_id)) continue;
+                        if (told.has(annotation.edit_id)) continue;
+                        latest.current.onResolved?.({
+                            editId: annotation.edit_id,
+                            documentId,
+                            status: "accepted",
+                            versionId,
+                            downloadUrl,
+                        });
+                    }
+                },
+            ),
         [],
     );
 }

@@ -155,12 +155,11 @@ function comparing(platform: NodeJS.Platform) {
 
 /**
  * The part of `folderRefusal` that is about other folders: the home folder,
- * the Mike folder and other projects'. It is asked a second time with every
- * path as the disk itself names it (links followed), because a link to a
- * project's folder is that folder under another name, and two projects on it
- * would read and write the same files.
+ * the Mike folder and other projects'. (`folderRefusal` as a whole is asked
+ * twice, the second time with every path as the disk itself names it, links
+ * followed: see `summarizeFolder`.)
  */
-export function folderOverlap(
+function folderOverlap(
   folder: string,
   context: {
     home?: string;

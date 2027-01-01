@@ -312,6 +312,25 @@ export function createFolderStore(db: Db, scope: FolderScope): Store {
       if (place.filename !== document.filename) await rename(document, place.filename);
     },
 
+    async fileStayed(document) {
+      const info = held.get(document.id);
+      try {
+        if (info?.fileKey && document.localPath) await linkLocalFile(info.fileKey, document.localPath);
+      } finally {
+        check(
+          "put document back",
+          await db
+            .from("documents")
+            .update({
+              local_path: document.localPath,
+              local_size: document.size,
+              local_mtime_ms: document.mtimeMs,
+            })
+            .eq("id", document.id),
+        );
+      }
+    },
+
     async contentsChanged(document, place) {
       const info = held.get(document.id);
       if (info?.fileVersionId) {

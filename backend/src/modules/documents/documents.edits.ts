@@ -16,9 +16,10 @@ import {
     FILE_IN_USE,
     isHeldFileError,
     isLocalFileVersion,
-    localFileChangedSinceProposal,
     localFileInUse,
     saveProposalAsCopy,
+    takeUnrecordedAcceptOutOfFile,
+    unrecordedAccept,
     withLocalDocumentLock,
 } from "./documents.localFile";
 // devLog comes from lib/chat/types (a leaf file — importing the whole chat
@@ -55,6 +56,14 @@ const IN_USE = {
     status: 409,
     code: FILE_IN_USE,
     detail: "This document cannot be changed while it is open in another program.",
+} as const;
+// Desktop: the accept of this change is already in the person's file and in
+// the proposal, and only its record failed. It cannot be taken back out from
+// here, so it is not recorded as rejected: accepting again finishes it.
+const ACCEPT_UNRECORDED = {
+    ok: false,
+    status: 409,
+    detail: "This change is already in the document. Accept it again to finish.",
 } as const;
 
 export function resolveEdit(
@@ -143,6 +152,7 @@ async function resolveEditOnce(
             devLog(`[edit-resolution] doc access denied for resolved edit`);
             return { ok: false, detail: "Document not found" };
         }
+        unrecordedAccept.recorded(editId);
         // Desktop: a decision recorded whose proposal was not closed (the
         // close failed, or the app stopped) is finished here.
         const closed = await closeProposalIfDecided(db, { documentId, userId });
@@ -184,9 +194,12 @@ async function resolveEditOnce(
         return { ok: false, status: 403, detail: DOCUMENT_EDIT_FORBIDDEN };
 
     // The desktop app applies an accepted change to the person's own file.
-    // One changed in another program since the proposal is not overwritten.
-    if (mode === "accept" && (await localFileChangedSinceProposal(db, documentId))) return CHANGED_ON_DISK;
+    // Whether that file was changed in another program since the proposal is
+    // decided where the file is written (carryAcceptedChangeIntoFile), which
+    // knows what is about to be written: a file that already says it is an
+    // earlier try of this accept, not someone else's change.
     if (mode === "accept" && (await localFileInUse(db, documentId))) return IN_USE;
+    if (mode === "reject" && unrecordedAccept.awaits(editId)) return ACCEPT_UNRECORDED;
 
     const active = await loadActiveVersion(documentId, db);
     const latestPath = active?.storage_path ?? null;
@@ -230,15 +243,16 @@ async function resolveEditOnce(
         // (or an earlier try applied it and could not write the file). The
         // stored proposal is what the file is written from, before the
         // decision is recorded.
-        if (mode === "accept") {
-            const carried = await carryAcceptedChangeIntoFile(db, {
-                documentId,
-                proposal: { id: active.id, bytes: Buffer.from(raw) },
-                decidedEditId: editId,
-            });
-            if (carried === "changed") return CHANGED_ON_DISK;
-            if (carried === "in_use") return IN_USE;
-        }
+        const carried =
+            mode === "accept"
+                ? await carryAcceptedChangeIntoFile(db, {
+                      documentId,
+                      proposal: { id: active.id, bytes: Buffer.from(raw) },
+                      decidedEditId: editId,
+                  })
+                : "not_a_file";
+        if (carried === "changed") return CHANGED_ON_DISK;
+        if (carried === "in_use") return IN_USE;
         // Still update DB status so the UI reflects the decision — the change
         // may have been auto-consumed by a previous accept/reject pass.
         const { error: updErr } = await db
@@ -246,6 +260,12 @@ async function resolveEditOnce(
             .update({ status: mode === "accept" ? "accepted" : "rejected", resolved_at: new Date().toISOString() })
             .eq("id", editId);
         devLog(`[edit-resolution] status-only update`, { updErr });
+        // In the file and not on record: said, rather than answered as done.
+        if (updErr && carried === "written") {
+            unrecordedAccept.note(editId);
+            return { ok: false, detail: "Failed to resolve edit", error: updErr };
+        }
+        if (!updErr) unrecordedAccept.recorded(editId);
         const closed = updErr ? null : await closeProposalIfDecided(db, { documentId, userId });
         const payload = {
             ok: true,
@@ -274,6 +294,11 @@ async function resolveEditOnce(
     // refused here with nothing decided anywhere, so the answer is true and
     // the change can still be rejected or kept as a copy. If a later step
     // fails the change stays undecided, and asking again finishes it.
+    //
+    // Rejecting does not touch the file, with one exception: an accept of
+    // this same change that wrote the file and then failed. The change is
+    // then still undecided and in the file, and is taken out again before
+    // the rejection is recorded (takeUnrecordedAcceptOutOfFile).
     const carried =
         mode === "accept"
             ? await carryAcceptedChangeIntoFile(db, {
@@ -281,7 +306,12 @@ async function resolveEditOnce(
                   proposal: { id: active.id, bytes: Buffer.from(resolvedBytes) },
                   decidedEditId: editId,
               })
-            : "not_a_file";
+            : await takeUnrecordedAcceptOutOfFile(db, {
+                  documentId,
+                  proposal: { id: active.id, bytes: Buffer.from(raw) },
+                  rejected: Buffer.from(resolvedBytes),
+                  edit,
+              });
     if (carried === "changed") return CHANGED_ON_DISK;
     if (carried === "in_use") return IN_USE;
 
@@ -347,10 +377,17 @@ async function resolveEditOnce(
         statusErr,
     });
     // Written to the file but not recorded: say so, rather than answer as
-    // if the change were decided.
+    // if the change were decided. For an accept the proposal now holds the
+    // change as decided too, so the file can no longer tell a rejection what
+    // to undo: rejecting is refused until the accept is on record. That is
+    // remembered by this process only. After a restart in exactly this
+    // state a rejection is recorded while the file and the proposal both
+    // keep the change, which agree with each other and not with the record.
     if (statusErr && carried === "written") {
+        if (mode === "accept") unrecordedAccept.note(editId);
         return { ok: false, detail: "Failed to resolve edit", error: statusErr };
     }
+    if (!statusErr && mode === "accept") unrecordedAccept.recorded(editId);
     const { count: remainingPending, error: countErr } = await db
         .from("document_edits")
         .select("id", { count: "exact", head: true })
@@ -439,10 +476,29 @@ async function saveEditsAsCopyInTurn(
             ? { ok: false, status: 409, detail: "There is no proposed edit to save." }
             : { ok: false, detail: "Document not found" };
     }
+    // What the document shows now: with everything decided the proposal is
+    // gone and the file is the document again, and a card that still named
+    // the proposal would ask about a version that no longer exists. Only a
+    // convenience for the screen, so a failure here does not fail the save.
+    let shown: { version_id: string | null; download_url: string | null } = { version_id: null, download_url: null };
+    try {
+        const now = await loadActiveVersion(documentId, db);
+        if (now?.storage_path) {
+            shown = {
+                version_id: now.id,
+                download_url: await createDownloadUrl(
+                    now.storage_path,
+                    downloadFilenameForVersion(now.filename, now.version_number, now.source === "assistant_edit"),
+                ),
+            };
+        }
+    } catch {
+        // The screen keeps what it had and reads the document again later.
+    }
     // The ids say which cards are now decided: a change proposed while the
     // copy was being written is not among them.
     return {
         ok: true,
-        body: { ok: true, filename: result.filename, accepted_edit_ids: result.acceptedEditIds },
+        body: { ok: true, filename: result.filename, accepted_edit_ids: result.acceptedEditIds, ...shown },
     };
 }

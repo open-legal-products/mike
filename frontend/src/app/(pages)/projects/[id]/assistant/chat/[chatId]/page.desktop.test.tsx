@@ -515,13 +515,20 @@ describe("the project's chat page in the desktop app", () => {
         await renderWorkspace();
         const loads = vi.mocked(getProject).mock.calls.length;
         let answerEarlier: (project: unknown) => void = () => {};
+        // The reload that follows is held back too: while it is, what is on
+        // the list is what the out-of-date answer left there.
+        let answerLater: (project: unknown) => void = () => {};
         vi.mocked(getProject)
             .mockReturnValueOnce(
                 new Promise((resolve) => {
                     answerEarlier = resolve;
                 }) as never,
             )
-            .mockResolvedValueOnce({ ...listed, documents: [draft, budget] } as never);
+            .mockReturnValueOnce(
+                new Promise((resolve) => {
+                    answerLater = resolve;
+                }) as never,
+            );
         state.uploadProjectDocuments.mockResolvedValueOnce([
             { status: "completed", result: budget },
         ]);
@@ -548,6 +555,15 @@ describe("the project's chat page in the desktop app", () => {
         // Its answer is out of date and is dropped; the project is asked for
         // once more, now that it has ended.
         await waitFor(() => expect(getProject).toHaveBeenCalledTimes(loads + 2));
+        // That second answer has not come: the upload is on the list because
+        // the first did not take it off, not because a later one put it back.
+        expect(
+            screen.getByRole("button", { name: "Delete Budget.xlsx from the list" }),
+        ).toBeVisible();
+
+        await act(async () => {
+            answerLater({ ...listed, documents: [draft, budget] });
+        });
         expect(
             screen.getByRole("button", { name: "Delete Budget.xlsx from the list" }),
         ).toBeVisible();
@@ -567,10 +583,16 @@ describe("the project's chat page in the desktop app", () => {
         await renderWorkspace();
         const loads = vi.mocked(getProject).mock.calls.length;
         let answerEarlier: (project: unknown) => void = () => {};
+        let answerLater: (project: unknown) => void = () => {};
         vi.mocked(getProject)
             .mockReturnValueOnce(
                 new Promise((resolve) => {
                     answerEarlier = resolve;
+                }) as never,
+            )
+            .mockReturnValueOnce(
+                new Promise((resolve) => {
+                    answerLater = resolve;
                 }) as never,
             )
             .mockResolvedValue({ ...listed, documents: [draft, ...added] } as never);
@@ -618,14 +640,24 @@ describe("the project's chat page in the desktop app", () => {
         });
         await waitFor(() => expect(getProject).toHaveBeenCalledTimes(loads + 2));
         await frame();
-        // The out-of-date answer took nothing off the list, and no batch
-        // asked again on its own.
+        const allListed = () => {
+            for (const document of added) {
+                expect(
+                    screen.getByRole("button", { name: `Delete ${document.filename} from the list` }),
+                ).toBeVisible();
+            }
+        };
+        // The out-of-date answer took nothing off the list: the reload that
+        // follows has not answered yet, so nothing has put a row back.
+        allListed();
+
+        await act(async () => {
+            answerLater({ ...listed, documents: [draft, ...added] });
+        });
+        await frame();
+        // And no batch asked again on its own.
         expect(getProject).toHaveBeenCalledTimes(loads + 2);
-        for (const document of added) {
-            expect(
-                screen.getByRole("button", { name: `Delete ${document.filename} from the list` }),
-            ).toBeVisible();
-        }
+        allListed();
     });
 
     it("offers Show in Finder for the open document, not Download", async () => {

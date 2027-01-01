@@ -97,6 +97,7 @@ describe("DocumentSidePanel in the desktop app", () => {
     it.each([
         ["the document is known to have more", { ...doc, latest_version_number: 3 }, true],
         ["nothing says how many there are", doc, true],
+        ["only the version in use is known", { ...doc, active_version_number: 1 }, true],
         ["the document is known to have one", { ...doc, latest_version_number: 1 }, false],
     ])("goes by the document while its history is not loaded: %s", async (_, row, warns) => {
         const user = userEvent.setup();

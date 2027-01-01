@@ -38,8 +38,7 @@ export function safeName(name: string, fallback = "Untitled"): string {
   if (RESERVED.test(stem)) cleaned = `_${cleaned}`;
   // 255 bytes is the limit of a name on both; leave room for " (2)".
   if (Buffer.byteLength(cleaned) > ROOMY_NAME_BYTES) {
-    const extension = path.extname(cleaned);
-    cleaned = fitted(cleaned.slice(0, cleaned.length - extension.length), extension, ROOMY_NAME_BYTES);
+    cleaned = fitted(...splitName(cleaned), ROOMY_NAME_BYTES);
   }
   return cleaned;
 }
@@ -55,7 +54,16 @@ function fitted(base: string, end: string, limit: number): string {
   const characters = Array.from(base);
   let bytes = Buffer.byteLength(base + end);
   while (characters.length > 1 && bytes > limit) bytes -= Buffer.byteLength(characters.pop()!);
-  return characters.join("") + end;
+  // A name may not end in a dot or a space (Windows drops them unasked).
+  const kept = characters.join("");
+  if (bytes <= limit) return end ? kept + end : kept.replace(/[. ]+$/, "") || kept;
+  // The ending alone is too long, which no document's extension is: it is
+  // cut like the rest, from its own end, and what Windows would drop from
+  // the end of a name without saying so is not left there.
+  const whole = Array.from(kept + end);
+  bytes = Buffer.byteLength(whole.join(""));
+  while (whole.length > 1 && bytes > limit) bytes -= Buffer.byteLength(whole.pop()!);
+  return whole.join("").replace(/[. ]+$/, "") || whole.join("");
 }
 
 /**
@@ -67,9 +75,15 @@ function bracketed(base: string, end: string): [string, string] {
   return found ? [found[1], found[2] + end] : [base, end];
 }
 
-/** A file name with its document extension kept whole: "Lease.final", ".docx". */
+/**
+ * A file name with its document extension kept whole: "Lease.final", ".docx".
+ * Only what reads as an extension is one: a few characters with no space
+ * among them. Of "Smith v. Jones", a project's name, nothing is: " Jones" is
+ * part of the name, and is shortened and numbered with the rest of it.
+ */
 function splitName(name: string): [string, string] {
   const extension = path.extname(name);
+  if (!/^\.[^\s.]{1,16}$/u.test(extension)) return [name, ""];
   return [name.slice(0, name.length - extension.length), extension];
 }
 

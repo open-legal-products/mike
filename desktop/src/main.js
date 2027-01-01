@@ -16,7 +16,7 @@ const {
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const { mikeFolderPath, ensureMikeFolder, exportsDir } = require("./local/mike-folder");
+const { mikeFolderPath, ensureMikeFolder, exportsDir, leftBehindNotice } = require("./local/mike-folder");
 const { moveToTrash } = require("./local/trash");
 const { readAnswer, placeIn } = require("./local/files-answer");
 
@@ -1056,6 +1056,10 @@ async function moveMikeFolder() {
         detail: `It is now at ${result.body.folder}. Mike will keep trying to save that while it is open. If it cannot, it will look in the old place the next time it starts.`,
       });
     }
+    // Files that were in use while the old folder was cleared are still in
+    // it, and may say more there than their copies in the new one.
+    const stayed = leftBehindNotice(result.body.left, from);
+    if (stayed) dialog.showMessageBox(win, { type: "warning", message: stayed });
     return;
   }
   const reason = result.body?.reason;

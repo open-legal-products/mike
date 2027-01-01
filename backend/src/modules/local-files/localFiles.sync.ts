@@ -34,8 +34,9 @@ import {
   safeName,
   setMikeFolder,
 } from "./localFiles.paths";
+import { givingAFolder, projectFolderWithheld } from "./localFiles.attaching";
 import { listenForChosenFolders, stopListeningForChosenFolders } from "./localFiles.chosen";
-import { reconcileFolder, type ReconcileResult } from "./localFiles.reconcile";
+import { reconcileFolder, type LeftOriginal, type ReconcileResult } from "./localFiles.reconcile";
 import { isDirectory, scanFolder } from "./localFiles.scan";
 import { createFolderStore, type FolderScope } from "./localFiles.store";
 
@@ -73,6 +74,8 @@ type State = {
   userId: string | null;
   /** Documents that could not be put on disk, and when to try them again. */
   unplaced: Map<string, number>;
+  /** Originals of files fetched from another disk, still to be removed. */
+  leftOriginals: Map<string, LeftOriginal>;
 };
 
 let state: State | null = null;
@@ -145,7 +148,7 @@ const unrecorded = new Map<string, string>();
  * keep that folder's name in step with the project's. A folder the person
  * chose themselves is never renamed.
  */
-export async function settleProjectFolders(db: Db, projects: ProjectRow[]): Promise<void> {
+export async function settleProjectFolders(db: Db, projects: ProjectRow[], userId?: string): Promise<void> {
   const base = projectsRoot();
   for (const project of projects) {
     const renamedTo = unrecorded.get(project.id);
@@ -168,20 +171,19 @@ export async function settleProjectFolders(db: Db, projects: ProjectRow[]): Prom
       } else continue;
     }
     if (!project.local_folder) {
-      await fs.mkdir(base, { recursive: true });
-      const taken = new Set((await fs.readdir(base)).map(nameKey));
-      const name = freeName(safeName(project.name, "Untitled project"), (candidate) =>
-        taken.has(nameKey(candidate)),
-      );
-      const dir = path.join(base, name);
-      await fs.mkdir(dir);
-      const { error } = await db
-        .from("projects")
-        .update({ local_folder: dir, local_folder_kind: "new" })
-        .eq("id", project.id);
-      if (error) throw new Error("local files: place project failed", { cause: error });
-      project.local_folder = dir;
-      project.local_folder_kind = "new";
+      // A project being made from a folder of the person's own has none for
+      // a moment (the request is between making it and giving it that
+      // folder), and one that could be neither given its folder nor taken
+      // back is to have none. Neither is made one here.
+      if ((userId && givingAFolder(userId)) || projectFolderWithheld(project.id)) continue;
+      // One project whose folder cannot be made is said, and is not in the
+      // way of the others: the folders are still read.
+      await place(db, base, project).catch((cause) => {
+        reportError(new Error("local files: place project failed", { cause }), {
+          tags: { operation: "local_files.place_project" },
+          level: "error",
+        });
+      });
       continue;
     }
     if (project.local_folder_kind !== "new") continue;
@@ -229,6 +231,49 @@ export async function settleProjectFolders(db: Db, projects: ProjectRow[]): Prom
       });
     });
   }
+}
+
+/**
+ * Make a folder in ~/Mike/Projects for a project that has none, and tell the
+ * project. The project is told only if it still has none: one that was given
+ * a folder since the projects were read (made from a folder of the person's
+ * own, at this very moment) keeps that one, and the folder made here, which
+ * nothing has been put in, is taken away again.
+ */
+async function place(db: Db, base: string, project: ProjectRow): Promise<void> {
+  await fs.mkdir(base, { recursive: true });
+  const taken = new Set((await fs.readdir(base)).map(nameKey));
+  const name = freeName(safeName(project.name, "Untitled project"), (candidate) => taken.has(nameKey(candidate)));
+  const dir = path.join(base, name);
+  await fs.mkdir(dir);
+  // Only ever an empty folder: `rmdir` removes nothing else.
+  const unmake = () => fs.rmdir(dir).catch(() => {});
+  const told = await db
+    .from("projects")
+    .update({ local_folder: dir, local_folder_kind: "new" })
+    .eq("id", project.id)
+    .is("local_folder", null)
+    .select("id");
+  if (told.error) {
+    await unmake();
+    throw told.error;
+  }
+  if (((told.data ?? []) as unknown[]).length > 0) {
+    project.local_folder = dir;
+    project.local_folder_kind = "new";
+    return;
+  }
+  // It has a folder already, or is no longer there. Read what it has.
+  await unmake();
+  const { data, error } = await db
+    .from("projects")
+    .select("id, name, local_folder, local_folder_kind")
+    .eq("id", project.id)
+    .maybeSingle();
+  if (error) throw error;
+  const now = data as ProjectRow | null;
+  project.local_folder = now?.local_folder ?? null;
+  project.local_folder_kind = now?.local_folder_kind ?? null;
 }
 
 /**
@@ -356,7 +401,7 @@ function settleSoon(): void {
 
 async function refreshRoots(current: State, userId: string): Promise<void> {
   const projects = await listProjects(current.db, userId);
-  await settleProjectFolders(current.db, projects);
+  await settleProjectFolders(current.db, projects, userId);
   const wanted = new Map<string, { dir: string; scope: FolderScope }>();
   wanted.set(LIBRARY_ROOT, { dir: libraryRoot(), scope: { kind: "library", userId } });
   for (const project of projects) {
@@ -466,6 +511,7 @@ async function pass(current: State, options: { everything: boolean }): Promise<v
         now: Date.now(),
         heldElsewhere: () => filesOfOtherFolders(current.db, userId, root),
         keptByMike: (file) => others.some((other) => isInside(file, other.dir)),
+        leftOriginals: current.leftOriginals,
       });
     } catch (error) {
       // One folder that cannot be read must not stop the others, and the
@@ -577,6 +623,7 @@ export function startLocalFiles(connect: () => Db): void {
     appChanged: false,
     userId: null,
     unplaced: new Map(),
+    leftOriginals: new Map(),
   };
   state.timer = setInterval(() => void syncLocalFiles(), TICK_MS);
   state.timer.unref();
@@ -614,7 +661,12 @@ export function projectFolderMissing(projectId: string): boolean {
 }
 
 export type MoveResult =
-  | { ok: true; folder: string }
+  /**
+   * `left`: files that stayed in the old folder because they were in use
+   * while it was cleared (moved to another disk). Each may say more there
+   * than its copy in the new folder does; Mike reads the new folder.
+   */
+  | { ok: true; folder: string; left: number }
   | { ok: false; reason: "not_running" | "same" | "inside" | "not_empty" | "failed" };
 
 /**
@@ -655,7 +707,11 @@ async function moveNow(current: State, from: string, to: string): Promise<MoveRe
   current.timer = null;
   for (const root of current.roots.values()) root.watcher?.close();
   current.roots.clear();
+  // Named by where they were: after the move they are files of the folder
+  // like any other.
+  current.leftOriginals.clear();
   const moved = (async () => {
+    let left = 0;
     try {
       await fs.mkdir(path.dirname(to), { recursive: true });
       // Remove the empty folder, and nothing else: one filled since the
@@ -672,13 +728,14 @@ async function moveNow(current: State, from: string, to: string): Promise<MoveRe
         // Everything is at the new place now. Whatever cannot be removed from
         // the old one is a copy left behind, not a reason to call the move
         // failed and go on reading a folder that is half gone.
-        const left = await removeCopied(from, to, copied).catch((error) => {
+        left = await removeCopied(from, to, copied).catch((error) => {
           reportError(error, { tags: { operation: "local_files.move_cleanup" }, level: "warning" });
           return 0;
         });
         if (left > 0) {
           // Saved at the old place at the very moment it was being cleared:
-          // kept there, not removed unread.
+          // kept there, not removed unread, and the person is told how many
+          // (the answer below carries the count to the shell).
           reportError(new Error("local files: files saved during the move were left at the old place"), {
             tags: { operation: "local_files.move_left" },
             level: "warning",
@@ -700,7 +757,7 @@ async function moveNow(current: State, from: string, to: string): Promise<MoveRe
     } catch (error) {
       reportError(error, { tags: { operation: "local_files.move_records" }, level: "error" });
     }
-    return { ok: true as const, folder: to };
+    return { ok: true as const, folder: to, left };
   })();
   current.running = moved.then(() => undefined);
   const result = await moved;

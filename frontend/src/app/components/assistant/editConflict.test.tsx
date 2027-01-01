@@ -136,6 +136,9 @@ describe("an accept the document's own file stands in the way of", () => {
             filename: "Lease (Mike's edits).docx",
             // Every change proposed to the lease is in the copy.
             accepted_edit_ids: ["edit-1", "edit-2", "edit-3"],
+            // So the proposal is gone, and the file is the document again.
+            version_id: "version-file",
+            download_url: "/documents/document-1/download?file",
         });
         vi.spyOn(console, "error").mockImplementation(() => {});
     });
@@ -213,13 +216,14 @@ describe("an accept the document's own file stands in the way of", () => {
             expect(saved.closest("[data-tone='success']")).toHaveTextContent(
                 "Lease (Mike's edits).docx",
             );
-            // The proposal is closed: its change went into the copy.
+            // The proposal is closed: its change went into the copy. What
+            // named the proposal is told what the document shows instead.
             expect(props.onResolved).toHaveBeenCalledExactlyOnceWith({
                 editId: "edit-1",
                 documentId: "document-1",
                 status: "accepted",
-                versionId: null,
-                downloadUrl: null,
+                versionId: "version-file",
+                downloadUrl: "/documents/document-1/download?file",
             });
             expect(screen.queryByRole("alert")).toBeNull();
             // The original was never accepted into.
@@ -433,9 +437,9 @@ describe("an accept the document's own file stands in the way of", () => {
             ).toEqual([
                 // Accepted into the original before the refusal.
                 ["edit-1", "accepted", "version-2"],
-                // In the copy.
-                ["edit-2", "accepted", null],
-                ["edit-3", "accepted", null],
+                // In the copy: what the document shows now.
+                ["edit-2", "accepted", "version-file"],
+                ["edit-3", "accepted", "version-file"],
             ]);
         });
 
@@ -448,6 +452,9 @@ describe("an accept the document's own file stands in the way of", () => {
             vi.mocked(saveDocumentEditsAsCopy).mockResolvedValue({
                 filename: "Lease (Mike's edits).docx",
                 accepted_edit_ids: ["edit-1", "edit-5"],
+                // A change is still to be decided: the proposal is still shown.
+                version_id: "version-proposal",
+                download_url: "/documents/document-1/download?proposal",
             });
             const props = handlers();
             const elsewhere = handlers();
@@ -477,9 +484,16 @@ describe("an accept the document's own file stands in the way of", () => {
             expect(props.onResolved.mock.calls.map(([args]) => args.editId)).toEqual([
                 "edit-1",
             ]);
-            expect(
-                elsewhere.onResolved.mock.calls.map(([args]) => args.editId),
-            ).toEqual(["edit-5"]);
+            // A screen that did not ask is told the same, version included.
+            expect(elsewhere.onResolved.mock.calls.map(([args]) => args)).toEqual([
+                {
+                    editId: "edit-5",
+                    documentId: "document-1",
+                    status: "accepted",
+                    versionId: "version-proposal",
+                    downloadUrl: "/documents/document-1/download?proposal",
+                },
+            ]);
         });
 
         // The proposal was replaced while the copy was written: nothing was

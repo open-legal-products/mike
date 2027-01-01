@@ -118,7 +118,17 @@ describe("a proposal", () => {
     const { db, calls } = scriptedDb([]);
 
     await local.noteProposalBase(db, "doc-1", { storagePath: KEY, sha256: sha("original") });
-    expect(await local.localFileChangedSinceProposal(db, "doc-1")).toBe(false);
+    expect(
+      await local.noteProposalBaseAhead(db, "doc-1", { versionId: "file-version", storagePath: KEY, sha256: sha("original") }),
+    ).toBeNull();
+    expect(
+      await local.takeUnrecordedAcceptOutOfFile(db, {
+        documentId: "doc-1",
+        proposal: { id: "proposal", bytes: Buffer.from("x") },
+        rejected: Buffer.from("y"),
+        edit: { id: "e1", del_w_id: "d1", ins_w_id: null },
+      }),
+    ).toBe("not_a_file");
     expect(await local.closeProposalIfDecided(db, { documentId: "doc-1", userId: "user-1" })).toBeNull();
     expect(
       await local.carryAcceptedChangeIntoFile(db, {
@@ -143,45 +153,80 @@ describe("a proposal", () => {
   });
 });
 
-describe("a file changed outside Mike", () => {
-  it("is not reported when the file still says what the proposal was made from", async () => {
+describe("a proposal about to be published", () => {
+  const SOURCE = () => ({ versionId: "file-version", storagePath: KEY, sha256: sha("as the review read it") });
+
+  // Recorded first: a proposal is then never published without the record.
+  it("records what the file said before it is published, and can put the earlier record back", async () => {
     const local = await load();
-    const { db } = scriptedDb([DOCUMENT(sha("original"))]);
-    expect(await local.localFileChangedSinceProposal(db, "doc-1")).toBe(false);
+    const { db, calls, done } = scriptedDb([
+      DOCUMENT(sha("original"), "file-version"),
+      { table: "documents", op: "update" },
+      { table: "documents", op: "update" },
+    ]);
+
+    const putBack = await local.noteProposalBaseAhead(db, "doc-1", SOURCE());
+    expect(calls[1].payload).toEqual({ local_edit_base_sha256: sha("as the review read it") });
+
+    await putBack!();
+    expect(calls[2].payload).toEqual({ local_edit_base_sha256: sha("original") });
+    done();
   });
 
-  it("is reported once the file has been edited", async () => {
+  it("is refused when the record cannot be written", async () => {
     const local = await load();
-    await fs.writeFile(file, "edited in Word");
-    const { db } = scriptedDb([DOCUMENT(sha("original"))]);
-    expect(await local.localFileChangedSinceProposal(db, "doc-1")).toBe(true);
+    const { db } = scriptedDb([DOCUMENT(null, "file-version"), { table: "documents", op: "update", error: FAILED }]);
+
+    await expect(local.noteProposalBaseAhead(db, "doc-1", SOURCE())).rejects.toThrow("recording what the file said");
   });
 
-  it("is reported when the file is gone", async () => {
+  it("says so when the earlier record cannot be put back", async () => {
     const local = await load();
-    await fs.rm(file);
-    const { db } = scriptedDb([DOCUMENT(sha("original"))]);
-    expect(await local.localFileChangedSinceProposal(db, "doc-1")).toBe(true);
+    const { db } = scriptedDb([
+      DOCUMENT(null, "file-version"),
+      { table: "documents", op: "update" },
+      { table: "documents", op: "update", error: FAILED },
+    ]);
+
+    const putBack = await local.noteProposalBaseAhead(db, "doc-1", SOURCE());
+    await expect(putBack!()).rejects.toThrow("putting back what the file said");
   });
 
-  // A proposal is shown, and nothing says what the file said when it was
-  // made: the file cannot be shown to be unchanged, so it is not written.
-  it("is reported when a proposal is open and nothing was recorded for it", async () => {
+  it("records nothing for a proposal made on top of another", async () => {
     const local = await load();
-    const { db } = scriptedDb([DOCUMENT(null, "proposal"), FILE_VERSION]);
-    expect(await local.localFileChangedSinceProposal(db, "doc-1")).toBe(true);
+    const { db, calls } = scriptedDb([DOCUMENT(sha("original"))]);
+
+    expect(
+      await local.noteProposalBaseAhead(db, "doc-1", {
+        versionId: "proposal", storagePath: "edits/a.docx", sha256: sha("first proposal"),
+      }),
+    ).toBeNull();
+    expect(calls).toHaveLength(1);
   });
 
-  it("is not reported while the file itself is what is shown", async () => {
+  // Another review published its proposal first. This one read the file
+  // later, and is about to be refused: its reading must not replace the
+  // record the shown proposal is checked against.
+  it("records nothing once another proposal is what the document shows", async () => {
     const local = await load();
-    const { db } = scriptedDb([DOCUMENT(null, "file-version"), FILE_VERSION]);
-    expect(await local.localFileChangedSinceProposal(db, "doc-1")).toBe(false);
-  });
+    const { db, calls } = scriptedDb([DOCUMENT(sha("as the winner read it"), "proposal")]);
 
-  it("is not guessed at when the document cannot be read", async () => {
+    expect(await local.noteProposalBaseAhead(db, "doc-1", SOURCE())).toBeNull();
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("a write the disk refused", () => {
+  it("is known for a held file whether or not storage wrapped what the disk said", async () => {
     const local = await load();
-    const { db } = scriptedDb([{ table: "documents", error: FAILED }]);
-    await expect(local.localFileChangedSinceProposal(db, "doc-1")).rejects.toThrow("reading the document");
+    const busy = Object.assign(new Error("resource busy or locked"), { code: "EBUSY" });
+
+    expect(local.isHeldFileError(busy)).toBe(true);
+    expect(local.isHeldFileError(new Error("Object storage copy failed", { cause: busy }))).toBe(true);
+    expect(local.isHeldFileError(new Error("outer", { cause: new Error("inner", { cause: busy }) }))).toBe(true);
+    expect(local.isHeldFileError(new Error("Object storage copy failed", { cause: new Error("no such bucket") }))).toBe(false);
+    expect(local.isHeldFileError(Object.assign(new Error("no space"), { code: "ENOSPC" }))).toBe(false);
+    expect(local.isHeldFileError(null)).toBe(false);
   });
 });
 
@@ -281,6 +326,88 @@ describe("accepting", () => {
     done();
   });
 
+  // The same, when the first try did not get as far as recording anything
+  // about the file it wrote: the record still says what the proposal was
+  // made from, and the file is still not called changed by someone else.
+  it("finishes an accept whose write was never recorded, after a restart too", async () => {
+    let local = await load();
+    const first = scriptedDb([
+      DOCUMENT(sha("original")),
+      FILE_VERSION,
+      PENDING({ id: "e1", del_w_id: "d1", ins_w_id: null }),
+      { table: "documents", op: "update", error: FAILED },
+    ]);
+    await expect(accept(local, first.db, "one accepted")).rejects.toThrow("recording what the file now says");
+    expect(await fs.readFile(file, "utf8")).toBe("one accepted");
+
+    // A new process: nothing is remembered but what the database and the file say.
+    local = await load();
+    const again = scriptedDb([
+      DOCUMENT(sha("original")),
+      FILE_VERSION,
+      PENDING({ id: "e1", del_w_id: "d1", ins_w_id: null }),
+      { table: "documents", op: "update" },
+    ]);
+    expect(await accept(local, again.db, "one accepted")).toBe("written");
+    expect(again.calls[3].payload).toMatchObject({ local_edit_base_sha256: sha("one accepted") });
+    again.done();
+  });
+
+  // The write was not recorded, and the person goes on to accept another
+  // change. The file says what Mike itself wrote last: nobody else changed it.
+  it("does not take its own unrecorded write for a change made in another program", async () => {
+    const local = await load();
+    const first = scriptedDb([
+      DOCUMENT(sha("original")),
+      FILE_VERSION,
+      PENDING({ id: "e1", del_w_id: "d1", ins_w_id: null }, { id: "e2", del_w_id: "d2", ins_w_id: null }),
+      { table: "documents", op: "update", error: FAILED },
+    ]);
+    await expect(accept(local, first.db, "one accepted")).rejects.toThrow("recording what the file now says");
+
+    const other = scriptedDb([
+      DOCUMENT(sha("original")),
+      FILE_VERSION,
+      PENDING({ id: "e1", del_w_id: "d1", ins_w_id: null }, { id: "e2", del_w_id: "d2", ins_w_id: null }),
+      { table: "documents", op: "update" },
+    ]);
+    expect(
+      await local.carryAcceptedChangeIntoFile(other.db, {
+        documentId: "doc-1",
+        proposal: { id: "proposal", bytes: Buffer.from("two accepted") },
+        decidedEditId: "e2",
+      }),
+    ).toBe("written");
+    expect(await fs.readFile(file, "utf8")).toBe("two accepted [reject d1]");
+    other.done();
+  });
+
+  it("does not write a file that is gone", async () => {
+    const local = await load();
+    await fs.rm(file);
+    const { db, done } = scriptedDb([DOCUMENT(sha("original")), FILE_VERSION, PENDING()]);
+
+    expect(await accept(local, db, "everything accepted")).toBe("changed");
+    done();
+  });
+
+  // A proposal is shown, and nothing says what the file said when it was
+  // made: the file cannot be shown to be unchanged, so it is not written.
+  it("does not write a file nothing was recorded about", async () => {
+    const local = await load();
+    const { db, done } = scriptedDb([DOCUMENT(null), FILE_VERSION, PENDING()]);
+
+    expect(await accept(local, db, "everything accepted")).toBe("changed");
+    expect(await fs.readFile(file, "utf8")).toBe("original");
+    done();
+  });
+
+  it("is not guessed at when the document cannot be read", async () => {
+    const local = await load();
+    const { db } = scriptedDb([{ table: "documents", error: FAILED }]);
+    await expect(accept(local, db, "everything accepted")).rejects.toThrow("reading the document");
+  });
+
   it("says when what the file now says could not be recorded", async () => {
     const local = await load();
     const { db } = scriptedDb([
@@ -341,6 +468,113 @@ describe("accepting", () => {
 
     expect(await accept(local, db, "x")).toBe("not_a_file");
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("rejecting", () => {
+  const E1 = { id: "e1", del_w_id: "d1", ins_w_id: null };
+  const E2 = { id: "e2", del_w_id: "d2", ins_w_id: "i2" };
+  const reject = (local: Awaited<ReturnType<typeof load>>, db: Parameters<typeof local.localFileInUse>[0]) =>
+    local.takeUnrecordedAcceptOutOfFile(db, {
+      documentId: "doc-1",
+      proposal: { id: "proposal", bytes: Buffer.from("proposal") },
+      rejected: Buffer.from("proposal [reject d1]"),
+      edit: E1,
+    });
+  // What an accept of e1 writes while e2 is undecided.
+  const ACCEPTED = "proposal [accept d1] [reject d2,i2]";
+
+  it("leaves the file alone, as it never held the change", async () => {
+    const local = await load();
+    const { db, done } = scriptedDb([DOCUMENT(sha("original")), FILE_VERSION, PENDING(E1, E2)]);
+
+    expect(await reject(local, db)).toBe("not_a_file");
+
+    expect(await fs.readFile(file, "utf8")).toBe("original");
+    expect(lifecycle.updateDocumentVersion).not.toHaveBeenCalled();
+    done();
+  });
+
+  // An accept of this change wrote the file and then failed (the proposal
+  // could not be stored, say), so the change is still undecided. Rejecting it
+  // must not leave it in the file.
+  it("takes the change back out of a file an unfinished accept wrote it into", async () => {
+    const local = await load();
+    await fs.writeFile(file, ACCEPTED);
+    const { db, calls, done } = scriptedDb([
+      DOCUMENT(sha(ACCEPTED)),
+      FILE_VERSION,
+      PENDING(E1, E2),
+      { table: "documents", op: "update" },
+    ]);
+
+    expect(await reject(local, db)).toBe("written");
+
+    const without = "proposal [reject d1] [reject d2,i2]";
+    expect(await fs.readFile(file, "utf8")).toBe(without);
+    expect(calls[3].payload).toMatchObject({ local_edit_base_sha256: sha(without) });
+    expect(lifecycle.updateDocumentVersion).toHaveBeenCalledWith(db, "doc-1", "file-version", {
+      content_sha256: sha(without),
+      size_bytes: Buffer.byteLength(without),
+    });
+    done();
+  });
+
+  // The accept did not even get to record what it wrote: the file is known
+  // by what it says, not by the record.
+  it("does so when nothing was recorded about the accept's write", async () => {
+    const local = await load();
+    await fs.writeFile(file, ACCEPTED);
+    const { db, done } = scriptedDb([
+      DOCUMENT(sha("original")),
+      FILE_VERSION,
+      PENDING(E1, E2),
+      { table: "documents", op: "update" },
+    ]);
+
+    expect(await reject(local, db)).toBe("written");
+    expect(await fs.readFile(file, "utf8")).toBe("proposal [reject d1] [reject d2,i2]");
+    done();
+  });
+
+  it("does not touch a file that says anything else", async () => {
+    const local = await load();
+    await fs.writeFile(file, "saved in Word");
+    const { db, done } = scriptedDb([DOCUMENT(sha("original")), FILE_VERSION, PENDING(E1, E2)]);
+
+    expect(await reject(local, db)).toBe("not_a_file");
+    expect(await fs.readFile(file, "utf8")).toBe("saved in Word");
+    done();
+  });
+
+  it("says when the file is held and the change could not be taken out", async () => {
+    const local = await load();
+    await fs.writeFile(file, ACCEPTED);
+    const storage = await import("../../../lib/storage.js");
+    const upload = vi
+      .spyOn(storage, "uploadFile")
+      .mockRejectedValue(Object.assign(new Error("resource busy or locked"), { code: "EBUSY" }));
+    const { db, done } = scriptedDb([DOCUMENT(sha(ACCEPTED)), FILE_VERSION, PENDING(E1, E2)]);
+
+    expect(await reject(local, db)).toBe("in_use");
+    expect(await fs.readFile(file, "utf8")).toBe(ACCEPTED);
+    upload.mockRestore();
+    done();
+  });
+
+  it("does nothing when the proposal is the file itself", async () => {
+    const local = await load();
+    const { db, done } = scriptedDb([DOCUMENT(null, "file-version"), FILE_VERSION]);
+
+    expect(
+      await local.takeUnrecordedAcceptOutOfFile(db, {
+        documentId: "doc-1",
+        proposal: { id: "file-version", bytes: Buffer.from("the file") },
+        rejected: Buffer.from("the file [reject d1]"),
+        edit: E1,
+      }),
+    ).toBe("not_a_file");
+    done();
   });
 });
 
@@ -579,18 +813,97 @@ describe("saving the proposal as a copy", () => {
     done();
   });
 
-  it("takes the copy back when its changes cannot be recorded", async () => {
+  it("takes the copy back when its changes were not recorded", async () => {
     const local = await load();
-    const { db } = scriptedDb([
+    const { db, calls, done } = scriptedDb([
       DOCUMENT(sha("original")),
       FILE_VERSION,
       PENDING({ id: "e1", del_w_id: "d1", ins_w_id: null }),
       { table: "document_versions", data: { storage_path: "edits/proposal.docx" } },
       { table: "document_edits", op: "update", error: FAILED },
+      // Read back: none of them is accepted.
+      { table: "document_edits", data: [] },
     ]);
 
     await expect(save(local, db)).rejects.toThrow("recording the copy's changes");
     expect(await folder()).toEqual(["Lease.docx"]);
+    expect(calls[5].filters).toEqual(
+      expect.arrayContaining([
+        ["in", "id", ["e1"]],
+        ["eq", "status", "accepted"],
+      ]),
+    );
+    done();
+  });
+
+  // The answer to the update was lost after it was made. The changes are on
+  // record as accepted, so the copy that holds them stays.
+  it("keeps the copy when the update failed to answer but was made", async () => {
+    const local = await load();
+    const { db, done } = scriptedDb([
+      DOCUMENT(sha("original")),
+      FILE_VERSION,
+      PENDING({ id: "e1", del_w_id: "d1", ins_w_id: null }),
+      { table: "document_versions", data: { storage_path: "edits/proposal.docx" } },
+      { table: "document_edits", op: "update", error: FAILED },
+      { table: "document_edits", data: [{ id: "e1", del_w_id: "d1", ins_w_id: null }] },
+      ...CLOSING([{ id: "proposal", version_number: 2 }]),
+    ]);
+
+    expect(await save(local, db)).toEqual({ ok: true, filename: COPY, acceptedEditIds: ["e1"] });
+    expect(await fs.readFile(path.join(path.dirname(file), COPY), "utf8")).toBe("proposal [accept d1]");
+    done();
+  });
+
+  // Unknown twice over. A copy too many can be deleted by hand; a decision
+  // on record with no file behind it cannot be put right.
+  it("keeps the copy when it cannot be read whether its changes were recorded", async () => {
+    const local = await load();
+    const { db, done } = scriptedDb([
+      DOCUMENT(sha("original")),
+      FILE_VERSION,
+      PENDING({ id: "e1", del_w_id: "d1", ins_w_id: null }),
+      { table: "document_versions", data: { storage_path: "edits/proposal.docx" } },
+      { table: "document_edits", op: "update", error: FAILED },
+      { table: "document_edits", error: FAILED },
+    ]);
+
+    await expect(save(local, db)).rejects.toThrow("recording the copy's changes");
+    expect(await folder()).toEqual([COPY, "Lease.docx"].sort());
+    done();
+  });
+
+  // Another program put its own file under the copy's name after the copy
+  // was made. Taking the copy back goes by the file, not the name.
+  it("does not remove a file that replaced its copy", async () => {
+    const local = await load();
+    const copy = path.join(path.dirname(file), COPY);
+    const { db, done } = scriptedDb([
+      DOCUMENT(sha("original")),
+      FILE_VERSION,
+      PENDING({ id: "e1", del_w_id: "d1", ins_w_id: null }),
+      { table: "document_versions", data: { storage_path: "edits/a-newer-proposal.docx" } },
+    ]);
+    const realOpen = fs.open.bind(fs);
+    const open = vi.spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof fs.open>) => {
+      const handle = await realOpen(...args);
+      if (args[1] === "wx") {
+        const close = handle.close.bind(handle);
+        handle.close = async () => {
+          await close();
+          // Saved over by replacing the name with a new file, as editors do.
+          await fs.writeFile(`${copy}.tmp`, "someone else's file");
+          await fs.rename(`${copy}.tmp`, copy);
+        };
+      }
+      return handle;
+    });
+
+    expect(await save(local, db)).toEqual({ ok: false, kind: "changed" });
+    open.mockRestore();
+
+    expect(await fs.readFile(copy, "utf8")).toBe("someone else's file");
+    done();
   });
 
   // The disk filled, or the folder went away, part of the way through.

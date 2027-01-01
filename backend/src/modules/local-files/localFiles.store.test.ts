@@ -9,6 +9,7 @@ const createDocumentVersion = vi.hoisted(() =>
   vi.fn(async (..._args: unknown[]): Promise<{ data: unknown; error: unknown }> => ({ data: {}, error: null })),
 );
 const linked = vi.hoisted(() => ({ file: null as string | null }));
+const linkLocalFile = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => {}));
 vi.mock("../documents/documents.service", async (original) => ({
   ...(await original<typeof import("../documents/documents.service")>()),
   updateDocumentVersion,
@@ -18,6 +19,7 @@ vi.mock("../../lib/storage", async (original) => ({
   ...(await original<typeof import("../../lib/storage")>()),
   // The file a stored key stands for, when it stands for one.
   localFilePath: () => linked.file,
+  linkLocalFile,
 }));
 
 let dir: string;
@@ -26,6 +28,7 @@ beforeEach(async () => {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), "mike-store-"));
   updateDocumentVersion.mockClear();
   createDocumentVersion.mockClear();
+  linkLocalFile.mockReset();
   linked.file = null;
 });
 
@@ -134,5 +137,58 @@ describe("recording that a file's contents changed on disk", () => {
     await expect(
       store.contentsChanged(document, { localPath: file, size: 3, mtimeMs: 2, sha256: "new" }),
     ).rejects.toThrow("record the file as a version");
+  });
+});
+
+// A file that was fetched to another folder and put back, because the move
+// could not be recorded whole: the record is made to say where it is.
+describe("recording that a file stayed where it was", () => {
+  function recordingDb(file: string) {
+    const db = fakeDb(file) as unknown as { from(table: string): Record<string, unknown> };
+    const updates: { table: string; values: Record<string, unknown>; id?: unknown }[] = [];
+    const from = (table: string) => {
+      const rows = db.from(table);
+      return {
+        ...rows,
+        then: undefined,
+        select: rows.select,
+        update(values: Record<string, unknown>) {
+          const update: (typeof updates)[number] = { table, values };
+          updates.push(update);
+          return {
+            eq: async (_column: string, id: unknown) => {
+              update.id = id;
+              return { data: null, error: null };
+            },
+          };
+        },
+      };
+    };
+    return { db: { from } as never, updates };
+  }
+
+  it("ties the stored file to it again and writes its place back", async () => {
+    const file = path.join(dir, "Lease.pdf");
+    const { db, updates } = recordingDb(file);
+    const store = createFolderStore(db, { kind: "library", userId: "u1" });
+    const [document] = await store.documents();
+
+    await store.fileStayed(document);
+
+    expect(linkLocalFile).toHaveBeenCalledWith("local/key", file);
+    expect(updates).toEqual([
+      { table: "documents", values: { local_path: file, local_size: 3, local_mtime_ms: 1 }, id: "d1" },
+    ]);
+  });
+
+  it("writes its place back even when the stored file cannot be tied to it", async () => {
+    const file = path.join(dir, "Lease.pdf");
+    const { db, updates } = recordingDb(file);
+    const store = createFolderStore(db, { kind: "library", userId: "u1" });
+    const [document] = await store.documents();
+    linkLocalFile.mockRejectedValueOnce(new Error("the link could not be written"));
+
+    await expect(store.fileStayed(document)).rejects.toThrow("the link could not be written");
+    expect(updates.map((update) => update.values.local_path)).toEqual([file]);
   });
 });

@@ -15,6 +15,7 @@ const storage = vi.hoisted(() => ({
 const docx = vi.hoisted(() => ({ resolveDocxRevisions: vi.fn() }));
 const lifecycle = vi.hoisted(() => ({ updateDocumentVersion: vi.fn() }));
 const order = vi.hoisted(() => [] as string[]);
+const unrecorded = vi.hoisted(() => new Set<string>());
 const local = vi.hoisted(() => ({
   FILE_CHANGED_ON_DISK: "file_changed_on_disk",
   FILE_IN_USE: "file_in_use",
@@ -22,9 +23,14 @@ const local = vi.hoisted(() => ({
   closeProposalIfDecided: vi.fn(),
   isHeldFileError: (error: unknown) => (error as { code?: string } | null)?.code === "EBUSY",
   isLocalFileVersion: vi.fn(),
-  localFileChangedSinceProposal: vi.fn(),
   localFileInUse: vi.fn(),
   saveProposalAsCopy: vi.fn(),
+  takeUnrecordedAcceptOutOfFile: vi.fn(),
+  unrecordedAccept: {
+    note: (id: string) => void unrecorded.add(id),
+    recorded: (id: string) => void unrecorded.delete(id),
+    awaits: (id: string) => unrecorded.has(id),
+  },
   withLocalDocumentLock: vi.fn(async (_id: string, work: () => Promise<unknown>) => work()),
 }));
 
@@ -74,8 +80,9 @@ function arrange(found = true) {
     order.push("proposal version swapped");
     return { data: { id: "proposal" }, error: null };
   });
-  local.localFileChangedSinceProposal.mockResolvedValue(false);
+  unrecorded.clear();
   local.localFileInUse.mockResolvedValue(false);
+  local.takeUnrecordedAcceptOutOfFile.mockResolvedValue("not_a_file");
   local.isLocalFileVersion.mockResolvedValue(false);
   local.carryAcceptedChangeIntoFile.mockImplementation(async () => {
     order.push("file written");
@@ -91,6 +98,8 @@ afterEach(() => vi.clearAllMocks());
 
 const accept = (db: Parameters<typeof resolveEdit>[5]) =>
   resolveEdit("accept", "doc-1", "edit-1", "user-1", "u@example.test", db);
+const reject = (db: Parameters<typeof resolveEdit>[5]) =>
+  resolveEdit("reject", "doc-1", "edit-1", "user-1", "u@example.test", db);
 
 describe("accepting a change to a document that is a file", () => {
   it("writes the file before anything records the change as decided", async () => {
@@ -223,6 +232,166 @@ describe("accepting a change to a document that is a file", () => {
   });
 });
 
+describe("an accept that reached the file and was not finished", () => {
+  // The proposal could not be stored after the file was written. The change
+  // is still undecided, and the person now rejects it: the file must not be
+  // left holding a change its own record says was refused.
+  it("is taken out of the file when the change is then rejected, before the rejection is recorded", async () => {
+    arrange();
+    storage.uploadFile.mockRejectedValueOnce(new Error("no space left on device"));
+    const first = scriptedDb([
+      { table: "document_edits", data: EDIT },
+      { table: "documents", data: DOC },
+    ]);
+    await expect(accept(first.db)).rejects.toThrow("no space left");
+    expect(order).toEqual(["file written"]);
+
+    order.length = 0;
+    docx.resolveDocxRevisions.mockResolvedValue({ bytes: Buffer.from("proposal, one rejected"), found: true });
+    local.takeUnrecordedAcceptOutOfFile.mockImplementation(async () => {
+      order.push("change taken out of the file");
+      return "written";
+    });
+    const fake = scriptedDb([
+      { table: "document_edits", data: EDIT },
+      { table: "documents", data: DOC },
+      { table: "document_edits", op: "update" },
+      { table: "document_edits", data: [] },
+    ]);
+
+    expect((await reject(fake.db)).ok).toBe(true);
+
+    expect(local.takeUnrecordedAcceptOutOfFile).toHaveBeenCalledWith(fake.db, {
+      documentId: "doc-1",
+      proposal: { id: "proposal", bytes: Buffer.from("proposal") },
+      rejected: Buffer.from("proposal, one rejected"),
+      edit: EDIT,
+    });
+    expect(order).toEqual([
+      "change taken out of the file",
+      "proposal object written",
+      "proposal version swapped",
+      "proposal closed",
+    ]);
+    expect(fake.calls[2].payload).toMatchObject({ status: "rejected" });
+    expect(local.carryAcceptedChangeIntoFile).toHaveBeenCalledTimes(1);
+    fake.done();
+  });
+
+  it("is not recorded as rejected while the file is held and still has the change", async () => {
+    arrange();
+    local.takeUnrecordedAcceptOutOfFile.mockResolvedValue("in_use");
+    const fake = scriptedDb([
+      { table: "document_edits", data: EDIT },
+      { table: "documents", data: DOC },
+    ]);
+
+    expect(await reject(fake.db)).toMatchObject({ ok: false, status: 409, code: "file_in_use" });
+
+    expect(storage.uploadFile).not.toHaveBeenCalled();
+    expect(lifecycle.updateDocumentVersion).not.toHaveBeenCalled();
+    fake.done();
+  });
+
+  it("does not answer a rejection as done when the file was rewritten and the decision could not be recorded", async () => {
+    arrange();
+    local.takeUnrecordedAcceptOutOfFile.mockResolvedValue("written");
+    const fake = scriptedDb([
+      { table: "document_edits", data: EDIT },
+      { table: "documents", data: DOC },
+      { table: "document_edits", op: "update", error: FAILED },
+    ]);
+
+    expect(await reject(fake.db)).toMatchObject({ ok: false, error: FAILED });
+    expect(local.closeProposalIfDecided).not.toHaveBeenCalled();
+    fake.done();
+  });
+
+  // Whether the file was changed by someone else is decided where it is
+  // written, which can tell its own earlier write from another program's. A
+  // check up front could not, and refused the retry of an accept that had
+  // written the file and failed to record it.
+  it("is not refused up front when asked again: the write decides", async () => {
+    arrange();
+    const fake = scriptedDb([
+      { table: "document_edits", data: EDIT },
+      { table: "documents", data: DOC },
+      { table: "document_edits", op: "update" },
+      { table: "document_edits", data: [] },
+    ]);
+
+    expect((await accept(fake.db)).ok).toBe(true);
+    expect(local.carryAcceptedChangeIntoFile).toHaveBeenCalledTimes(1);
+    expect(fake.calls.map((call) => call.table)).toEqual(["document_edits", "documents", "document_edits", "document_edits"]);
+    fake.done();
+  });
+
+  // The stored proposal no longer holds the change, the file was written from
+  // it, and the decision then could not be recorded.
+  it("says so when the proposal already held the change and the decision could not be recorded", async () => {
+    arrange(false);
+    const fake = scriptedDb([
+      { table: "document_edits", data: EDIT },
+      { table: "documents", data: DOC },
+      { table: "document_edits", op: "update", error: FAILED },
+    ]);
+
+    expect(await accept(fake.db)).toMatchObject({ ok: false, error: FAILED });
+    expect(local.closeProposalIfDecided).not.toHaveBeenCalled();
+    fake.done();
+  });
+
+  // The file and the proposal both hold the change now; only the record is
+  // missing. Nothing can take it back out, so it is not recorded as rejected.
+  it.each([
+    ["the proposal was stored", true],
+    ["the proposal already held it", false],
+  ] as const)("cannot be rejected until it is on record, when %s", async (_name, found) => {
+    arrange(found);
+    const failing = scriptedDb([
+      { table: "document_edits", data: EDIT },
+      { table: "documents", data: DOC },
+      { table: "document_edits", op: "update", error: FAILED },
+    ]);
+    expect(await accept(failing.db)).toMatchObject({ ok: false, error: FAILED });
+
+    const refused = scriptedDb([
+      { table: "document_edits", data: EDIT },
+      { table: "documents", data: DOC },
+    ]);
+    expect(await reject(refused.db)).toMatchObject({ ok: false, status: 409 });
+    expect(local.takeUnrecordedAcceptOutOfFile).not.toHaveBeenCalled();
+    refused.done();
+
+    // Accepting again records it, and that is the end of it.
+    arrange(false);
+    unrecorded.add("edit-1");
+    const finished = scriptedDb([
+      { table: "document_edits", data: EDIT },
+      { table: "documents", data: DOC },
+      { table: "document_edits", op: "update" },
+    ]);
+    expect((await accept(finished.db)).ok).toBe(true);
+    expect(unrecorded.has("edit-1")).toBe(false);
+    finished.done();
+  });
+
+  it("leaves the file alone for an ordinary rejection", async () => {
+    arrange();
+    const fake = scriptedDb([
+      { table: "document_edits", data: EDIT },
+      { table: "documents", data: DOC },
+      { table: "document_edits", op: "update" },
+      { table: "document_edits", data: [] },
+    ]);
+
+    expect((await reject(fake.db)).ok).toBe(true);
+    expect(local.carryAcceptedChangeIntoFile).not.toHaveBeenCalled();
+    expect(order).toEqual(["proposal object written", "proposal version swapped", "proposal closed"]);
+    fake.done();
+  });
+});
+
 describe("a document put in its folder with changes still to decide", () => {
   const KEY = "documents/user-1/doc-1/source.docx";
   function arrangeInPlace() {
@@ -313,9 +482,23 @@ describe("keeping the proposal as a copy", () => {
     local.saveProposalAsCopy.mockResolvedValue({ ok: true, filename: "Lease (Mike's edits).docx", acceptedEditIds: ["edit-1"] });
     const fake = scriptedDb([{ table: "documents", data: DOC }]);
 
+    // With everything decided the proposal is gone: the file is what is shown.
+    vi.mocked(loadActiveVersion)
+      .mockResolvedValueOnce(PROPOSAL as never)
+      .mockResolvedValueOnce({
+        id: "file-version", storage_path: FILE.storagePath, filename: "Lease.docx", version_number: 1, source: "upload",
+      } as never);
+
     expect(await save(fake.db)).toEqual({
       ok: true,
-      body: { ok: true, filename: "Lease (Mike's edits).docx", accepted_edit_ids: ["edit-1"] },
+      body: {
+        ok: true,
+        filename: "Lease (Mike's edits).docx",
+        accepted_edit_ids: ["edit-1"],
+        // What a card that named the proposal is to name instead.
+        version_id: "file-version",
+        download_url: `https://example.test/${FILE.storagePath}`,
+      },
     });
     expect(local.saveProposalAsCopy).toHaveBeenCalledWith(fake.db, {
       documentId: "doc-1",

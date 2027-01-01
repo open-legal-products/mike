@@ -69,7 +69,7 @@ describe("moving the Mike folder", () => {
       expect(held).toHaveLength(2);
 
       held[1]();
-      expect(await moving).toEqual({ ok: true, folder: path.join(base, "elsewhere", "Mike") });
+      expect(await moving).toEqual({ ok: true, folder: path.join(base, "elsewhere", "Mike"), left: 0 });
       // And the move ends with a look at everything, at the new place.
       await vi.waitFor(() => expect(held).toHaveLength(3));
     } finally {
@@ -154,11 +154,49 @@ describe("moving the Mike folder to another disk", () => {
     try {
       startLocalFiles(() => db as never);
       const to = path.join(base, "disk", "Mike");
-      expect(await moveMikeFolder(path.join(base, "disk"))).toEqual({ ok: true, folder: to });
+      expect(await moveMikeFolder(path.join(base, "disk"))).toEqual({ ok: true, folder: to, left: 0 });
       expect(await fs.readFile(path.join(to, "Library", "Leases", "Lease.pdf"), "utf8")).toBe("the lease");
       expect(await fs.readdir(path.join(base, "home"))).toEqual([]);
     } finally {
       spy.mockRestore();
+    }
+  });
+
+  // A file that could not be taken from the old folder (open in another
+  // program) stays there. The move is still done, and the answer says how
+  // many stayed, so that the person can be told.
+  it("says how many files stayed in the old folder", async () => {
+    const from = path.join(base, "home", "Mike");
+    await fs.mkdir(path.join(from, "Library"), { recursive: true });
+    await fs.writeFile(path.join(from, "Library", "Lease.pdf"), "the lease");
+    await fs.writeFile(path.join(from, "Library", "Memo.docx"), "a memo");
+    await fs.mkdir(path.join(base, "disk"));
+    vi.stubEnv("MIKE_LOCAL_FILES", "1");
+    vi.stubEnv("MIKE_FOLDER", from);
+    setMikeFolder(from);
+    const db = { from: () => ({ select: () => ({ order: () => ({ limit: async () => ({ data: [] }) }) }) }) };
+    const rename = fs.rename.bind(fs);
+    const unlink = fs.unlink.bind(fs);
+    const held = path.join(from, "Library", "Lease.pdf");
+    const spies = [
+      vi.spyOn(fs, "rename").mockImplementation(async (source, target) => {
+        if (String(source) === from) throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
+        return rename(source, target);
+      }),
+      vi.spyOn(fs, "unlink").mockImplementation(async (file) => {
+        if (String(file) === held) throw Object.assign(new Error("in use"), { code: "EBUSY" });
+        return unlink(file);
+      }),
+    ];
+    try {
+      startLocalFiles(() => db as never);
+      const to = path.join(base, "disk", "Mike");
+      expect(await moveMikeFolder(path.join(base, "disk"))).toEqual({ ok: true, folder: to, left: 1 });
+      expect(await fs.readFile(path.join(to, "Library", "Lease.pdf"), "utf8")).toBe("the lease");
+      expect(await fs.readFile(held, "utf8")).toBe("the lease");
+      await expect(fs.stat(path.join(from, "Library", "Memo.docx"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      for (const spy of spies) spy.mockRestore();
     }
   });
 });

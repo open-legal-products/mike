@@ -105,6 +105,8 @@ describe("AssistantMessage in the desktop app", () => {
         saveDocumentEditsAsCopy.mockResolvedValue({
             filename: "Lease (Mike's edits).docx",
             accepted_edit_ids: ["edit-1", "edit-2"],
+            version_id: "version-file",
+            download_url: "/documents/document-1/download?file",
         });
         const asked = vi.fn();
         const other = vi.fn();
@@ -135,5 +137,49 @@ describe("AssistantMessage in the desktop app", () => {
         expect(other).toHaveBeenCalledExactlyOnceWith(
             expect.objectContaining({ editId: "edit-2", status: "accepted" }),
         );
+    });
+
+    // Every change went into the copy, so the proposal the answer's download
+    // named is gone. The card names what the document shows now: the file
+    // in its folder, and not a version that no longer exists.
+    it("shows the document's own file once its proposal was kept as a copy", async () => {
+        resolveDocumentEdit.mockRejectedValue(
+            new MikeApiError({
+                status: 409,
+                code: "file_changed_on_disk",
+                message: "The file changed on disk.",
+            }),
+        );
+        saveDocumentEditsAsCopy.mockResolvedValue({
+            filename: "Lease (Mike's edits).docx",
+            accepted_edit_ids: ["edit-1"],
+            version_id: "version-file",
+            download_url: "/documents/document-1/download?file",
+        });
+        listDocumentVersions.mockResolvedValue({
+            current_version_id: "version-file",
+            versions: [],
+        });
+        showDocumentFile.mockResolvedValue(true);
+        const user = userEvent.setup();
+        render(
+            <>
+                <AssistantMessage events={answer("edit-1")} />
+                <AppToasts />
+            </>,
+        );
+
+        await user.click(screen.getByRole("button", { name: "Accept" }));
+        await user.click(
+            within(await screen.findByRole("alert")).getByRole("button", {
+                name: "Save as a copy",
+            }),
+        );
+        await screen.findByText("Saved as a copy");
+        await user.click(
+            await screen.findByRole("button", { name: "Show Lease.docx in Finder" }),
+        );
+
+        await waitFor(() => expect(showDocumentFile).toHaveBeenCalledWith("document-1"));
     });
 });

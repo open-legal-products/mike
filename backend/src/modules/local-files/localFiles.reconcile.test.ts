@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   moveFile,
   reconcileFolder,
@@ -71,6 +71,15 @@ class MemoryStore implements Store {
   async moveDocument(document: DocumentRow, place: FilePlace & { folderId: string | null; filename: string }) {
     Object.assign(this.row(document.id), place);
     this.events.push(`moved ${place.filename}`);
+  }
+  async fileStayed(document: DocumentRow) {
+    Object.assign(this.row(document.id), {
+      localPath: document.localPath,
+      size: document.size,
+      mtimeMs: document.mtimeMs,
+      filename: document.filename,
+    });
+    this.events.push(`stayed ${document.filename}`);
   }
   async contentsChanged(document: DocumentRow, place: FilePlace & { sha256: string }) {
     Object.assign(this.row(document.id), place);
@@ -646,5 +655,149 @@ describe("a document that was moved to another folder in the app", () => {
     expect(libraryStore.documentRows).toEqual([]);
     // Without that answer it is a file like any other.
     expect((await look(library, libraryStore, { missing: new Map(), graceMs: 2000, now })).added).toBe(1);
+  });
+
+  // The file was moved and the document could not be told. Left there, the
+  // document would be known again only by its contents, and one edited on
+  // disk since would be taken for a new document and this one for deleted.
+  it("puts the file back when the document cannot be told where it is", async () => {
+    const { id, file } = await movedInApp();
+    // Edited in another program since the app last read it.
+    await fs.writeFile(file, "the lease, as amended on disk");
+    const options = { missing, graceMs: 2000, now, keptByMike: () => true };
+    const record = store.moveDocument.bind(store);
+    store.moveDocument = async () => {
+      throw new Error("the database is away");
+    };
+
+    const result = await look(root, store, options);
+
+    expect(result).toMatchObject({ moved: 0, added: 0, again: true });
+    expect(await tree()).toEqual([]);
+    expect(await fs.readFile(file, "utf8")).toBe("the lease, as amended on disk");
+    expect(store.events).toContain("stayed Lease.pdf");
+    expect(store.documentRows).toHaveLength(1);
+    expect(store.documentRows[0]).toMatchObject({ id, localPath: file });
+
+    // The next look brings it, as the same document.
+    store.moveDocument = record;
+    expect((await look(root, store, options)).moved).toBe(1);
+    expect(store.documentRows).toHaveLength(1);
+    expect(store.documentRows[0]).toMatchObject({ id, localPath: path.join(root, "Lease.pdf") });
+    for (let n = 0; n < 4; n += 1) await look(root, store, options);
+    expect(store.documentRows.map((row) => row.id)).toEqual([id]);
+  });
+
+  // Its place was written and something after it was not (its name): the
+  // file goes back, and so does what was written, so that the two agree and
+  // the next look does the whole of it.
+  it("takes back what was written when not all of it could be", async () => {
+    const { id, file } = await movedInApp();
+    const options = { missing, graceMs: 2000, now, keptByMike: () => true };
+    const record = store.moveDocument.bind(store);
+    store.moveDocument = async (document, place) => {
+      await record(document, place);
+      throw new Error("the name could not be written");
+    };
+
+    expect(await look(root, store, options)).toMatchObject({ moved: 0, again: true });
+
+    expect(await fs.readdir(library)).toEqual(["Lease.pdf"]);
+    expect(await tree()).toEqual([]);
+    expect(store.documentRows[0]).toMatchObject({ id, localPath: file });
+
+    store.moveDocument = record;
+    expect((await look(root, store, options)).moved).toBe(1);
+    expect(store.documentRows.map((row) => row.localPath)).toEqual([path.join(root, "Lease.pdf")]);
+  });
+
+  describe("from another disk", () => {
+    let spy: { mockRestore(): void };
+
+    beforeEach(() => {
+      const rename = fs.rename.bind(fs);
+      spy = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+        if (String(from).startsWith(library)) throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
+        return rename(from, to);
+      });
+    });
+
+    afterEach(() => spy.mockRestore());
+
+    it("copies the file and removes the original", async () => {
+      const { id } = await movedInApp();
+      const result = await look(root, store, { missing, graceMs: 2000, now, keptByMike: () => true });
+      expect(result.moved).toBe(1);
+      expect(await fs.readdir(library)).toEqual([]);
+      expect(await fs.readFile(path.join(root, "Lease.pdf"), "utf8")).toBe("the lease");
+      expect(store.documentRows[0]).toMatchObject({ id, localPath: path.join(root, "Lease.pdf") });
+    });
+
+    it("removes its copy, and keeps the original, when the document cannot be told", async () => {
+      const { id, file } = await movedInApp();
+      store.moveDocument = async () => {
+        throw new Error("the database is away");
+      };
+      const result = await look(root, store, { missing, graceMs: 2000, now, keptByMike: () => true });
+      expect(result).toMatchObject({ moved: 0, again: true });
+      expect(await tree()).toEqual([]);
+      expect(await fs.readFile(file, "utf8")).toBe("the lease");
+      expect(store.documentRows[0]).toMatchObject({ id, localPath: file });
+    });
+
+    // Saved in another program between the copy and the removal of the
+    // original: what it says now goes across, and is not removed unread.
+    it("takes across what was saved while the document was being recorded", async () => {
+      const { id, file } = await movedInApp();
+      const record = store.moveDocument.bind(store);
+      store.moveDocument = async (document, place) => {
+        await fs.writeFile(file, "the lease, as amended this instant");
+        await fs.utimes(file, new Date(), new Date(Date.now() + 5000));
+        return record(document, place);
+      };
+
+      const result = await look(root, store, { missing, graceMs: 2000, now, keptByMike: () => true });
+
+      expect(result.moved).toBe(1);
+      expect(await fs.readFile(path.join(root, "Lease.pdf"), "utf8")).toBe("the lease, as amended this instant");
+      expect(await fs.readdir(library)).toEqual([]);
+      // The app still holds what it read before, so the next look reads the file again.
+      store.moveDocument = record;
+      expect((await look(root, store, { missing, graceMs: 2000, now, keptByMike: () => true })).changed).toBe(1);
+      expect(store.documentRows.map((row) => row.id)).toEqual([id]);
+    });
+
+    // Open in another program, which will not let it go: the original stays,
+    // is not taken for a new document by the folder it is in, and is removed
+    // when it can be.
+    it("remembers an original it could not remove, and removes it later", async () => {
+      const { file } = await movedInApp();
+      const leftOriginals = new Map();
+      const unlink = fs.unlink.bind(fs);
+      const held = vi.spyOn(fs, "unlink").mockImplementation(async (target) => {
+        if (String(target) === file) throw Object.assign(new Error("in use"), { code: "EBUSY" });
+        return unlink(target);
+      });
+      const libraryStore = new MemoryStore();
+      try {
+        const result = await look(root, store, { missing, graceMs: 2000, now, keptByMike: () => true, leftOriginals });
+        expect(result.moved).toBe(1);
+        expect([...leftOriginals.keys()]).toEqual([file]);
+        expect(await fs.readFile(file, "utf8")).toBe("the lease");
+
+        const seen = await look(library, libraryStore, { missing: new Map(), graceMs: 2000, now, leftOriginals });
+        expect(seen.added).toBe(0);
+        expect(await fs.readdir(library)).toEqual(["Lease.pdf"]);
+      } finally {
+        held.mockRestore();
+      }
+      // Let go of: the next look at the folder it is in removes it.
+      const after = await look(library, libraryStore, { missing: new Map(), graceMs: 2000, now, leftOriginals });
+      expect(after.added).toBe(0);
+      expect(leftOriginals.size).toBe(0);
+      expect(await fs.readdir(library)).toEqual([]);
+      expect(libraryStore.documentRows).toEqual([]);
+      expect(await fs.readFile(path.join(root, "Lease.pdf"), "utf8")).toBe("the lease");
+    });
   });
 });

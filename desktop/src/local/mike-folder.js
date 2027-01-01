@@ -44,4 +44,14 @@ function ensureMikeFolder(folder) {
 
 const exportsDir = (folder) => path.join(folder, "Exports");
 
-module.exports = { FOLDER_NAME, mikeFolderPath, ensureMikeFolder, exportsDir };
+// What to say when the Mike folder was moved to another disk and some files
+// stayed in the old folder: they were in use while it was cleared, and may
+// say more there than their copies do. Null when none stayed.
+function leftBehindNotice(left, from) {
+  if (!Number.isInteger(left) || left <= 0) return null;
+  return left === 1
+    ? `1 file was in use and stayed in ${from}.`
+    : `${left} files were in use and stayed in ${from}.`;
+}
+
+module.exports = { FOLDER_NAME, mikeFolderPath, ensureMikeFolder, exportsDir, leftBehindNotice };

@@ -24,6 +24,7 @@ const FORBIDDEN = /[<>:"/\\|?*\u0000-\u001f]/g;
 const SEPARATOR = /\s*[/\\:|]+\s*(?=[^\s.])/g;
 const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 const MAX_NAME_BYTES = 240;
+const EXTENSION = /^\.[^\s.]{1,16}$/u;
 
 const byteLength = (text: string) => new TextEncoder().encode(text).length;
 
@@ -59,13 +60,18 @@ export function projectFolderName(name: string): string {
         ? cleaned.slice(0, cleaned.indexOf("."))
         : cleaned;
     if (RESERVED.test(stem)) cleaned = `_${cleaned}`;
-    while (byteLength(cleaned) > MAX_NAME_BYTES) {
-        const dot = cleaned.lastIndexOf(".");
-        const extension = dot > 0 ? cleaned.slice(dot) : "";
-        const base = cleaned.slice(0, cleaned.length - extension.length);
-        cleaned = withoutLastCharacter(base) + extension;
+    if (byteLength(cleaned) <= MAX_NAME_BYTES) return cleaned;
+    // Only a short run with no space in it is an extension and kept whole.
+    // Of "Smith v. Jones" nothing is: it is shortened from its end.
+    const dot = cleaned.lastIndexOf(".");
+    const ending = dot > 0 ? cleaned.slice(dot) : "";
+    const extension = EXTENSION.test(ending) ? ending : "";
+    let base = cleaned.slice(0, cleaned.length - extension.length);
+    while (byteLength(base + extension) > MAX_NAME_BYTES) {
+        base = withoutLastCharacter(base);
     }
-    return cleaned;
+    if (extension) return base + extension;
+    return base.replace(/[. ]+$/, "") || base;
 }
 
 /**
