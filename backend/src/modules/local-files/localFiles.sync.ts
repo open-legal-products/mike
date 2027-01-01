@@ -400,10 +400,15 @@ export function noteAppChange(): void {
   settleSoon();
 }
 
-export function startLocalFiles(db: Db): void {
+/**
+ * `connect` is called only where there are folders to keep in step (the
+ * desktop app): every other install starts without asking for a database
+ * here, whatever state its configuration is in.
+ */
+export function startLocalFiles(connect: () => Db): void {
   if (!localFilesEnabled() || state) return;
   state = {
-    db,
+    db: connect(),
     roots: new Map(),
     timer: null,
     settle: null,

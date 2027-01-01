@@ -244,7 +244,7 @@ async function main(): Promise<void> {
       // work (node dist/worker.js).
       // The desktop app's documents live in folders on this computer;
       // keeping them and the app in step is this (main) thread's work.
-      startLocalFiles(createServerSupabase());
+      startLocalFiles(createServerSupabase);
       if (isDesktopBackend()) {
         // Best effort: a turn loads these itself if this has not finished.
         void Promise.all([
