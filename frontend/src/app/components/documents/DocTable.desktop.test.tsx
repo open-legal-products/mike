@@ -78,27 +78,31 @@ function operations(overrides: Partial<DocTableOperations> = {}): DocTableOperat
     };
 }
 
+const DILIGENCE: DocTableFolder = {
+    id: "folder-1",
+    project_id: "project-1",
+    user_id: "user-1",
+    name: "Diligence",
+    parent_folder_id: null,
+    created_at: DATE,
+    updated_at: DATE,
+};
+
 function Harness({
     initialDocuments,
+    initialFolders = [DILIGENCE],
     tableOperations = operations(),
     filesOnDisk,
+    onSelectAllMatching,
 }: {
     initialDocuments: Document[];
+    initialFolders?: DocTableFolder[];
     tableOperations?: DocTableOperations;
     filesOnDisk?: boolean;
+    onSelectAllMatching?: ComponentProps<typeof DocTable>["onSelectAllMatching"];
 }) {
     const [documents, setDocuments] = useState(initialDocuments);
-    const [folders, setFolders] = useState<DocTableFolder[]>([
-        {
-            id: "folder-1",
-            project_id: "project-1",
-            user_id: "user-1",
-            name: "Diligence",
-            parent_folder_id: null,
-            created_at: DATE,
-            updated_at: DATE,
-        },
-    ]);
+    const [folders, setFolders] = useState<DocTableFolder[]>(initialFolders);
     const [selectionActions, setSelectionActions] =
         useState<DocTableSelectionActions | null>(null);
 
@@ -121,6 +125,7 @@ function Harness({
                 canDo={allowAll}
                 onSelectionActionsChange={setSelectionActions}
                 filesOnDisk={filesOnDisk}
+                onSelectAllMatching={onSelectAllMatching}
             />
         </>
     );
@@ -302,6 +307,49 @@ describe("DocTable in the desktop app: Delete moves to the Trash", () => {
         await user.click(screen.getByRole("menuitem", { name: "Delete 2 items" }));
 
         const dialog = screen.getByRole("dialog", { name: "Move 2 documents to the Trash?" });
+        expect(within(dialog).getByText("Their earlier versions are deleted.")).toBeVisible();
+    });
+
+    // An edit that was not finished leaves a later version behind the one
+    // in use: the higher of the two numbers a row carries counts.
+    it("says so for a document with a version beyond the one in use", async () => {
+        const user = userEvent.setup();
+        render(
+            <Harness
+                initialDocuments={[
+                    {
+                        ...document("doc-1", "Lease.pdf"),
+                        active_version_number: 1,
+                        latest_version_number: 2,
+                    },
+                ]}
+            />,
+        );
+        openRowMenu("Lease.pdf");
+        await user.click(screen.getByRole("menuitem", { name: "Delete" }));
+
+        const dialog = screen.getByRole("dialog", { name: "Move Lease.pdf to the Trash?" });
+        expect(within(dialog).getByText("Its earlier versions are deleted.")).toBeVisible();
+    });
+
+    // "Select all" reaches past the rows that are loaded. Nothing is known
+    // of those documents' versions, so they are taken to have some.
+    it("says so when a selected document is not among the loaded rows", async () => {
+        const user = userEvent.setup();
+        const selectAllMatching = vi.fn().mockResolvedValue(["doc-1", "doc-2", "doc-900"]);
+        render(
+            <Harness
+                initialDocuments={[document("doc-1", "One.pdf"), document("doc-2", "Two.pdf")]}
+                initialFolders={[]}
+                onSelectAllMatching={selectAllMatching}
+            />,
+        );
+        await user.click(screen.getByLabelText("Select all files and folders"));
+        await waitFor(() => expect(selectAllMatching).toHaveBeenCalled());
+        await user.click(await screen.findByRole("button", { name: "Actions" }));
+        await user.click(screen.getByRole("menuitem", { name: "Delete 3 items" }));
+
+        const dialog = screen.getByRole("dialog", { name: "Move 3 documents to the Trash?" });
         expect(within(dialog).getByText("Their earlier versions are deleted.")).toBeVisible();
     });
 

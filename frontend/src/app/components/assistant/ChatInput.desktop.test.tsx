@@ -193,6 +193,31 @@ describe("ChatInput in the desktop app", () => {
         expect(uploadProjectDocuments).not.toHaveBeenCalled();
     });
 
+    // Word's lock on an open document ("~$Lease.docx") ends in .docx and is
+    // not a document: it is not counted towards the most that are added at
+    // once, is not added, and nothing is said of it.
+    it("does not count or add the files in a folder that nobody chose", async () => {
+        renderInput();
+        const documents = Array.from({ length: 500 }, (_, index) => pdf(`Document ${index}.pdf`));
+        const folder = folderEntry("Everything", [
+            ...documents.map((document) => fileEntry(document)),
+            fileEntry(new File(["x"], "~$Lease.docx")),
+            fileEntry(new File(["x"], "._Lease.pdf")),
+        ]);
+        fireEvent.drop(window, {
+            dataTransfer: {
+                types: ["Files"],
+                files: [new File([], "Everything")],
+                items: [{ kind: "file", webkitGetAsEntry: () => folder }],
+            },
+        });
+
+        await waitFor(() => expect(uploadProjectDocuments).toHaveBeenCalledOnce());
+        const inputs = vi.mocked(uploadProjectDocuments).mock.calls[0][1];
+        expect(inputs.map(({ file }) => file)).toEqual(documents);
+        expect(screen.queryByRole("alert")).toBeNull();
+    });
+
     it("names a dropped file it does not open", async () => {
         renderInput();
         const notes = new File(["x"], "Notes.txt", { type: "text/plain" });

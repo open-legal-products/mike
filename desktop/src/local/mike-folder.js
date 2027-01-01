@@ -30,8 +30,14 @@ function mikeFolderPath({ settings = {}, home, env = process.env }) {
 
 // Make the folder and its three parts. Existing folders, and whatever is in
 // them, are left as they are.
+//
+// The Library is made only together with the folder itself. In a Mike folder
+// that is already there, a Library that is not was renamed or moved by the
+// person, and an empty one made in its place would read as every document in
+// it deleted. The backend makes it again once nothing is recorded in it.
 function ensureMikeFolder(folder) {
-  for (const part of PARTS) fs.mkdirSync(path.join(folder, part), { recursive: true });
+  const parts = fs.existsSync(folder) ? PARTS.filter((part) => part !== "Library") : PARTS;
+  for (const part of parts) fs.mkdirSync(path.join(folder, part), { recursive: true });
   return folder;
 }
 

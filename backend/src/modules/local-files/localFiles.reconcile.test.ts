@@ -328,6 +328,46 @@ describe("what is on disk shows in the app", () => {
     expect(store.names()).toEqual(["Lease.pdf"]);
   });
 
+  // The Mike folder was moved and the records followed, but this run was
+  // started on the old place (where the folder is could not be written
+  // down). The files are where the records say: nothing is removed.
+  it("removes nothing whose file is where its record says, outside this folder", async () => {
+    await write("Lease.pdf", "the lease");
+    await pass();
+    const elsewhere = await fs.mkdtemp(path.join(os.tmpdir(), "mike-elsewhere-"));
+    try {
+      await fs.rename(path.join(root, "Lease.pdf"), path.join(elsewhere, "Lease.pdf"));
+      store.documentRows[0].localPath = path.join(elsewhere, "Lease.pdf");
+
+      expect((await pass()).removed).toBe(0);
+      expect((await pass(5000)).removed).toBe(0);
+      expect(store.names()).toEqual(["Lease.pdf"]);
+      expect(await fs.readdir(elsewhere)).toEqual(["Lease.pdf"]);
+    } finally {
+      await fs.rm(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  // The folder can be on a volume set up unlike its parent's. A link beside
+  // the folder, under its name in other capitals, stands in here for a parent
+  // that takes the two names for one.
+  it("asks the folder itself, not the one it is in, whether capitals are told apart", async () => {
+    const flipped = [...path.basename(root)]
+      .map((letter) => (letter === letter.toLowerCase() ? letter.toUpperCase() : letter.toLowerCase()))
+      .join("");
+    const beside = path.join(path.dirname(root), flipped);
+    if ((await fs.readdir(path.dirname(root))).includes(flipped) || flipped === path.basename(root)) return;
+    await fs.symlink(root, beside, "dir");
+    try {
+      if (!(await fs.lstat(beside)).isSymbolicLink()) return; // The disk folds case itself.
+      expect(await foldsCase(root)).toBe(true); // Nothing inside to ask with: the parent's answer.
+      await write("Lease.pdf", "one");
+      expect(await foldsCase(root)).toBe(false);
+    } finally {
+      await fs.rm(beside, { force: true });
+    }
+  });
+
   it("says when a folder was made or removed on disk and nothing else changed", async () => {
     await fs.mkdir(path.join(root, "Empty"));
     expect((await pass()).folders).toBe(1);

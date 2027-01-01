@@ -49,6 +49,7 @@ vi.mock("@/app/lib/mikeApi", () => ({
 
 const setProject = vi.fn();
 const setFolders = vi.fn();
+const workspace = vi.hoisted(() => ({ projectLoading: false }));
 vi.mock("./ProjectWorkspace", () => ({
     ProjectSectionToolbar: ({ actions }: { actions?: ReactNode }) => (
         <div>{actions}</div>
@@ -59,7 +60,7 @@ vi.mock("./ProjectWorkspace", () => ({
         setProject,
         folders: [],
         setFolders,
-        projectLoading: false,
+        projectLoading: workspace.projectLoading,
         search: "",
         prefetchProjectSections: vi.fn(),
         setOwnerOnlyAction: vi.fn(),
@@ -75,6 +76,7 @@ import { ProjectDocumentsView } from "./ProjectDocumentsView";
 
 beforeEach(() => {
     vi.clearAllMocks();
+    workspace.projectLoading = false;
 });
 
 describe("ProjectDocumentsView in the desktop app", () => {
@@ -116,6 +118,28 @@ describe("ProjectDocumentsView in the desktop app", () => {
 
         expect(setProject).toHaveBeenCalledTimes(1);
         expect(setProject).toHaveBeenCalledWith(newer);
+    });
+
+    // The provider's own load writes whatever it is answered, and that may
+    // have been read before the change. Asked alongside it, the newer answer
+    // could be written first and the older one over it.
+    it("waits for the project's own load to end before asking about a change", async () => {
+        const updated = { id: "p1", name: "Matter", documents: [{ id: "new" }], folders: [] };
+        getProject.mockResolvedValue(updated);
+        workspace.projectLoading = true;
+        const { rerender } = render(<ProjectDocumentsView projectId="p1" />);
+
+        await act(async () => watch.changed());
+        expect(getProject).not.toHaveBeenCalled();
+
+        workspace.projectLoading = false;
+        await act(async () => rerender(<ProjectDocumentsView projectId="p1" />));
+        expect(getProject).toHaveBeenCalledTimes(1);
+        expect(setProject).toHaveBeenCalledWith(updated);
+
+        // Once, not at every later render.
+        await act(async () => rerender(<ProjectDocumentsView projectId="p1" />));
+        expect(getProject).toHaveBeenCalledTimes(1);
     });
 
     // The provider these answers are written to stays when the page is left.

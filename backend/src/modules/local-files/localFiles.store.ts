@@ -158,18 +158,14 @@ export function createFolderStore(db: Db, scope: FolderScope): Store {
               "finish placing document",
               await db
                 .from("documents")
-                .update({
-                  local_path: target,
-                  local_storage_key: current.storage_path,
-                  local_size: stamp.size,
-                  local_mtime_ms: stamp.mtimeMs,
-                })
+                // No size or time: the file may have been edited since it
+                // was put there, and without them the pass reads it and
+                // records what it holds now.
+                .update({ local_path: target, local_storage_key: current.storage_path })
                 .eq("id", row.id),
             );
             row.local_path = target;
             row.local_storage_key = current.storage_path;
-            row.local_size = stamp.size;
-            row.local_mtime_ms = stamp.mtimeMs;
           }
         }
         const file = row.local_storage_key

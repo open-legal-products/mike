@@ -380,6 +380,7 @@ export function createFilesystemStorageAdapter(): StorageAdapter {
         // Refuses a name that is taken. The bytes are at both places until
         // the link is written, so a reader never finds neither.
         await fs.copyFile(stored, target, fs.constants.COPYFILE_EXCL);
+        const made = await fs.stat(target).catch(() => null);
         try {
           await this.link(key, target);
         } catch (error) {
@@ -393,7 +394,17 @@ export function createFilesystemStorageAdapter(): StorageAdapter {
           } catch {
             linked = null;
           }
-          if (linked !== target) await fs.rm(target, { force: true }).catch(() => {});
+          // Only the copy made here is taken back. A file that has replaced
+          // it meanwhile is someone's own, and stays.
+          const there = await fs.stat(target).catch(() => null);
+          const ours =
+            !!made &&
+            !!there &&
+            there.dev === made.dev &&
+            there.ino === made.ino &&
+            there.size === made.size &&
+            there.mtimeMs === made.mtimeMs;
+          if (linked !== target && ours) await fs.rm(target, { force: true }).catch(() => {});
           throw error;
         }
       },

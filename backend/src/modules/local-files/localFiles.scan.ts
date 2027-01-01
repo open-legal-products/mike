@@ -144,20 +144,39 @@ export async function presence(target: string): Promise<"file" | "folder" | "oth
 /**
  * Whether the disk under `dir` takes "A.pdf" and "a.pdf" for one file, as a
  * Mac's and Windows' usually do and Linux's usually does not. Asked of the
- * disk itself, since either system can be set up the other way.
+ * disk itself, since either system can be set up the other way, and asked
+ * inside the folder wherever it holds a name to ask with: a folder can be on
+ * a volume that is set up unlike the one its parent is on.
  */
 export async function foldsCase(dir: string): Promise<boolean> {
-  const name = path.basename(dir);
+  const names = await fs.readdir(dir).catch(() => [] as string[]);
+  for (const name of names) {
+    const inside = await oneUnderEitherCase(dir, name, fs.lstat);
+    if (inside !== null) return inside;
+  }
+  const usual = process.platform === "darwin" || process.platform === "win32";
+  return (await oneUnderEitherCase(path.dirname(dir), path.basename(dir), fs.stat)) ?? usual;
+}
+
+/**
+ * Whether `name` in `parent` is found again under its capitals swapped for
+ * small letters and back. Null when that tells nothing: a name without
+ * letters, or a disk that would not say.
+ */
+async function oneUnderEitherCase(
+  parent: string,
+  name: string,
+  look: (target: string) => Promise<{ dev: number; ino: number }>,
+): Promise<boolean | null> {
   const flipped = [...name]
     .map((letter) => (letter === letter.toLowerCase() ? letter.toUpperCase() : letter.toLowerCase()))
     .join("");
-  const usual = process.platform === "darwin" || process.platform === "win32";
-  if (flipped === name) return usual; // A name without letters tells nothing.
+  if (flipped === name) return null;
   try {
-    const [own, other] = await Promise.all([fs.stat(dir), fs.stat(path.join(path.dirname(dir), flipped))]);
+    const [own, other] = await Promise.all([look(path.join(parent, name)), look(path.join(parent, flipped))]);
     return own.dev === other.dev && own.ino === other.ino;
   } catch (error) {
-    return isAbsence(error) ? false : usual;
+    return isAbsence(error) ? false : null;
   }
 }
 

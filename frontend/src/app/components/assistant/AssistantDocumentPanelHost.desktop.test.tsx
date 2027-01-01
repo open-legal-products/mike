@@ -12,13 +12,15 @@ vi.mock(
     () => import("@/app/components/sharing/desktop"),
 );
 
-const { deleteDocument, getDocument } = vi.hoisted(() => ({
+const { deleteDocument, getDocument, listDocumentVersions } = vi.hoisted(() => ({
     deleteDocument: vi.fn(),
     getDocument: vi.fn(),
+    listDocumentVersions: vi.fn(),
 }));
 vi.mock("@/app/lib/mikeApi", () => ({
     deleteDocument,
     getDocument,
+    listDocumentVersions,
     renameLibraryDocument: vi.fn(),
     renameProjectDocument: vi.fn(),
 }));
@@ -70,6 +72,7 @@ function renderHost() {
 beforeEach(() => {
     vi.clearAllMocks();
     deleteDocument.mockResolvedValue(undefined);
+    listDocumentVersions.mockResolvedValue({ current_version_id: "v1", versions: [{ id: "v1" }] });
 });
 
 describe("AssistantDocumentPanelHost in the desktop app", () => {
@@ -123,6 +126,43 @@ describe("AssistantDocumentPanelHost in the desktop app", () => {
             name: "Move Lease.pdf to the Trash?",
         });
         expect(within(dialog).queryByText(/earlier versions/)).toBeNull();
+    });
+
+    // An edit that was not finished leaves a later version behind the one
+    // in use, so every version Mike holds is counted, not the one in use.
+    it("says so when a version is held beyond the one in use", async () => {
+        const user = userEvent.setup();
+        getDocument.mockResolvedValue({
+            id: "doc-1",
+            project_id: "p1",
+            can_delete: true,
+            active_version_number: 1,
+        });
+        listDocumentVersions.mockResolvedValue({
+            current_version_id: "v1",
+            versions: [{ id: "v1" }, { id: "v2" }],
+        });
+        renderHost();
+        await user.click(screen.getByRole("button", { name: "Delete file" }));
+
+        const dialog = await screen.findByRole("dialog", {
+            name: "Move Lease.pdf to the Trash?",
+        });
+        expect(listDocumentVersions).toHaveBeenCalledWith("doc-1");
+        expect(within(dialog).getByText("Its earlier versions are deleted.")).toBeVisible();
+    });
+
+    it("says so when the versions cannot be counted", async () => {
+        const user = userEvent.setup();
+        getDocument.mockResolvedValue({ id: "doc-1", project_id: "p1", can_delete: true });
+        listDocumentVersions.mockRejectedValue(new Error("offline"));
+        renderHost();
+        await user.click(screen.getByRole("button", { name: "Delete file" }));
+
+        const dialog = await screen.findByRole("dialog", {
+            name: "Move Lease.pdf to the Trash?",
+        });
+        expect(within(dialog).getByText("Its earlier versions are deleted.")).toBeVisible();
     });
 
     it("keeps the plain question for a template, which is not a file in the folder", async () => {

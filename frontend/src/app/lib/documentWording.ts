@@ -24,6 +24,23 @@ export const DOCUMENT_ADD_OPERATION = DESKTOP ? "Document addition" : "Document 
 export const REQUEST_DOCUMENTS_LABEL = DESKTOP ? "Request documents" : "Request document upload";
 
 /**
+ * The sentences that name no file, each whole from its first word to its
+ * full stop, with this app's wording of it. A sentence is reworded only when
+ * all of it is one of these, so a file called "Each uploaded file.pdf" in a
+ * sentence about that file ("… is not a valid PDF file.") keeps its name.
+ */
+const SENTENCES_WITHOUT_FILES: readonly (readonly [RegExp, string])[] = [
+    [/^An upload batch must be (\d+ GB or smaller\.)$/, "Files added together must be $1"],
+    [/^Each uploaded file must be (\d+ MB or smaller\.)$/, "Each file must be $1"],
+    [/^You can upload (at most \d+ files at a time\.)$/, "You can add $1"],
+    [
+        /^An upload is (already in progress\. Wait for it to finish, then add the files again\.)$/,
+        "Adding files is $1",
+    ],
+    [/^Version upload failed\.$/, "The version could not be added."],
+];
+
+/**
  * A sentence written once for both apps with "upload" in it (the shared
  * upload client's failure messages are), in this app's word. The web app
  * gets it back unchanged.
@@ -38,13 +55,8 @@ export function addWording(text: string): string {
     if (named) {
         return text.slice(0, named.index) + named[0].replace("uploaded", "added");
     }
-    // The rest name no file, and are whole sentences known by how they begin.
-    return text
-        .replace(/^An upload batch must be\b/, "Files added together must be")
-        .replace(/^Each uploaded file\b/, "Each file")
-        .replace(/^An upload is\b/, "Adding files is")
-        .replace(/^Version upload failed\b/, "The version could not be added")
-        .replace(/^You can upload\b/, "You can add");
+    const known = SENTENCES_WITHOUT_FILES.find(([whole]) => whole.test(text));
+    return known ? text.replace(known[0], known[1]) : text;
 }
 
 /**
@@ -67,6 +79,23 @@ export const EARLIER_VERSIONS_DELETED = {
     folder: "Earlier versions of its documents are deleted.",
     folders: "The documents in the folders go with them, and their earlier versions are deleted.",
 } as const;
+
+/**
+ * Whether deleting a document may lose earlier versions, going by what a
+ * list says of it. The version in use is not always the newest one Mike
+ * holds (an edit that was not finished leaves a later one behind it), so
+ * the higher of the two numbers counts. A document no list has to hand is
+ * taken to have some.
+ */
+export function mayHaveEarlierVersions(
+    document:
+        | { active_version_number?: number | null; latest_version_number?: number | null }
+        | null
+        | undefined,
+): boolean {
+    if (!document) return true;
+    return Math.max(document.active_version_number ?? 1, document.latest_version_number ?? 1) > 1;
+}
 
 /** "Move 2 folders and 3 files to the Trash?": a selection of both. */
 export function moveItemsToTrashQuestion(summary: string): string {

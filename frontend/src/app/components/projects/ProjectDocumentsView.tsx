@@ -178,9 +178,11 @@ export function ProjectDocumentsView({ projectId, folderId = null }: Props) {
     // project on screen is written: an older one, or one for a project that
     // has been left, is dropped.
     const refreshAsked = useRef(0);
+    const refreshWaiting = useRef(false);
     useEffect(
         () => () => {
             refreshAsked.current += 1;
+            refreshWaiting.current = false;
         },
         [projectId],
     );
@@ -194,9 +196,22 @@ export function ProjectDocumentsView({ projectId, folderId = null }: Props) {
     // Desktop: a file added, renamed, moved or removed in the project's
     // folder shows here. The table stays on screen while it asks again, and
     // a reload that fails says nothing: the next change asks once more.
+    // The provider's own load of the project is not one of these reloads,
+    // and writes whatever it is answered. Its answer may have been read
+    // before a change that comes while it is under way, so that change is
+    // kept and asked about once the load has ended, never alongside it.
     useLocalFileChanges({ project: projectId }, () => {
+        if (projectLoading) {
+            refreshWaiting.current = true;
+            return;
+        }
         void refreshCollection().catch(() => undefined);
     });
+    useEffect(() => {
+        if (projectLoading || !refreshWaiting.current) return;
+        refreshWaiting.current = false;
+        void refreshCollection().catch(() => undefined);
+    }, [projectLoading, refreshCollection]);
     const operations = useMemo(
         () => ({
             uploadDocument: (file: File, targetFolderId?: string | null) =>

@@ -22,18 +22,6 @@ export function isSupportedDocumentFile(file: File): boolean {
     return !!extension && SUPPORTED_DOCUMENT_EXTENSIONS.has(extension);
 }
 
-export function partitionSupportedDocumentFiles(files: File[]) {
-    const supported: File[] = [];
-    const unsupported: File[] = [];
-
-    for (const file of files) {
-        if (isSupportedDocumentFile(file)) supported.push(file);
-        else unsupported.push(file);
-    }
-
-    return { supported, unsupported };
-}
-
 /**
  * Files a folder carries that nobody chose: Finder's and Explorer's own
  * (.DS_Store, Thumbs.db, desktop.ini), other dotfiles, and the lock file
@@ -46,6 +34,23 @@ function isIncidentalFile(file: File): boolean {
         name.startsWith("~$") ||
         /^(thumbs\.db|desktop\.ini)$/i.test(name)
     );
+}
+
+export function partitionSupportedDocumentFiles(files: File[]) {
+    const supported: File[] = [];
+    const unsupported: File[] = [];
+
+    for (const file of files) {
+        // Desktop: an incidental file is not a document whatever its name
+        // ends in. "~$Lease.docx" is Word's lock on Lease.docx, and the
+        // Mike folder does not list such a file either, so it is neither
+        // counted nor added.
+        if (isSupportedDocumentFile(file) && !(DESKTOP && isIncidentalFile(file))) {
+            supported.push(file);
+        } else unsupported.push(file);
+    }
+
+    return { supported, unsupported };
 }
 
 export function formatUnsupportedDocumentWarning(files: File[]): string | null {

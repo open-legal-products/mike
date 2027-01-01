@@ -5,6 +5,7 @@ import { Download, ExternalLink, FolderOpen, SquarePen } from "lucide-react";
 import { downloadDocumentFile } from "@/app/lib/downloadDocument";
 import { userFacingApiError } from "@/app/lib/userFacingError";
 import { showDocumentFileIfCurrent } from "@/app/lib/documentFileActions";
+import { useLatestRef } from "@/app/hooks/useLatestRef";
 import { showInFileManagerLabel } from "@/app/lib/desktopFiles";
 import { DESKTOP } from "@/app/lib/target";
 import { TextButtonUI, textButtonUIClassName } from "@mike/ui";
@@ -284,6 +285,7 @@ function DownloadButton({
 }) {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const onScreen = useLatestRef({ documentId, versionId });
 
     const handleClick = async () => {
         if (busy || isReloading) return;
@@ -295,7 +297,13 @@ function DownloadButton({
             // downloaded as before.
             if (showsFile && (await showDocumentFileIfCurrent(documentId, versionId)))
                 return;
-            const localDownload = onDownload?.();
+            // What the editor holds is what is on screen now. If another
+            // version was opened while the file was being looked for, that
+            // is no longer what was asked for, which is then fetched.
+            const stillOnScreen =
+                onScreen.current.documentId === documentId &&
+                onScreen.current.versionId === versionId;
+            const localDownload = stillOnScreen ? onDownload?.() : undefined;
             if (localDownload) {
                 await localDownload;
                 return;

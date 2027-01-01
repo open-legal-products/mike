@@ -9,10 +9,12 @@ import type { DocxSaveState } from "./views/DocxRenderer.types";
 // downloads it.
 vi.mock("@/app/lib/target", () => ({ DESKTOP: true }));
 
-const { showDocumentFile, listDocumentVersions } = vi.hoisted(() => ({
+const { showDocumentFile, listDocumentVersions, downloadDocumentFile } = vi.hoisted(() => ({
     showDocumentFile: vi.fn(),
     listDocumentVersions: vi.fn(),
+    downloadDocumentFile: vi.fn(),
 }));
+vi.mock("@/app/lib/downloadDocument", () => ({ downloadDocumentFile }));
 vi.mock("@/app/lib/desktopFiles", async (importOriginal) => ({
     ...(await importOriginal<typeof import("@/app/lib/desktopFiles")>()),
     showDocumentFile,
@@ -67,6 +69,33 @@ describe("DocumentTitleRow in the desktop app", () => {
         );
         await userEvent.click(screen.getByRole("button", { name: "Show in Finder" }));
         await waitFor(() => expect(onDownload).toHaveBeenCalledTimes(1));
+        expect(showDocumentFile).not.toHaveBeenCalled();
+    });
+
+    // The editor's own download gives what is on screen when it is called.
+    // Another version opened while the file was being looked for is not
+    // what was asked for, so the version that was asked for is fetched.
+    it("downloads the version that was asked for when another is opened meanwhile", async () => {
+        let answer!: (value: unknown) => void;
+        listDocumentVersions.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+        downloadDocumentFile.mockResolvedValue(undefined);
+        const onDownload = vi.fn().mockResolvedValue(undefined);
+        const { rerender } = render(
+            <DocumentTitleRow
+                document={{ ...document, version_id: "v1" }}
+                isReloading={false}
+                onDownload={onDownload}
+            />,
+        );
+        await userEvent.click(screen.getByRole("button", { name: "Show in Finder" }));
+
+        rerender(<DocumentTitleRow document={document} isReloading={false} onDownload={onDownload} />);
+        answer({ current_version_id: "v2", versions: [] });
+
+        await waitFor(() =>
+            expect(downloadDocumentFile).toHaveBeenCalledWith("doc-1", "v1", "Agreement.docx"),
+        );
+        expect(onDownload).not.toHaveBeenCalled();
         expect(showDocumentFile).not.toHaveBeenCalled();
     });
 

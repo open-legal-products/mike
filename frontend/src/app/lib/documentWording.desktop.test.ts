@@ -13,6 +13,7 @@ import {
     ADDING_WORD,
     addWording,
     filesNotAddedMessage,
+    mayHaveEarlierVersions,
     moveDocumentsToTrashQuestion,
     moveFolderToTrashQuestion,
     moveItemsToTrashQuestion,
@@ -61,8 +62,21 @@ describe("the desktop app's word for adding documents", () => {
         expect(addWording("Some documents could not be uploaded.")).toBe(
             "Some documents could not be added.",
         );
-        expect(addWording("An upload is already under way.")).toBe("Adding files is already under way.");
+        expect(
+            addWording("An upload is already in progress. Wait for it to finish, then add the files again."),
+        ).toBe("Adding files is already in progress. Wait for it to finish, then add the files again.");
         expect(addWording("Version upload failed.")).toBe("The version could not be added.");
+    });
+
+    // A sentence about a file's contents begins with the file's name, and
+    // the name may begin like one of the sentences that name no file.
+    it.each([
+        "Each uploaded file.pdf is not a valid PDF file.",
+        "You can upload.docx is not a valid DOCX file.",
+        "An upload is.pdf, Version upload failed.pdf are not valid PDF files.",
+        "An upload batch must be.pdf is too large or complex to process.",
+    ])("leaves a file's name alone in a sentence about its contents: %s", (sentence) => {
+        expect(addWording(sentence)).toBe(sentence);
     });
 
     it("names each refused file and says what Mike opens", () => {
@@ -75,6 +89,22 @@ describe("the desktop app's word for adding documents", () => {
         expect(filesNotAddedMessage(["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"])).toBe(
             "a.txt, b.txt, c.txt and 2 more were not added. Mike opens PDF, Word, Excel and PowerPoint files.",
         );
+    });
+});
+
+describe("whether a delete may lose earlier versions", () => {
+    it("goes by the higher of the version in use and the newest one held", () => {
+        expect(mayHaveEarlierVersions({})).toBe(false);
+        expect(mayHaveEarlierVersions({ active_version_number: 1, latest_version_number: null })).toBe(false);
+        expect(mayHaveEarlierVersions({ active_version_number: 3 })).toBe(true);
+        // An edit that was not finished: version 1 is in use, version 2 is held.
+        expect(mayHaveEarlierVersions({ active_version_number: 1, latest_version_number: 2 })).toBe(true);
+        expect(mayHaveEarlierVersions({ active_version_number: null, latest_version_number: 2 })).toBe(true);
+    });
+
+    it("takes a document nothing is known of to have some", () => {
+        expect(mayHaveEarlierVersions(undefined)).toBe(true);
+        expect(mayHaveEarlierVersions(null)).toBe(true);
     });
 });
 
