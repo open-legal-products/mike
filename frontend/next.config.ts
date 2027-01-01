@@ -4,6 +4,7 @@ import type { NextConfig } from "next";
 import { withSentryConfig } from "@sentry/nextjs/config";
 import { releaseName } from "@mike/client";
 import { securityHeaders } from "./src/app/lib/securityHeaders";
+import { SHARING_SEAM, isDesktopBuild, pageExtensions } from "./desktopBuild";
 
 // The repository root: the parent of this directory, here and in the Docker
 // image (frontend/Dockerfile mirrors the layout at /app/frontend and
@@ -27,13 +28,20 @@ const identity = resolveBuildIdentity({
     GIT_SHA: process.env.GIT_SHA || process.env.NEXT_PUBLIC_GIT_SHA,
 });
 
+// The desktop app's pages are this app built with MIKE_DESKTOP_BUILD=1: its
+// own list of pages, and no sharing or organizations (desktopBuild.ts).
+const DESKTOP = isDesktopBuild();
+
 const nextConfig: NextConfig = {
     /* config options here */
+    pageExtensions: pageExtensions(DESKTOP),
     // Inlined into the browser bundle (instrumentation-client.ts) and the
     // Next server (errorReporting.ts), so both name the same release.
     env: {
         NEXT_PUBLIC_MIKE_VERSION: identity.version,
         NEXT_PUBLIC_GIT_SHA: identity.gitSha,
+        // Read by src/app/lib/target.ts.
+        NEXT_PUBLIC_MIKE_DESKTOP: DESKTOP ? "1" : "",
     },
     // Docker and the desktop app package the generated server and its traced dependencies.
     ...(process.env.NEXT_OUTPUT_STANDALONE === "1"
@@ -64,6 +72,9 @@ const nextConfig: NextConfig = {
         // is therefore the repository, so the tsconfig `paths` aliases for the
         // shared packages resolve; standalone output nests under frontend/.
         root: REPO_ROOT,
+        ...(DESKTOP
+            ? { resolveAlias: { [SHARING_SEAM.specifier]: `./${SHARING_SEAM.desktop}` } }
+            : {}),
     },
     experimental: {
         // Webpack builds (`next build --webpack`, used for the desktop app's
@@ -71,7 +82,18 @@ const nextConfig: NextConfig = {
         // told otherwise; the shared packages live one level up.
         externalDir: true,
     },
-    webpack: (config) => {
+    webpack: (config, { webpack }) => {
+        if (DESKTOP) {
+            // Whatever name an import used, the web app's sharing controls
+            // become the desktop app's, which draw nothing.
+            const web = path.join(__dirname, SHARING_SEAM.web);
+            config.plugins.push(
+                new webpack.NormalModuleReplacementPlugin(
+                    new RegExp(`${web.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}$`),
+                    path.join(__dirname, SHARING_SEAM.desktop),
+                ),
+            );
+        }
         // The shared packages have no node_modules of their own. A bare import
         // from a file under packages/ walks up to the repository root and never
         // reaches this directory's node_modules, so add it as the fallback

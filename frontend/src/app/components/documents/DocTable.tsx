@@ -54,12 +54,11 @@ import { useOptionalUserProfile } from "@/app/contexts/UserProfileContext";
 import {
     CreatorLabel,
     CreatorLabelSkeleton,
-} from "@/app/components/shared/CreatorLabel";
-import {
     PersonFilter,
     distinctPeople,
     localPeople,
-} from "@/app/components/shared/PersonFilter";
+} from "@/app/components/sharing";
+import { DESKTOP } from "@/app/lib/target";
 import {
     creatorScopedAllowed,
     type Capability,
@@ -458,8 +457,10 @@ export function DocTable({
     autoLoadOnScroll = false,
     defaultSort = null,
     catalog,
-    showCreator = false,
+    showCreator: creatorRequested = false,
 }: DocTableProps) {
+    // The desktop app's documents are all one person's.
+    const showCreator = !DESKTOP && creatorRequested;
     const [addDocsOpen, setAddDocsOpen] = useState(false);
     const { user } = useAuth();
     const ownProfile = useOptionalUserProfile()?.profile;

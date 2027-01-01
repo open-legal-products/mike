@@ -47,7 +47,8 @@ import {
     CreateAccessStep,
     type PendingDirectGrant,
     type PendingOrgOverride,
-} from "../modals/CreateAccessStep";
+} from "@/app/components/sharing";
+import { DESKTOP } from "@/app/lib/target";
 import { useConfiguredModels } from "@/app/hooks/useConfiguredModels";
 import { appendMissingById } from "@/app/lib/idCollections";
 
@@ -56,6 +57,12 @@ const devLog = (...args: Parameters<typeof console.log>) => {
     if (isDev) console.log(...args);
 };
 const TABULAR_DIRECTORY_TABS = ["files", "projects"] as const;
+
+type Step = "details" | "access" | "documents";
+// The desktop app has nobody to give access to, so its details lead straight
+// to the documents.
+const STEP_AFTER_DETAILS: Step = DESKTOP ? "documents" : "access";
+const STEP_BEFORE_DOCUMENTS: Step = DESKTOP ? "details" : "access";
 
 interface Props {
     open: boolean;
@@ -100,9 +107,7 @@ function NewTRModalForWorkspace({
     // uploaded in.
     const workspace = useDocumentWorkspace();
     const isProjectMode = projectId !== undefined;
-    const [step, setStep] = useState<"details" | "access" | "documents">(
-        "details",
-    );
+    const [step, setStep] = useState<Step>("details");
     const [title, setTitle] = useState("");
     const [underProject, setUnderProject] = useState(false);
     const [selectedProjectId, setSelectedProjectId] = useState("");
@@ -303,7 +308,7 @@ function NewTRModalForWorkspace({
         if (!selectedModel) return;
         if (underProject && !selectedProjectId) return;
         if (step === "details") {
-            setStep("access");
+            setStep(STEP_AFTER_DETAILS);
             return;
         }
         if (step === "access" || submitterValue(e) !== "create-review") {
@@ -568,7 +573,7 @@ function NewTRModalForWorkspace({
                 step === "documents"
                     ? {
                           label: "Back",
-                          onClick: () => setStep("access"),
+                          onClick: () => setStep(STEP_BEFORE_DOCUMENTS),
                           disabled: uploading || reviewExists,
                           title: reviewExists
                               ? "The review has been created — its details and access can be changed from the review itself."
@@ -592,7 +597,13 @@ function NewTRModalForWorkspace({
                     ? {
                           label: "Next",
                           type: "button",
-                          onClick: () => setStep("access"),
+                          onClick: (event) => {
+                              // Straight to the documents, this footer node
+                              // becomes the submit button on the next
+                              // render: cancel this click's default first.
+                              if (DESKTOP) event.preventDefault();
+                              setStep(STEP_AFTER_DETAILS);
+                          },
                           disabled:
                               !title.trim() ||
                               (underProject && !selectedProjectId) ||

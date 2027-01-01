@@ -30,12 +30,11 @@ import {
 import {
     CreatorLabel,
     CreatorLabelSkeleton,
-} from "@/app/components/shared/CreatorLabel";
-import {
     PersonFilter,
     type LoadPeople,
     type PersonOption,
-} from "@/app/components/shared/PersonFilter";
+} from "@/app/components/sharing";
+import { DESKTOP } from "@/app/lib/target";
 import { EmptyState } from "@/app/components/ui/empty-state";
 import { PillButtonUI } from "@mike/ui";
 import { cn } from "@/app/lib/utils";
@@ -69,7 +68,7 @@ export function ReviewsListTable({
     deletingReviewIds,
     hasActiveFilters,
     projectColumn,
-    showCreator = false,
+    showCreator: creatorRequested = false,
     creatorFilter,
     rowClassName,
     sort,
@@ -134,6 +133,8 @@ export function ReviewsListTable({
     loading?: boolean;
     renderToolbar?: (actions: ReactNode) => ReactNode;
 }) {
+    // The desktop app's reviews are all one person's.
+    const showCreator = !DESKTOP && creatorRequested;
     const selectedReviewIdSet = useIdSet(selectedReviewIds);
     function clearSelection() {
         setSelectedReviewIds([]);

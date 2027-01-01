@@ -10,6 +10,7 @@ import { useWorkspacePreferences } from "@/app/hooks/useWorkspacePreferences";
 import { MikeIcon, LIQUID_GLASS_HOVER_CLASS, LIQUID_GLASS_SUBTLE_CLASS } from "@mike/ui";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import type { Document, Message, QuickAction } from "../shared/types";
+import { DESKTOP } from "@/app/lib/target";
 
 interface InitialViewProps {
     onSubmit: (message: Message) => void;
@@ -46,7 +47,10 @@ export function InitialView({
     const chatInputRef = inputRef ?? localInputRef;
 
     const username =
-        profile?.displayName?.trim() || user?.email?.split("@")[0] || "there";
+        profile?.displayName?.trim() ||
+        // The desktop account's address is not the person's own.
+        (DESKTOP ? undefined : user?.email?.split("@")[0]) ||
+        "there";
     const visibleQuickActions = quickActions.filter((action) => action.enabled);
 
     useLayoutEffect(() => {

@@ -12,7 +12,7 @@ import {
     localPeople,
     type LoadPeople,
     type PersonOption,
-} from "@/app/components/shared/PersonFilter";
+} from "@/app/components/sharing";
 import { ReviewsListTable } from "@/app/components/tabular/ReviewsListTable";
 import { TabularReviewDetailsModal } from "@/app/components/tabular/TabularReviewDetailsModal";
 import {

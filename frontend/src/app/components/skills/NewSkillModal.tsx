@@ -33,16 +33,17 @@ import {
 } from "@/app/onboarding/options";
 import { useAuth } from "@/app/contexts/AuthContext";
 import { useUserProfile } from "@/app/contexts/UserProfileContext";
-import { AccessVisibilityField } from "../modals/AccessVisibilityField";
 import {
     PERSONAL_WORKSPACE as ACTIVE_PERSONAL_WORKSPACE,
     useWorkspace,
 } from "@/app/contexts/WorkspaceContext";
 import {
+    AccessVisibilityField,
     CreateAccessStep,
     type PendingDirectGrant,
     type PendingOrgOverride,
-} from "../modals/CreateAccessStep";
+} from "@/app/components/sharing";
+import { DESKTOP } from "@/app/lib/target";
 
 const DEFAULT_LANGUAGE = "English";
 const DEFAULT_PRACTICE = "";
@@ -549,7 +550,11 @@ export function NewSkillModal({
 
         if (!isEditing) {
             if (step === "details") {
-                setStep("access");
+                // The desktop app has nobody to give access to: an assistant
+                // skill goes on to its assets, and any other is ready.
+                if (!DESKTOP) setStep("access");
+                else if (type === "assistant") setStep("assets");
+                else void saveSkill(true);
             }
             return;
         }
@@ -696,11 +701,14 @@ export function NewSkillModal({
             primaryAction={
                 viewOnly
                     ? undefined
-                    : !isEditing && step === "details"
+                    : !isEditing &&
+                        step === "details" &&
+                        (!DESKTOP || type === "assistant")
                       ? {
                             label: "Next",
                             type: "button",
-                            onClick: () => setStep("access"),
+                            onClick: () =>
+                                setStep(DESKTOP ? "assets" : "access"),
                             disabled: !title.trim() || loading,
                         }
                       : !isEditing && step === "access" && type === "assistant"
@@ -734,7 +742,8 @@ export function NewSkillModal({
                     ? {
                           label: "Back",
                           type: "button",
-                          onClick: () => setStep("access"),
+                          onClick: () =>
+                              setStep(DESKTOP ? "details" : "access"),
                           disabled: loading,
                       }
                     : !isEditing && step === "access"

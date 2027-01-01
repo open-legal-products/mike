@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import SignupPage from "./page";
+import SignupPage from "./page.web";
 import type { SignInOptions } from "@/app/lib/authApi";
 
 const { signup, startGoogleOAuth, refreshSession, replace, push, authState } = vi.hoisted(() => ({

@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { Users } from "lucide-react";
 import { Modal } from "@/app/components/modals/Modal";
-import { AccessVisibilityField } from "@/app/components/modals/AccessVisibilityField";
+import { AccessVisibilityField } from "@/app/components/sharing";
+import { DESKTOP } from "@/app/lib/target";
 import type { ContentVisibility } from "@/app/components/shared/types";
 import type { Playbook, PlaybookContent } from "@/app/lib/mikeApi";
 import {
@@ -85,12 +86,16 @@ export function PlaybookDetailsModal({
         if (!saving) onClose();
       }}
       breadcrumbs={["Playbooks", playbook.name || "Untitled playbook", "Details"]}
-      secondaryAction={{
-        label: "People",
-        icon: <Users className="h-4 w-4" />,
-        onClick: onPeople,
-        disabled: saving,
-      }}
+      secondaryAction={
+        DESKTOP
+          ? undefined
+          : {
+              label: "People",
+              icon: <Users className="h-4 w-4" />,
+              onClick: onPeople,
+              disabled: saving,
+            }
+      }
       footerStatus={
         updated && !hasChanges ? (
           <span className="text-sm text-gray-400">Updated</span>

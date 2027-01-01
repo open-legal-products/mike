@@ -107,7 +107,8 @@ import { usePlaybookAutosave } from "@/app/hooks/usePlaybookAutosave";
 import { TableToolbar } from "@/app/components/shared/TableToolbar";
 import { SelectionActionsMenu } from "@/app/components/shared/SelectionActionsMenu";
 import { AddDocumentsModal } from "@/app/components/modals/AddDocumentsModal";
-import { AccessModal } from "@/app/components/modals/AccessModal";
+import { AccessModal } from "@/app/components/sharing";
+import { DESKTOP } from "@/app/lib/target";
 import { useAuth } from "@/app/contexts/AuthContext";
 import { userFacingApiError } from "@/app/lib/userFacingError";
 import { settleBulkRequests } from "@/app/lib/bulkRequests";
@@ -173,6 +174,8 @@ async function extractReviewText(file: File): Promise<string> {
 
 const LIST_TABS = ["all", "mine", "shared", "runs"] as const;
 type ListTab = (typeof LIST_TABS)[number];
+// The desktop app's playbooks are all one person's.
+const DESKTOP_LIST_TABS = ["all", "runs"] as const;
 
 /**
  * Rendered by the playbooks layout, so moving between the list and a
@@ -233,7 +236,12 @@ function PlaybooksWorkspace() {
   const [selectedRuleId, setSelectedRuleId] = useState<string | null>(null);
   // Each tab is in the URL (?tab=), on the list and on a playbook alike. Only
   // the page being shown keeps its own value in the URL.
-  const [tab, setTab] = useQueryParamTab(LIST_TABS, "all", false, !routeId);
+  const [tab, setTab] = useQueryParamTab<ListTab>(
+    DESKTOP ? DESKTOP_LIST_TABS : LIST_TABS,
+    "all",
+    false,
+    !routeId,
+  );
   const [playbookView, setPlaybookView] = useQueryParamTab(
     PLAYBOOK_VIEWS,
     "rules",
@@ -1073,7 +1081,7 @@ function PlaybooksWorkspace() {
                       ]
                     : [],
                   [
-                    {
+                    !DESKTOP && {
                       onClick: () => openAccess(selected),
                       title: "Playbook people",
                       iconOnly: true,
@@ -1268,7 +1276,12 @@ function PlaybooksWorkspace() {
         <>
           <TableToolbar
             items={
-              isOrganization
+              DESKTOP
+                ? [
+                    { id: "all", label: "All" },
+                    { id: "runs", label: "Runs" },
+                  ]
+                : isOrganization
                 ? [
                     { id: "all", label: "All" },
                     { id: "mine", label: "Private" },
@@ -1401,7 +1414,7 @@ function PlaybooksWorkspace() {
           }}
         />
       )}
-      {accessPlaybook && accessOpen && (
+      {!DESKTOP && accessPlaybook && accessOpen && (
         <AccessModal
           open={accessOpen}
           onClose={() => setAccessOpen(false)}

@@ -69,7 +69,8 @@ import {
   type TableSortDirection,
   TableStickyCell,
 } from "../shared/TablePrimitive";
-import { AccessScopeLabel } from "../shared/AccessScopeLabel";
+import { AccessScopeLabel } from "@/app/components/sharing";
+import { DESKTOP } from "@/app/lib/target";
 import { settleBulkRequests } from "@/app/lib/bulkRequests";
 import { useIdSet } from "@/app/hooks/useIdSet";
 
@@ -89,6 +90,9 @@ function canEditSkill(skill: Skill) {
 
 // Public: open to the whole organization. Private: everything else, whether
 // it is its creator's alone or shared with individuals.
+// The first column after the name takes the row's spare width. The desktop
+// app has no Access column, so Type is first there.
+const TYPE_COLUMN_MARGIN_CLASS = DESKTOP ? "ml-auto " : "";
 type AccessFilter = "public" | "private";
 const ACCESS_FILTER_OPTIONS: TableFilterOption<AccessFilter>[] = [
   { value: "public", label: "Public" },
@@ -844,22 +848,26 @@ function SkillTable({
               />
             )}
           </TableStickyCell>
-          <TableHeaderCell className="ml-auto w-32">
-            <span className="mr-1">Access</span>
-            {!loading && (
-              <TableFilters
-                label="Filter by access"
-                value={accessFilter}
-                allLabel="All Access"
-                widthClassName="w-40"
-                options={ACCESS_FILTER_OPTIONS}
-                onChange={(value) =>
-                  handleFilterChange(onAccessFilterChange, value)
-                }
-              />
-            )}
-          </TableHeaderCell>
-          <TableHeaderCell className="flex w-28 items-center gap-1">
+          {DESKTOP ? null : (
+            <TableHeaderCell className="ml-auto w-32">
+              <span className="mr-1">Access</span>
+              {!loading && (
+                <TableFilters
+                  label="Filter by access"
+                  value={accessFilter}
+                  allLabel="All Access"
+                  widthClassName="w-40"
+                  options={ACCESS_FILTER_OPTIONS}
+                  onChange={(value) =>
+                    handleFilterChange(onAccessFilterChange, value)
+                  }
+                />
+              )}
+            </TableHeaderCell>
+          )}
+          <TableHeaderCell
+            className={`${TYPE_COLUMN_MARGIN_CLASS}flex w-28 items-center gap-1`}
+          >
             <span>Type</span>
             {!loading && (
               <TableFilters
@@ -931,10 +939,12 @@ function SkillTable({
                 <SkeletonCheckbox />
                 <SkeletonLine className="h-3.5 w-48" />
               </TableStickyCell>
-              <TableCell className="ml-auto w-32">
-                <SkeletonLine className="w-16" />
-              </TableCell>
-              <TableCell className="w-28">
+              {DESKTOP ? null : (
+                <TableCell className="ml-auto w-32">
+                  <SkeletonLine className="w-16" />
+                </TableCell>
+              )}
+              <TableCell className={`${TYPE_COLUMN_MARGIN_CLASS}w-28`}>
                 <SkeletonLine className="w-16" />
               </TableCell>
               <TableCell className="w-52">
@@ -1037,21 +1047,23 @@ function SkillTable({
                       )
                     }
                   />
-                  <TableCell className="ml-auto w-32">
-                    <AccessScopeLabel
-                      scope={
-                        skill.access_scope ??
-                        (skill.org_id
-                          ? "organization"
-                          : skill.is_owner === false
-                            ? "shared"
-                            : "private")
-                      }
-                      organizationName={skill.organization_name}
-                      directGrantCount={skill.direct_grant_count}
-                    />
-                  </TableCell>
-                  <TableCell className="w-28">
+                  {DESKTOP ? null : (
+                    <TableCell className="ml-auto w-32">
+                      <AccessScopeLabel
+                        scope={
+                          skill.access_scope ??
+                          (skill.org_id
+                            ? "organization"
+                            : skill.is_owner === false
+                              ? "shared"
+                              : "private")
+                        }
+                        organizationName={skill.organization_name}
+                        directGrantCount={skill.direct_grant_count}
+                      />
+                    </TableCell>
+                  )}
+                  <TableCell className={`${TYPE_COLUMN_MARGIN_CLASS}w-28`}>
                     <span className="inline-flex items-center gap-1.5 text-xs text-gray-600">
                       <Icon className="h-3 w-3 shrink-0" />
                       {skill.metadata.type === "tabular"

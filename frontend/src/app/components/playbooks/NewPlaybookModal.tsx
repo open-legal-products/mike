@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Modal } from "@/app/components/modals/Modal";
-import { AccessVisibilityField } from "@/app/components/modals/AccessVisibilityField";
+import { AccessVisibilityField } from "@/app/components/sharing";
 import type { ContentVisibility } from "@/app/components/shared/types";
 import {
   EMPTY_PLAYBOOK_DETAILS,

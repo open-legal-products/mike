@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { SETTINGS_SEARCH_ENTRIES } from "./settingsSearch";
@@ -31,7 +31,13 @@ describe("settings search index", () => {
         it(`${entry.id} points at an existing page and section`, () => {
             const [path, hash] = entry.href.split("#");
             const route = path.replace(/^\/settings\/?/, "");
-            expect(statSync(join(PAGES, route, "page.tsx")).isFile()).toBe(true);
+            // A page of the web app only is `page.web.tsx` (desktopBuild.ts).
+            expect(
+                ["page.tsx", "page.web.tsx"].some((page) =>
+                    existsSync(join(PAGES, route, page)),
+                ),
+                `a page at /settings/${route}`,
+            ).toBe(true);
             if (hash) expect(componentIds.has(hash), `id="${hash}"`).toBe(true);
         });
     }

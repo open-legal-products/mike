@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import SecurityPage from "./page";
+import SecurityPage from "./page.web";
 import { AuthApiError } from "@/app/lib/authApi";
 
 const {
