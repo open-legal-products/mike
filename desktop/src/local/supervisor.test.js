@@ -121,9 +121,9 @@ test("services left by an app that was killed are ended before the next start", 
   const userData = path.join(tmp, "userData");
   fs.mkdirSync(path.join(userData, "local"), { recursive: true });
   fs.writeFileSync(path.join(userData, "local", "services.json"), JSON.stringify([
-    { name: "backend", pid: listener.pid, port: PORTS.backend },
+    { name: "backend", pid: listener.pid, port: PORTS.backend, at: Date.now() },
     // Its port does not answer: whatever has this process id now is not ours.
-    { name: "frontend", pid: bystander.pid, port: PORTS.frontend },
+    { name: "frontend", pid: bystander.pid, port: PORTS.frontend, at: Date.now() },
   ]));
   const originalResources = process.resourcesPath;
   process.resourcesPath = path.join(tmp, "resources");
@@ -166,7 +166,7 @@ test("a noted process id that another program now has is left alone, whatever ho
   const userData = path.join(tmp, "userData");
   fs.mkdirSync(path.join(userData, "local"), { recursive: true });
   fs.writeFileSync(path.join(userData, "local", "services.json"), JSON.stringify([
-    { name: "backend", pid: bystander.pid, port: PORTS.backend },
+    { name: "backend", pid: bystander.pid, port: PORTS.backend, at: Date.now() },
   ]));
   const originalResources = process.resourcesPath;
   process.resourcesPath = path.join(tmp, "resources");
@@ -182,6 +182,41 @@ test("a noted process id that another program now has is left alone, whatever ho
   await sleep(300);
   assert.equal(hasExited(bystander), false, "the program with the noted process id is left alone");
   assert.equal(hasExited(unrelated), false, "so is whatever holds the port: the start says it is in the way");
+  await stopLocalStack();
+});
+
+// The last of it: the program that was given the noted process id is itself
+// the one on the service's port. It began after the service was noted, and a
+// process cannot have been noted before it began.
+test("a program that began after the note was written is not the service, even on the service's port", async (t) => {
+  const { PORTS } = require("./config");
+  const noted = Date.now() - 60_000;
+  const later = spawn(process.execPath, ["-e",
+    `require("node:net").createServer(() => {}).listen(${PORTS.backend}, "127.0.0.1", () => console.log("up"))`,
+  ], { stdio: ["ignore", "pipe", "ignore"] });
+  t.after(() => later.kill("SIGKILL"));
+  await new Promise((resolve) => later.stdout.once("data", resolve));
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mike-supervisor-"));
+  const userData = path.join(tmp, "userData");
+  fs.mkdirSync(path.join(userData, "local"), { recursive: true });
+  fs.writeFileSync(path.join(userData, "local", "services.json"), JSON.stringify([
+    { name: "backend", pid: later.pid, port: PORTS.backend, at: noted },
+    // A note with no time says nothing about which process it meant.
+    { name: "backend", pid: later.pid, port: PORTS.backend },
+  ]));
+  const originalResources = process.resourcesPath;
+  process.resourcesPath = path.join(tmp, "resources");
+  t.after(() => {
+    process.resourcesPath = originalResources;
+  });
+
+  await assert.rejects(
+    startLocalStack({ isPackaged: true, getPath: () => userData }),
+    new RegExp(`port ${PORTS.backend} \\(backend\\) is in use`),
+  );
+  await sleep(300);
+  assert.equal(hasExited(later), false, "a program that began after the note is left alone");
   await stopLocalStack();
 });
 

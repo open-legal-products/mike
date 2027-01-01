@@ -29,7 +29,7 @@ const { loadOrCreateSecrets } = require("./secrets");
 const { localEnvironment } = require("./environment");
 const { installBundledSkills } = require("./skills");
 const { startPostgres, stopPostgresAndWait, postmasterPid, processAlive } = require("./postgres");
-const { listenerPids, processBegan } = require("./processes");
+const { listenerPids, processBegan, BEGAN_SLACK_MS } = require("./processes");
 
 const children = []; // [{name, proc}] in boot order
 // The cluster the running Postgres serves, for stopping it cleanly.
@@ -81,7 +81,9 @@ function spawnService(name, bin, args, { env, cwd, dirs, channel = false }) {
 
 // The backend and the web server outlive an app that crashed or was forced
 // to quit, and would keep the ports the next start needs. Which processes
-// they were is written down as they start, and forgotten at a clean stop.
+// they were is written down as they start, with the time, and forgotten at a
+// clean stop. The time is what later tells the service from another program
+// given its process id: that one can only have begun after it.
 let servicesNote = null;
 function noteService(dirs, name, pid) {
   if (!Number.isInteger(pid) || !PORTS[name]) return;
@@ -90,7 +92,7 @@ function noteService(dirs, name, pid) {
   try { noted = JSON.parse(fs.readFileSync(servicesNote, "utf8")); } catch { /* none yet */ }
   if (!Array.isArray(noted)) noted = [];
   try {
-    fs.writeFileSync(servicesNote, JSON.stringify([...noted, { name, pid, port: PORTS[name] }]));
+    fs.writeFileSync(servicesNote, JSON.stringify([...noted, { name, pid, port: PORTS[name], at: Date.now() }]));
   } catch { /* the start goes on without the note */ }
 }
 function forgetServices() {
@@ -100,27 +102,29 @@ function forgetServices() {
 
 // A service noted by a start that never stopped cleanly is ended, when it is
 // still there: the system says the noted process is the one listening on the
-// service's own port. A live process and an answering port are not enough,
-// since a process id is in time given to another program, and the port may by
-// then be something else's. A process that cannot be told to be the service
-// is left alone, and the check of the ports that follows names what is in
-// the way.
+// service's own port, and that it began no later than it was noted. A live
+// process and an answering port are not enough, since a process id is in
+// time given to another program, and the port may by then be something
+// else's, or that program's own. A process that cannot be told to be the
+// service is left alone, and the check of the ports that follows names what
+// is in the way.
 async function stopServicesLeftBehind(dirs) {
   const file = path.join(dirs.root, "services.json");
   let noted;
   try { noted = JSON.parse(fs.readFileSync(file, "utf8")); } catch { return; }
-  for (const { pid, port } of Array.isArray(noted) ? noted : []) {
+  for (const { pid, port, at } of Array.isArray(noted) ? noted : []) {
     if (!Number.isInteger(pid) || !Object.values(PORTS).includes(port)) continue;
     if (!processAlive(pid) || !(await portTaken(port))) continue;
     if (!listenerPids(port)?.has(pid)) continue;
     const began = processBegan(pid);
+    if (began === null || !Number.isFinite(at) || began > at + BEGAN_SLACK_MS) continue;
     try { process.kill(pid, "SIGTERM"); } catch { continue; }
     const deadline = Date.now() + 5_000;
     while (processAlive(pid) && Date.now() < deadline) await sleep(100);
     // One that would not go is ended outright, if it is still the process
-    // that was asked. Windows ends a process at the first asking, so there
-    // is nothing to follow up there.
-    if (processAlive(pid) && began !== null && processBegan(pid) === began) {
+    // that was asked.
+    const still = processAlive(pid) ? processBegan(pid) : null;
+    if (still !== null && Math.abs(still - began) <= BEGAN_SLACK_MS) {
       try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
       await sleep(200);
     }
