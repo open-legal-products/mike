@@ -100,7 +100,10 @@ try {
   // The Mike folder was made without asking, the project has a folder in
   // it, and the page can ask for a document to be shown but is given no path
   // to anything.
-  assert.deepEqual((await readdir(mikeFolder)).sort(), ["Exports", "Library", "Projects"]);
+  // (The shell makes Projects and Exports; the backend makes the Library on
+  // its first look, once it knows that nothing is recorded in one.)
+  await until("the Mike folder's three parts", async () =>
+    (await readdir(mikeFolder)).sort().join() === "Exports,Library,Projects", 15_000);
   await until("the project's folder", async () =>
     (await readdir(path.join(mikeFolder, "Projects"))).includes("Lease review"), 15_000);
   const bridge = await page.evaluate(() => Object.fromEntries(

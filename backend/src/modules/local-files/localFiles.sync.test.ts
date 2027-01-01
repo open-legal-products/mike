@@ -219,6 +219,34 @@ describe("a project that was renamed in Mike", () => {
     expect(await fs.readFile(path.join(row.local_folder, "Lease.pdf"), "utf8")).toBe("the lease");
   });
 
+  // Neither could be done: the database was away and the old name would
+  // not go back (the folder was in use). The project reads its folder as
+  // missing, which removes nothing, and the next look tells it again.
+  it("tells the project on a later look when the name could not be put back either", async () => {
+    const row = await project("Acme", "Acme lease");
+    const away = fakeDb({ write: ["projects"] });
+    const renamed = path.join(mike, "Projects", "Acme lease");
+    const rename = fs.rename.bind(fs);
+    const spy = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      if (String(from) === renamed) throw Object.assign(new Error("resource busy"), { code: "EBUSY" });
+      return rename(from, to);
+    });
+    try {
+      await settleProjectFolders(away.db, [row]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(row.local_folder).toBe(path.join(mike, "Projects", "Acme"));
+    expect(await fs.readdir(path.join(mike, "Projects"))).toEqual(["Acme lease"]);
+
+    const back = fakeDb({});
+    await settleProjectFolders(back.db, [row]);
+
+    expect(row.local_folder).toBe(renamed);
+    expect(back.writes[0]).toEqual({ table: "projects", values: { local_folder: renamed } });
+    expect(await fs.readFile(path.join(renamed, "Lease.pdf"), "utf8")).toBe("the lease");
+  });
+
   // The project knows its folder's new place. Records of what is in it that
   // could not be rewritten are found again there by the next look, so this
   // does not fail the pass or leave the project pointing at nothing.

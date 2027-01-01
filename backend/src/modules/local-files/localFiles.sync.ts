@@ -134,6 +134,12 @@ async function listProjects(db: Db, userId: string): Promise<ProjectRow[]> {
 }
 
 /**
+ * Projects whose folder was renamed when neither the project could be told
+ * nor the old name put back, with where the folder is now.
+ */
+const unrecorded = new Map<string, string>();
+
+/**
  * Give a project made without a folder one of its own in ~/Mike/Projects, and
  * keep that folder's name in step with the project's. A folder the person
  * chose themselves is never renamed.
@@ -141,6 +147,17 @@ async function listProjects(db: Db, userId: string): Promise<ProjectRow[]> {
 export async function settleProjectFolders(db: Db, projects: ProjectRow[]): Promise<void> {
   const base = projectsRoot();
   for (const project of projects) {
+    const renamedTo = unrecorded.get(project.id);
+    if (renamedTo && project.local_folder) {
+      // Its folder has a new name that the project could not be told, and
+      // the old name could not be put back. Tell it now.
+      if ((await isDirectory(project.local_folder)) || !(await isDirectory(renamedTo))) {
+        unrecorded.delete(project.id); // Put right by hand, or gone altogether.
+      } else if (await follow(db, project, renamedTo)) {
+        unrecorded.delete(project.id);
+        continue;
+      } else continue;
+    }
     if (!project.local_folder) {
       await fs.mkdir(base, { recursive: true });
       const taken = new Set((await fs.readdir(base)).map(nameKey));
@@ -192,9 +209,11 @@ export async function settleProjectFolders(db: Db, projects: ProjectRow[]): Prom
     // name, so it gets its old one back and the next pass tries again.
     if (await follow(db, project, target)) continue;
     // Not recorded. Until the old name is back the project's folder reads
-    // as missing, which keeps its documents; a name that cannot be put back
-    // is said, since nothing else will put it right.
+    // as missing, which keeps its documents. A name that cannot be put back
+    // is said, and remembered for this run: each later pass tries to tell
+    // the project where its folder is.
     await fs.rename(target, from).catch((cause) => {
+      unrecorded.set(project.id, target);
       reportError(new Error("local files: restore project folder name failed", { cause }), {
         tags: { operation: "local_files.rename_restore" },
         level: "error",
@@ -652,6 +671,7 @@ export async function moveMikeFolder(parent: string): Promise<MoveResult> {
 export async function copyAcross(from: string, to: string): Promise<void> {
   await fs.mkdir(to);
   try {
+    const before = await stamps(from);
     // Piece by piece into the folder just made: a copy of the whole refuses
     // a destination that is there at all, even this empty one.
     for (const name of await fs.readdir(from)) {
@@ -662,9 +682,28 @@ export async function copyAcross(from: string, to: string): Promise<void> {
         errorOnExist: true,
       });
     }
+    // Something saved, added or removed in the original while it was copied
+    // may not be in the copy, and the original is removed next. The move is
+    // given up instead, with the original as it is: it can be asked for
+    // again. (A save in the instant after this look is still not seen.)
+    const after = await stamps(from);
+    const same = before.size === after.size && [...before].every(([file, stamp]) => after.get(file) === stamp);
+    if (!same) throw new Error("local files: the Mike folder changed while it was copied");
   } catch (failure) {
     // Half a copy is of no use, and would be in the way of trying again.
     await fs.rm(to, { recursive: true, force: true }).catch(() => {});
     throw failure;
   }
+}
+
+/** Every file under `dir`, with its size and the time it was last written. */
+async function stamps(dir: string): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
+  for (const entry of await fs.readdir(dir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const file = path.join(entry.parentPath, entry.name);
+    const info = await fs.stat(file).catch(() => null);
+    found.set(file, info ? `${info.size}:${info.mtimeMs}` : "gone");
+  }
+  return found;
 }
