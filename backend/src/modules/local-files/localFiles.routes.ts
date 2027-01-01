@@ -5,7 +5,8 @@
 // and how far a project's reading has got.
 // What only the desktop shell may ask: to move the Mike folder. That request
 // must carry the token the shell started this backend with, so a page cannot
-// make it.
+// make it, and it can name only a folder the person chose in the system's
+// folder picker (localFiles.chosen.ts).
 
 import { timingSafeEqual } from "node:crypto";
 import { Router, type Request } from "express";
@@ -14,6 +15,7 @@ import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
 import { requestDb } from "../../lib/userDb";
 import { sendServiceFailure } from "../../lib/serviceResult";
 import {
+  chosenFolder,
   getDocumentPath,
   getFolderPath,
   getLocalFolders,
@@ -83,8 +85,12 @@ localFilesRouter.get("/projects/:projectId", asyncRoute(async (req, res) => {
 
 localFilesRouter.post("/move", asyncRoute(async (req, res) => {
   if (!fromShell(req)) return res.status(404).json({ code: "not_found", detail: "Not found" });
-  const parent = typeof req.body?.parent === "string" ? req.body.parent : "";
-  if (!parent) return res.status(400).json({ detail: "parent is required" });
+  const requested = typeof req.body?.parent === "string" ? req.body.parent : "";
+  if (!requested) return res.status(400).json({ detail: "parent is required" });
+  // Where the person said, in the system's folder picker: the request only
+  // says which of their choices it means.
+  const parent = await chosenFolder(requested);
+  if (!parent) return res.status(409).json({ ok: false, reason: "not_chosen" });
   const result = await moveMikeFolder(parent);
   if (result.ok) return res.json(result);
   return res.status(result.reason === "failed" ? 500 : 409).json(result);

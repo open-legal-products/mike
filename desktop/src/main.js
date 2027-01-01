@@ -964,6 +964,8 @@ async function moveMikeFolder() {
   if (canceled || !filePaths[0]) return;
   let result;
   try {
+    // The backend moves the folder only to a place it was told of this way.
+    require("./local/supervisor").noteChosenFolder(filePaths[0]);
     result = await filesRequest("/move", {
       method: "POST",
       headers: { "x-mike-shell-token": shellToken },

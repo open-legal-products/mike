@@ -397,11 +397,25 @@ try {
   fs.rmSync(inLibrary("Another.pdf"));
   await shown("removal seen", library, (now) => !now.names.includes("Another.pdf"));
 
-  console.log("Only the shell can move the Mike folder");
+  console.log("Only the shell can move the Mike folder, and only to a folder the person chose");
   const elsewhere = path.join(base, "elsewhere");
   fs.mkdirSync(elsewhere);
   const refused = await api("POST", "/local-files/move", { parent: elsewhere });
   assert.equal(refused.status, 404);
+  // The shell's token, but a folder nobody picked in the folder picker.
+  const unchosen = await api("POST", "/local-files/move", { parent: elsewhere }, { "x-mike-shell-token": shellToken });
+  assert.equal(unchosen.status, 409, unchosen.text);
+  assert.equal(unchosen.body.reason, "not_chosen");
+  assert.equal(fs.existsSync(mike), true);
+  // A file that has the folder's name there stops the move, and is kept.
+  fs.writeFileSync(path.join(elsewhere, "Mike"), "not a folder");
+  assert.equal(supervisor.noteChosenFolder(elsewhere), true);
+  const blocked = await api("POST", "/local-files/move", { parent: elsewhere }, { "x-mike-shell-token": shellToken });
+  assert.equal(blocked.status, 409, blocked.text);
+  assert.equal(blocked.body.reason, "not_empty");
+  assert.equal(fs.readFileSync(path.join(elsewhere, "Mike"), "utf8"), "not a folder");
+  assert.equal(fs.existsSync(mike), true);
+  fs.rmSync(path.join(elsewhere, "Mike"));
   const moved = await api("POST", "/local-files/move", { parent: elsewhere }, { "x-mike-shell-token": shellToken });
   assert.equal(moved.status, 200, moved.text);
   assert.equal(moved.body.folder, path.join(elsewhere, "Mike"));

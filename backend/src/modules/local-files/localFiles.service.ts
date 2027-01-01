@@ -18,3 +18,5 @@ export {
 } from "./localFiles.info";
 
 export { localFilesEnabled } from "./localFiles.paths";
+
+export { chosenFolder } from "./localFiles.chosen";
