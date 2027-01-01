@@ -70,6 +70,34 @@ describe("DocumentTitleRow in the desktop app", () => {
         expect(showDocumentFile).not.toHaveBeenCalled();
     });
 
+    // Typed a moment ago: the save has not happened, so the file in the
+    // folder does not hold it. What the editor holds is downloaded.
+    it.each([
+        ["not saved yet", { ready: true, dirty: true, status: "idle", error: null }],
+        ["waiting to be saved", { ready: true, dirty: true, status: "pending", error: null }],
+        ["being saved", { ready: true, dirty: false, status: "saving", error: null }],
+    ] as [string, DocxSaveState][])("keeps Download for edits that are %s", async (_, state) => {
+        const onDownload = vi.fn().mockResolvedValue(undefined);
+        render(
+            <DocumentTitleRow document={document} isReloading={false} saveState={state} onDownload={onDownload} />,
+        );
+        await userEvent.click(screen.getByRole("button", { name: "Download" }));
+        await waitFor(() => expect(onDownload).toHaveBeenCalledTimes(1));
+        expect(showDocumentFile).not.toHaveBeenCalled();
+    });
+
+    it("shows the file again once the edits are saved", async () => {
+        showDocumentFile.mockResolvedValue(true);
+        const saved: DocxSaveState = { ready: true, dirty: false, status: "saved", error: null };
+        const onDownload = vi.fn();
+        render(
+            <DocumentTitleRow document={document} isReloading={false} saveState={saved} onDownload={onDownload} />,
+        );
+        await userEvent.click(screen.getByRole("button", { name: "Show in Finder" }));
+        await waitFor(() => expect(showDocumentFile).toHaveBeenCalled());
+        expect(onDownload).not.toHaveBeenCalled();
+    });
+
     it("keeps Download for edits that could not be saved to the file", async () => {
         const failed: DocxSaveState = {
             ready: true,

@@ -11,6 +11,7 @@ import {
     renameProjectDocument,
 } from "@/app/lib/mikeApi";
 import {
+    EARLIER_VERSIONS_DELETED,
     moveDocumentsToTrashQuestion,
     moveToTrashLabels,
 } from "@/app/lib/documentWording";
@@ -44,6 +45,8 @@ export function AssistantDocumentPanelHost({
     // Desktop: deleting a document that is a file in the person's folder
     // moves the file to the Trash. Set when Delete is asked for.
     const [deleteTrashes, setDeleteTrashes] = useState(false);
+    // And whether Mike keeps earlier versions of it, which the Trash does not.
+    const [deleteLosesVersions, setDeleteLosesVersions] = useState(false);
     const { tabs, setTabs, setActiveTabId, getTargetPane, canWrite } = panel;
     const trashLabels = moveToTrashLabels();
 
@@ -60,6 +63,9 @@ export function AssistantDocumentPanelHost({
                     !!file.project_id ||
                         !file.library_kind ||
                         file.library_kind === "file",
+                );
+                setDeleteLosesVersions(
+                    (file.active_version_number ?? file.latest_version_number ?? 1) > 1,
                 );
                 setDeleteTarget(document);
             },
@@ -85,7 +91,9 @@ export function AssistantDocumentPanelHost({
                 }
                 message={
                     deleteTrashes
-                        ? undefined
+                        ? deleteLosesVersions
+                            ? EARLIER_VERSIONS_DELETED.document
+                            : undefined
                         : `Delete “${deleteTarget?.title ?? "this file"}” and its versions? This cannot be undone.`
                 }
                 confirmLabel={deleteTrashes ? trashLabels.confirm : "Delete file"}

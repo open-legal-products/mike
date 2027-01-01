@@ -99,6 +99,37 @@ describe("ProjectDocumentsView in the desktop app", () => {
         expect(screen.getByTestId("doc-table")).toBeVisible();
     });
 
+    // Two changes on disk close together ask twice. The answer to the
+    // first must not be what is left on screen if it comes back last.
+    it("keeps the newer answer when an older one comes back after it", async () => {
+        const answers: Array<(project: unknown) => void> = [];
+        getProject.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+        render(<ProjectDocumentsView projectId="p1" />);
+        act(() => watch.changed());
+        act(() => watch.changed());
+        expect(answers).toHaveLength(2);
+
+        const newer = { id: "p1", name: "Matter", documents: [{ id: "new" }], folders: [] };
+        const older = { id: "p1", name: "Matter", documents: [{ id: "old" }], folders: [] };
+        await act(async () => answers[1](newer));
+        await act(async () => answers[0](older));
+
+        expect(setProject).toHaveBeenCalledTimes(1);
+        expect(setProject).toHaveBeenCalledWith(newer);
+    });
+
+    // The provider these answers are written to stays when the page is left.
+    it("drops an answer that comes back after the page was left", async () => {
+        let answer!: (project: unknown) => void;
+        getProject.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+        const { unmount } = render(<ProjectDocumentsView projectId="p1" />);
+        act(() => watch.changed());
+        unmount();
+        await act(async () => answer({ id: "p1", name: "Matter", documents: [], folders: [] }));
+        expect(setProject).not.toHaveBeenCalled();
+        expect(setFolders).not.toHaveBeenCalled();
+    });
+
     it("says nothing when that reload fails", async () => {
         getProject.mockRejectedValue(new Error("offline"));
         render(<ProjectDocumentsView projectId="p1" />);

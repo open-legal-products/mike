@@ -8,6 +8,7 @@ import { type Db } from "../../lib/supabase";
 import {
   headFile,
   linkLocalFile,
+  localFilePath,
   moveToLocalFile,
   storageKey,
 } from "../../lib/storage";
@@ -48,6 +49,15 @@ class StoreError extends Error {
   constructor(step: string, cause: unknown) {
     super(`local files: ${step} failed`, { cause });
     this.name = "LocalFilesStoreError";
+  }
+}
+
+/** The file in a folder that a stored document is kept in, if it is. */
+function linkedFile(key: string): string | null {
+  try {
+    return localFilePath(key);
+  } catch {
+    return null;
   }
 }
 
@@ -135,6 +145,33 @@ export function createFolderStore(db: Db, scope: FolderScope): Store {
         const own = byDocument.get(row.id) ?? [];
         const current = own.find((version) => version.id === row.current_version_id);
         if (!current) continue;
+        if (!row.local_path && current.storage_path) {
+          // Putting it in the folder was cut short after its file was there
+          // (the file is made and tied to the stored document before the
+          // record is written). Finish the record now, ahead of the pass:
+          // otherwise the file is listed as a second document, and this one
+          // can never be placed, since its bytes are already in the folder.
+          const target = linkedFile(current.storage_path);
+          const stamp = target ? await fileStamp(target) : null;
+          if (target && stamp) {
+            check(
+              "finish placing document",
+              await db
+                .from("documents")
+                .update({
+                  local_path: target,
+                  local_storage_key: current.storage_path,
+                  local_size: stamp.size,
+                  local_mtime_ms: stamp.mtimeMs,
+                })
+                .eq("id", row.id),
+            );
+            row.local_path = target;
+            row.local_storage_key = current.storage_path;
+            row.local_size = stamp.size;
+            row.local_mtime_ms = stamp.mtimeMs;
+          }
+        }
         const file = row.local_storage_key
           ? own.find((version) => version.storage_path === row.local_storage_key)
           : undefined;

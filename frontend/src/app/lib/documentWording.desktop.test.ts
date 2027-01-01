@@ -55,6 +55,14 @@ describe("the desktop app's word for adding documents", () => {
         expect(addWording("Upload.pdf could not be uploaded. Please try again.")).toBe(
             "Upload.pdf could not be added. Please try again.",
         );
+        expect(
+            addWording("Each uploaded file.pdf, You can upload.docx could not be uploaded. Please try again."),
+        ).toBe("Each uploaded file.pdf, You can upload.docx could not be added. Please try again.");
+        expect(addWording("Some documents could not be uploaded.")).toBe(
+            "Some documents could not be added.",
+        );
+        expect(addWording("An upload is already under way.")).toBe("Adding files is already under way.");
+        expect(addWording("Version upload failed.")).toBe("The version could not be added.");
     });
 
     it("names each refused file and says what Mike opens", () => {

@@ -1,19 +1,19 @@
 {
   "generatedBy": "backend/tools/db-surface-inventory.mjs",
   "handleMembers": {
-    "from": 690,
+    "from": 693,
     "rpc": 207
   },
   "builderMethods": {
     "verbs": {
       "delete": 83,
       "insert": 41,
-      "select": 504,
-      "update": 134,
+      "select": 505,
+      "update": 136,
       "upsert": 12
     },
     "filters": {
-      "eq": 868,
+      "eq": 872,
       "filter": 10,
       "gt": 8,
       "gte": 3,
@@ -28,7 +28,7 @@
     },
     "modifiers": {
       "limit": 36,
-      "maybeSingle": 143,
+      "maybeSingle": 144,
       "order": 68,
       "range": 12,
       "single": 80,
@@ -76,8 +76,8 @@
     "default_skill_installations": 4,
     "document_edits": 9,
     "document_version_texts": 3,
-    "document_versions": 32,
-    "documents": 93,
+    "document_versions": 33,
+    "documents": 94,
     "hidden_skills": 2,
     "library_folders": 22,
     "memory_consolidation_results": 3,
@@ -103,7 +103,7 @@
     "project_access_grants": 9,
     "project_org_access_overrides": 8,
     "project_subfolders": 25,
-    "projects": 30,
+    "projects": 31,
     "quick_actions": 6,
     "skill_open_source_submissions": 3,
     "skill_org_access_overrides": 5,
@@ -135,7 +135,7 @@
     "word_documents": 4
   },
   "selects": {
-    "distinct": 264,
+    "distinct": 265,
     "withoutColumns": 0,
     "star": 94,
     "embedded": {
@@ -323,8 +323,8 @@
       "documents: id,current_version_id,status,folder_id,created_at",
       "documents: id,current_version_id,status,library_kind,user_id,project_id,org_id,skill_id",
       "documents: id,current_version_id,user_id,project_id,org_id,skill_id",
-      "documents: id,local_path",
       "documents: id,local_path,local_storage_key",
+      "documents: id,local_path,local_storage_key,current_version_id",
       "documents: id,org_id",
       "documents: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
       "documents: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
@@ -2758,8 +2758,8 @@
   },
   "responseFields": {
     "count": 3,
-    "data": 533,
-    "error": 689,
+    "data": 534,
+    "error": 692,
     "status": 6
   },
   "errorFields": {

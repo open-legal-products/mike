@@ -96,11 +96,19 @@ function linkedTarget(stored: string): string | null {
   return target;
 }
 
+/**
+ * A name for a temporary file next to `target`. A sibling, so the rename
+ * stays on one volume; hidden and named as a temporary file so that nothing
+ * watching the folder takes it for a document. It does not carry the
+ * target's own name, which may already be as long as a name can be.
+ */
+function tempBeside(target: string): string {
+  return path.join(path.dirname(target), `.${randomUUID()}.mike-tmp`);
+}
+
 /** Put `write`'s output where `target` is, whole or not at all. */
 async function replaceFile(target: string, write: (temp: string) => Promise<void>): Promise<void> {
-  // A sibling, so the rename stays on one volume; hidden and named as a
-  // temporary file so that nothing watching the folder takes it for a document.
-  const temp = path.join(path.dirname(target), `.${path.basename(target)}.${randomUUID()}.mike-tmp`);
+  const temp = tempBeside(target);
   try {
     await write(temp);
     await fs.rename(temp, target);
@@ -198,7 +206,7 @@ export function createFilesystemStorageAdapter(): StorageAdapter {
     // never leaves a partial file behind for any caller.
     const temp = target === stored
       ? `${target}.${randomUUID()}.part`
-      : path.join(path.dirname(target), `.${path.basename(target)}.${randomUUID()}.mike-tmp`);
+      : tempBeside(target);
     const handle = await fs.open(temp, "wx");
     let committed = false;
     let written = 0;
@@ -353,8 +361,13 @@ export function createFilesystemStorageAdapter(): StorageAdapter {
         await fs.mkdir(path.dirname(stored), { recursive: true });
         const link = stored + LINK_SUFFIX;
         const temp = `${link}.${randomUUID()}.part`;
-        await fs.writeFile(temp, JSON.stringify({ path: target }));
-        await fs.rename(temp, link);
+        try {
+          await fs.writeFile(temp, JSON.stringify({ path: target }));
+          await fs.rename(temp, link);
+        } catch (error) {
+          await fs.rm(temp, { force: true }).catch(() => {});
+          throw error;
+        }
         // The key's own bytes, if it held any, are now the linked file's.
         await fs.rm(stored, { force: true });
       },
@@ -367,7 +380,22 @@ export function createFilesystemStorageAdapter(): StorageAdapter {
         // Refuses a name that is taken. The bytes are at both places until
         // the link is written, so a reader never finds neither.
         await fs.copyFile(stored, target, fs.constants.COPYFILE_EXCL);
-        await this.link(key, target);
+        try {
+          await this.link(key, target);
+        } catch (error) {
+          // The link is what makes the copy the document's file. Without it
+          // the copy is a second file in the person's folder, which would be
+          // listed as a second document: take it back. Once the link is
+          // written the copy is the file, whatever failed after.
+          let linked: string | null = null;
+          try {
+            linked = linkedTarget(stored);
+          } catch {
+            linked = null;
+          }
+          if (linked !== target) await fs.rm(target, { force: true }).catch(() => {});
+          throw error;
+        }
       },
 
       async unlink(key) {

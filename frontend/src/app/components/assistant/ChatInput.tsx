@@ -30,9 +30,17 @@ import {
 } from "@mike/ui";
 import { UploadOverlay } from "./UploadOverlay";
 import { DESKTOP } from "@/app/lib/target";
-import { ADD_WORD, ADDED_WORD_LOWER, ADDING_WORD } from "@/app/lib/documentWording";
+import {
+    ADD_WORD,
+    ADD_WORD_LOWER,
+    ADDED_WORD_LOWER,
+    ADDING_WORD,
+} from "@/app/lib/documentWording";
 import { notifyDocumentsAdded } from "@/app/lib/documentFileActions";
-import { collectDroppedDocumentUploadEntries } from "@/app/lib/documentDirectoryUpload";
+import {
+    collectDroppedDocumentUploadEntries,
+    MAX_DOCUMENTS_PER_DIRECTORY_UPLOAD,
+} from "@/app/lib/documentDirectoryUpload";
 import { DocumentPill } from "../shared/DocumentPill";
 import { AddDocumentsModal } from "../modals/AddDocumentsModal";
 import { AssistantSkillModal } from "./AssistantSkillModal";
@@ -598,7 +606,20 @@ function ChatInputForChatImpl(
                 void collectDroppedDocumentUploadEntries(event.dataTransfer)
                     .then((entries) => entries.map((entry) => entry.file))
                     .catch(() => files)
-                    .then(handleDroppedFiles);
+                    .then((dropped) => {
+                        // A folder can hold any number of documents. More
+                        // than the most that are added at once adds none,
+                        // as it does in the documents table.
+                        const { supported } =
+                            partitionSupportedDocumentFiles(dropped);
+                        if (supported.length > MAX_DOCUMENTS_PER_DIRECTORY_UPLOAD) {
+                            setUploadWarning(
+                                `You can ${ADD_WORD_LOWER} up to ${MAX_DOCUMENTS_PER_DIRECTORY_UPLOAD} supported documents at a time. Nothing was ${ADDED_WORD_LOWER}.`,
+                            );
+                            return;
+                        }
+                        return handleDroppedFiles(dropped);
+                    });
                 return;
             }
             void handleDroppedFiles(files);

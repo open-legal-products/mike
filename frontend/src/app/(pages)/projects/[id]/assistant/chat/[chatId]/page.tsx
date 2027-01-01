@@ -138,6 +138,7 @@ import { DESKTOP } from "@/app/lib/target";
 import {
     ADD_WORD_LOWER,
     ADDED_WORD_LOWER,
+    EARLIER_VERSIONS_DELETED,
     moveDocumentsToTrashQuestion,
     moveFolderToTrashQuestion,
     moveToTrashLabels,
@@ -271,7 +272,14 @@ export default function ProjectAssistantChatPage({ params }: Props) {
     const fileInputRef = useRef<HTMLInputElement>(null);
     const folderInputRef = useRef<HTMLInputElement>(null);
     const documentViewers = useDocumentViewers();
-    const [deleteTarget, setDeleteTarget] = useState<{ id: string; filename: string } | null>(null);
+    const [deleteTarget, setDeleteTarget] = useState<{
+        id: string;
+        filename: string;
+        // Desktop: the Trash keeps the file, not the earlier versions Mike
+        // holds of it. A document the page has no record of is taken to
+        // have some.
+        losesVersions: boolean;
+    } | null>(null);
     const [deletingDocument, setDeletingDocument] = useState(false);
     const projectExplorerRef = useRef<ProjectExplorerHandle>(null);
     const [addDocumentsOpen, setAddDocumentsOpen] = useState(false);
@@ -1167,11 +1175,15 @@ export default function ProjectAssistantChatPage({ params }: Props) {
 
     const requestDeleteDoc = async (docId: string) => {
         if (!canEditContent) return;
+        const known = project?.documents?.find((document) => document.id === docId);
         setDeleteTarget({
             id: docId,
             filename: tabs.find((tab) => tab.documentId === docId)?.filename
-                ?? project?.documents?.find((document) => document.id === docId)?.filename
+                ?? known?.filename
                 ?? "this file",
+            losesVersions:
+                !known ||
+                (known.active_version_number ?? known.latest_version_number ?? 1) > 1,
         });
     };
 
@@ -1729,7 +1741,9 @@ export default function ProjectAssistantChatPage({ params }: Props) {
                 }
                 message={
                     DESKTOP
-                        ? undefined
+                        ? deleteTarget?.losesVersions
+                            ? EARLIER_VERSIONS_DELETED.document
+                            : undefined
                         : `Delete “${deleteTarget?.filename ?? "this file"}” and its versions, including any unsaved edits? This cannot be undone.`
                 }
                 confirmLabel={DESKTOP ? trashLabels.confirm : "Delete file"}
@@ -1912,6 +1926,8 @@ export default function ProjectAssistantChatPage({ params }: Props) {
                                 </p>
                             )}
                         </div>
+                    ) : pendingDeleteFolder ? (
+                        EARLIER_VERSIONS_DELETED.folder
                     ) : undefined
                 }
                 confirmLabel={DESKTOP ? trashLabels.confirm : "Delete"}

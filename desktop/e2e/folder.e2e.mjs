@@ -110,12 +110,13 @@ async function shown(what, read, done, within = SHOWN_WITHIN_MS) {
   let last;
   for (;;) {
     last = await read();
-    if (done(last)) {
-      const took = Date.now() - started;
+    // Timed after the read: one that answers late has not kept the promise.
+    const took = Date.now() - started;
+    if (took <= within && done(last)) {
       console.log(`  ${what}: ${took} ms`);
       return last;
     }
-    if (Date.now() - started > within) {
+    if (took > within) {
       assert.fail(`${what} did not happen within ${within} ms; last seen ${JSON.stringify(last?.names ?? last)}`);
     }
     await new Promise((resolve) => setTimeout(resolve, 150));

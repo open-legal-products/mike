@@ -30,15 +30,21 @@ export const REQUEST_DOCUMENTS_LABEL = DESKTOP ? "Request documents" : "Request 
  */
 export function addWording(text: string): string {
     if (!DESKTOP) return text;
-    // Whole phrases, never the bare word: a sentence can name a file, and
-    // "Upload.pdf" keeps its name.
+    // A sentence that names files ends the same way every time, and only
+    // that ending is put in this app's word. Whatever comes before it is
+    // the files' own names, which are never touched: "Upload.pdf" keeps its
+    // name, and so does "Each uploaded file.pdf".
+    const named = /\bcould not be uploaded(\. Please try again)?\.$/.exec(text);
+    if (named) {
+        return text.slice(0, named.index) + named[0].replace("uploaded", "added");
+    }
+    // The rest name no file, and are whole sentences known by how they begin.
     return text
-        .replace(/\bAn upload batch must be\b/g, "Files added together must be")
-        .replace(/\bEach uploaded file\b/g, "Each file")
-        .replace(/\bAn upload is\b/g, "Adding files is")
-        .replace(/\bVersion upload failed\b/g, "The version could not be added")
-        .replace(/\bYou can upload\b/g, "You can add")
-        .replace(/\bcould not be uploaded\b/g, "could not be added");
+        .replace(/^An upload batch must be\b/, "Files added together must be")
+        .replace(/^Each uploaded file\b/, "Each file")
+        .replace(/^An upload is\b/, "Adding files is")
+        .replace(/^Version upload failed\b/, "The version could not be added")
+        .replace(/^You can upload\b/, "You can add");
 }
 
 /**
@@ -49,6 +55,18 @@ export function moveDocumentsToTrashQuestion(filenames: readonly string[]): stri
     const what = filenames.length === 1 ? filenames[0] : `${filenames.length} documents`;
     return `Move ${what} to the ${trashName()}?`;
 }
+
+/**
+ * Desktop: what the Trash does not keep. A document's file can be put back
+ * from the Trash; the earlier versions Mike kept of it cannot. Said only
+ * where there are, or may be, earlier versions to lose.
+ */
+export const EARLIER_VERSIONS_DELETED = {
+    document: "Its earlier versions are deleted.",
+    documents: "Their earlier versions are deleted.",
+    folder: "Earlier versions of its documents are deleted.",
+    folders: "The documents in the folders go with them, and their earlier versions are deleted.",
+} as const;
 
 /** "Move 2 folders and 3 files to the Trash?": a selection of both. */
 export function moveItemsToTrashQuestion(summary: string): string {

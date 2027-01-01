@@ -131,10 +131,17 @@ export function DocumentTitleRow({
                             filename={document.title}
                             isReloading={isReloading}
                             onDownload={onDownload}
-                            // Edits that could not be saved are only in
-                            // the editor, so those are still downloaded:
-                            // the file in the folder does not hold them.
-                            showsFile={DESKTOP && !saveState?.error}
+                            // Edits that are not saved yet, or could not
+                            // be, are only in the editor, so those are still
+                            // downloaded: the file in the folder does not
+                            // hold them.
+                            showsFile={
+                                DESKTOP &&
+                                !saveState?.error &&
+                                !saveState?.dirty &&
+                                saveState?.status !== "pending" &&
+                                saveState?.status !== "saving"
+                            }
                         />
                     )}
                     {actions.map((action, index) =>

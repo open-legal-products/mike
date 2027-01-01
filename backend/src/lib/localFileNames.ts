@@ -46,6 +46,9 @@ function splitName(name: string): [string, string] {
   return [name.slice(0, name.length - extension.length), extension];
 }
 
+/** The largest "(n)" that is read as a count and counted on from. */
+const MAX_COUNTED = 1_000_000;
+
 /**
  * `name` if nothing else in the folder has it, else "name (2)", "name (3)"…
  * `taken` answers for a name in any letter case: both systems' usual disks
@@ -55,12 +58,29 @@ export function freeName(name: string, taken: (candidate: string) => boolean): s
   if (!taken(name)) return name;
   const [base, extension] = splitName(name);
   // "Lease (2).pdf" taken as well gives "Lease (3).pdf", not "Lease (2) (2).pdf".
-  const numbered = /^(.*) \((\d+)\)$/.exec(base);
+  // A number too long to count on from is part of the name, not a count:
+  // past what a number holds exactly, adding one gives the same number, and
+  // the same taken name would be tried for ever.
+  const found = /^(.*) \((\d+)\)$/.exec(base);
+  const numbered = found && Number(found[2]) < MAX_COUNTED ? found : null;
   const stem = numbered ? numbered[1] : base;
   for (let n = numbered ? Number(numbered[2]) + 1 : 2; ; n += 1) {
     const candidate = `${stem} (${n})${extension}`;
     if (!taken(candidate)) return candidate;
   }
+}
+
+/**
+ * The name something should have among `names`, which are what is beside it:
+ * `wanted`, or the first numbered form of it that none of them has. Its own
+ * present name (`own`) is not in its way. So a folder that was given
+ * "Lease (2)" because "Lease" is taken is told "Lease (2)" again, and is left
+ * alone, not numbered afresh each time it is looked at.
+ */
+export function freeNameAmong(wanted: string, names: Iterable<string>, own?: string | null): string {
+  const taken = new Set([...names].map(nameKey));
+  if (own) taken.delete(nameKey(own));
+  return freeName(wanted, (candidate) => taken.has(nameKey(candidate)));
 }
 
 /** Lowercase key for comparing names the way the usual disks do. */

@@ -279,9 +279,30 @@ describe("DocTable in the desktop app: Delete moves to the Trash", () => {
 
         const dialog = screen.getByRole("dialog", { name: "Move 2 documents to the Trash?" });
         expect(within(dialog).queryByText(/permanently/i)).toBeNull();
+        // Neither has an earlier version, so there is nothing more to say.
+        expect(within(dialog).queryByText(/earlier versions/)).toBeNull();
         await user.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
         await waitFor(() => expect(deleteDocument).toHaveBeenCalledTimes(2));
         expect(deleteDocument.mock.calls.map(([id]) => id).sort()).toEqual(["doc-1", "doc-2"]);
+    });
+
+    it("says that earlier versions are deleted when a selected document has some", async () => {
+        const user = userEvent.setup();
+        render(
+            <Harness
+                initialDocuments={[
+                    { ...document("doc-1", "One.pdf"), latest_version_number: 3 },
+                    document("doc-2", "Two.pdf"),
+                ]}
+            />,
+        );
+        await user.click(screen.getByLabelText("Select One.pdf"));
+        await user.click(screen.getByLabelText("Select Two.pdf"));
+        await user.click(screen.getByRole("button", { name: "Actions" }));
+        await user.click(screen.getByRole("menuitem", { name: "Delete 2 items" }));
+
+        const dialog = screen.getByRole("dialog", { name: "Move 2 documents to the Trash?" });
+        expect(within(dialog).getByText("Their earlier versions are deleted.")).toBeVisible();
     });
 
     it("says a folder goes with the documents in it", async () => {
@@ -300,6 +321,11 @@ describe("DocTable in the desktop app: Delete moves to the Trash", () => {
             name: "Move Diligence and the documents in it to the Trash?",
         });
         expect(within(dialog).queryByText(/permanently/i)).toBeNull();
+        // What is in a folder is not all loaded, so it is taken to hold
+        // documents with earlier versions, which the Trash does not keep.
+        expect(
+            within(dialog).getByText("Earlier versions of its documents are deleted."),
+        ).toBeVisible();
         expect(deleteFolder).not.toHaveBeenCalled();
         await user.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
         await waitFor(() => expect(deleteFolder).toHaveBeenCalledWith("folder-1"));

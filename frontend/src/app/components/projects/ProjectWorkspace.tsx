@@ -45,7 +45,7 @@ import { AccessModal } from "@/app/components/sharing";
 import { DESKTOP } from "@/app/lib/target";
 import { openDesktopFolder } from "@/app/lib/desktopFiles";
 import { projectDeleteMessage } from "@/app/lib/projectFolders";
-import { notifyError } from "@/app/lib/userFacingError";
+import { notifyError, UserVisibleError } from "@/app/lib/userFacingError";
 import { useAssignLatest } from "@/app/hooks/useLatestRef";
 import { useAuth } from "@/app/contexts/AuthContext";
 import { DocumentWorkspaceScope } from "@/app/contexts/WorkspaceContext";
@@ -502,6 +502,24 @@ export function ProjectWorkspaceProvider({
         );
     }
 
+    // Desktop: Show in Finder. A folder that is not there, or that the
+    // system would not open, is said; the button never does nothing.
+    async function showProjectFolder() {
+        const notOpened = (cause?: unknown) =>
+            notifyError(
+                new UserVisibleError(
+                    "This project's folder could not be opened. It may have been moved, or its disk may not be connected.",
+                    { kind: "not_found", cause },
+                ),
+                { action: "open this project's folder" },
+            );
+        try {
+            if (!(await openDesktopFolder({ project: projectId }))) notOpened();
+        } catch (cause) {
+            notOpened(cause);
+        }
+    }
+
     function requestProjectDelete() {
         if (!canDo("container.delete")) {
             denyUnlessLoading("delete this project");
@@ -611,12 +629,7 @@ export function ProjectWorkspaceProvider({
                         onOpenMemory={() => setProjectMemoryOpen(true)}
                         onDeleteProject={requestProjectDelete}
                         onShowFolder={
-                            DESKTOP
-                                ? () =>
-                                      void openDesktopFolder({
-                                          project: projectId,
-                                      })
-                                : null
+                            DESKTOP ? () => void showProjectFolder() : null
                         }
                         onSearchChange={setSearch}
                         onOpenAccess={() => setAccessModalOpen(true)}

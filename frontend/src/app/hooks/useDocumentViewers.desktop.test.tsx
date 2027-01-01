@@ -79,3 +79,28 @@ it("downloads edits the file in the folder does not hold yet", async () => {
     expect(live).toHaveBeenCalledOnce();
     expect(showDocumentFile).not.toHaveBeenCalled();
 });
+
+// Asked to download an earlier version; the tab was switched to another
+// version while Mike was finding out that the earlier one is not the file in
+// the folder. What is downloaded is the version that was asked for.
+it("downloads the version that was asked for when the tab has moved on meanwhile", async () => {
+    const viewers = setup();
+    const first = vi.fn().mockResolvedValue(undefined);
+    const second = vi.fn().mockResolvedValue(undefined);
+    viewers().registerDownload("tab", first);
+    let answer!: (value: unknown) => void;
+    listDocumentVersions.mockReturnValue(
+        new Promise((resolve) => {
+            answer = resolve;
+        }),
+    );
+
+    const asked = viewers().download("tab", "doc", "v1", "Lease.docx");
+    viewers().registerDownload("tab", second);
+    answer({ current_version_id: "v2", versions: [] });
+    await asked;
+
+    expect(second).not.toHaveBeenCalled();
+    expect(first).not.toHaveBeenCalled();
+    expect(downloadDocumentFile).toHaveBeenCalledWith("doc", "v1", "Lease.docx");
+});

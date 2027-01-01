@@ -57,6 +57,36 @@ describe("changes made on disk", () => {
         stop();
     });
 
+    // The page's lists were loaded, and the first look at the folders did
+    // not come back. Whatever changed before a look did was told to no one,
+    // and later looks see no difference: so the first answer, when it is
+    // late, has every list ask again.
+    it("has the lists ask again when the first answer comes late", async () => {
+        api.getLocalFilesRevisions.mockRejectedValueOnce(new Error("not yet"));
+        api.getLocalFilesRevisions.mockResolvedValue(answer("a.1", { p1: "a.0" }));
+        const library = vi.fn();
+        const project = vi.fn();
+        const stop = [
+            subscribeLocalFileChanges("library", library),
+            subscribeLocalFileChanges({ project: "p1" }, project),
+        ];
+        await vi.advanceTimersByTimeAsync(0);
+        expect(library).not.toHaveBeenCalled();
+
+        await tick();
+        expect(library).toHaveBeenCalledTimes(1);
+        expect(project).toHaveBeenCalledTimes(1);
+
+        // From here on it is told of changes as ever, and of nothing else.
+        await tick();
+        expect(library).toHaveBeenCalledTimes(1);
+        api.getLocalFilesRevisions.mockResolvedValue(answer("a.2", { p1: "a.0" }));
+        await tick();
+        expect(library).toHaveBeenCalledTimes(2);
+        expect(project).toHaveBeenCalledTimes(1);
+        for (const end of stop) end();
+    });
+
     it("stops asking once nothing listens", async () => {
         api.getLocalFilesRevisions.mockResolvedValue(answer("a.0"));
         const stop = subscribeLocalFileChanges("library", vi.fn());

@@ -971,11 +971,47 @@ export function LibraryCollectionPage({
     // moved or removed there shows here: the table stays on screen while it
     // asks again, and a reload that fails says nothing.
     const filesOnDisk = DESKTOP && kind === "files";
+    // Two changes on disk close together ask twice. The answers must not
+    // land out of order, or the older one is what stays on screen: the list
+    // is asked for one at a time, and a change that comes while it is being
+    // read is one more read after it; a search keeps only its latest answer.
+    const quietReload = useRef<{ running: boolean; again: (() => void) | null }>({
+        running: false,
+        again: null,
+    });
+    const quietSearch = useRef(0);
     useLocalFileChanges(filesOnDisk && collectionLoaded ? "library" : null, () => {
-        void loadLibrary(kind, { quiet: true });
-        // A search, filter or sort on screen is its own list.
-        if (!serverQueryActive || serverQueryLoading || serverQueryLoadingMore) return;
+        const reloadList = () => {
+            const state = quietReload.current;
+            if (state.running) {
+                state.again = reloadList;
+                return;
+            }
+            state.running = true;
+            void loadLibrary(kind, { quiet: true }).finally(() => {
+                state.running = false;
+                const again = state.again;
+                state.again = null;
+                again?.();
+            });
+        };
+        reloadList();
+        refreshSearchRef.current();
+    });
+    // A search, filter or sort on screen is its own list, and is asked for
+    // again too. While it is itself being loaded the change is not dropped:
+    // that answer may have been read before the change, so it is asked for
+    // once more when the loading ends.
+    const refreshSearchRef = useRef<() => void>(() => undefined);
+    const searchRefreshWaiting = useRef(false);
+    useAssignLatest(refreshSearchRef, () => {
+        if (!serverQueryActive) return;
+        if (serverQueryLoading || serverQueryLoadingMore) {
+            searchRefreshWaiting.current = true;
+            return;
+        }
         const requestVersion = serverQueryRequestRef.current;
+        const asked = ++quietSearch.current;
         void searchLibraryDocuments(scoped(kind), {
             limit: Math.max(DOCUMENT_PAGE_SIZE, serverDocuments?.length ?? 0),
             search: debouncedSearch.trim() || undefined,
@@ -985,6 +1021,7 @@ export function LibraryCollectionPage({
         })
             .then((result) => {
                 if (requestVersion !== serverQueryRequestRef.current) return;
+                if (asked !== quietSearch.current) return;
                 setServerDocuments(result.documents);
                 setServerQueryHasMore(result.documentsHasMore);
             })
@@ -993,6 +1030,12 @@ export function LibraryCollectionPage({
                 // and the next change on disk asks again.
             });
     });
+    useEffect(() => {
+        if (serverQueryLoading || serverQueryLoadingMore) return;
+        if (!searchRefreshWaiting.current) return;
+        searchRefreshWaiting.current = false;
+        refreshSearchRef.current();
+    }, [serverQueryLoading, serverQueryLoadingMore]);
 
     const operations = useMemo(
         () => ({
