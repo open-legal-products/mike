@@ -113,6 +113,8 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
   // Authenticator secrets are encrypted with it too.
   USER_API_KEYS_ENCRYPTION_SECRET: [...SERVING, SIGN_IN],
   MCP_CONNECTORS_ENCRYPTION_SECRET: SERVING,
+  // The desktop shell's proof that a request to move the Mike folder is its own.
+  MIKE_SHELL_TOKEN: API,
 
   // Model providers. Jobs call models too (tabular extraction, memory
   // consolidation, playbook review).

@@ -27,10 +27,20 @@ export type DesktopTabPatch = {
     dark?: boolean;
 };
 
+/** The person's folders, as far as a page may reach them (see desktopFiles.ts). */
+export type DesktopFilesBridge = {
+    show: (documentId: string) => Promise<boolean>;
+    trash: (documentId: string) => Promise<boolean>;
+    trashFolder: (scope: "library" | "project", folderId: string) => Promise<boolean>;
+    trashProjectFolder: (projectId: string) => Promise<boolean>;
+    open: (target: "mike" | "library" | "exports" | { project: string }) => Promise<boolean>;
+};
+
 export type DesktopBridge = {
     platform?: string;
     updateTab?: (patch: DesktopTabPatch) => void;
     openTab?: (target: string, options?: { background?: boolean }) => void;
+    files?: DesktopFilesBridge;
 };
 
 declare global {

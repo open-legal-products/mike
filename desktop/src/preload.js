@@ -1,7 +1,8 @@
 // Bridge for a tab's page, which is the Mike web app. The web app must behave
-// the same in a browser, so this gives it no privileged APIs: it can say what
-// the tab is showing and ask for another tab. main.js accepts each only from
-// the web app's own origin.
+// the same in a browser, so this gives it little: it can say what the tab is
+// showing, ask for another tab, and ask for one of the person's own documents
+// to be shown or binned. main.js accepts each only from the web app's own
+// origin.
 
 const { contextBridge, ipcRenderer } = require("electron");
 
@@ -13,6 +14,20 @@ contextBridge.exposeInMainWorld("mikeDesktop", {
   // Opens `target` (a path in the app) in a new tab; { background: true }
   // leaves the current tab in front.
   openTab: (target, options) => ipcRenderer.send("mike:tab-open", target, options),
+  // Documents are files in the person's folders. The page names a document
+  // or a project, never a path; main.js asks the backend where it is.
+  files: {
+    // Show a document's file in Finder or Explorer.
+    show: (documentId) => ipcRenderer.invoke("mike:files-show", documentId),
+    // Move a document's file to the Trash. Resolves false if it could not be.
+    trash: (documentId) => ipcRenderer.invoke("mike:files-trash", documentId),
+    // Move a folder of the Library ("library") or of a project ("project") to the Trash.
+    trashFolder: (scope, folderId) => ipcRenderer.invoke("mike:files-trash-folder", scope, folderId),
+    // Move the folder Mike made for a project to the Trash.
+    trashProjectFolder: (projectId) => ipcRenderer.invoke("mike:files-trash-project", projectId),
+    // Open "mike", "library", "exports" or { project: id } in Finder or Explorer.
+    open: (target) => ipcRenderer.invoke("mike:files-open", target),
+  },
 });
 
 // Two-finger horizontal swipe goes Back or Forward, as it does in a browser

@@ -9,12 +9,19 @@ import { WarningPopup } from "@/app/components/popups/WarningPopup";
 import { DocxRenderBoundary } from "./DocxRenderBoundary";
 import { viewRoundingClass, type ViewRounding } from "./viewRounding";
 import type { CitationQuote } from "../types";
+import { documentFileActionLabel, showDocumentFileOr } from "@/app/lib/documentFileActions";
+import { DESKTOP } from "@/app/lib/target";
 
 // The editor only ever runs in the browser (it renders bytes fetched there),
 // so it stays out of the server bundle and its fonts out of the server output.
 const PptxRenderer = dynamic(() => import("./EigenpalPptxRenderer"), { ssr: false });
-const RENDER_ERROR = "This presentation could not be displayed. Please download it to view it.";
-const OPEN_ERROR = "This presentation can't be displayed here. Download it to open it in PowerPoint.";
+// Desktop: the presentation is a file in the folder already; it is opened from there.
+const RENDER_ERROR = DESKTOP
+    ? "This presentation could not be displayed. Open it in PowerPoint to view it."
+    : "This presentation could not be displayed. Please download it to view it.";
+const OPEN_ERROR = DESKTOP
+    ? "This presentation can't be displayed here. Open it in PowerPoint instead."
+    : "This presentation can't be displayed here. Download it to open it in PowerPoint.";
 const PPTX_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 
 const bufferIds = new WeakMap<ArrayBuffer, number>();
@@ -102,7 +109,16 @@ function PptxViewContent({
                 open={refused && dismissed !== bytes}
                 title="Couldn't open this presentation"
                 message={OPEN_ERROR}
-                primaryAction={{ label: "Download", onClick: () => { if (bytes) downloadPptx(bytes, filename); } }}
+                primaryAction={{
+                    // A file shown from a URL has no file in a folder.
+                    label: displayUrl ? "Download" : documentFileActionLabel(),
+                    onClick: () => {
+                        if (!bytes) return;
+                        const download = () => downloadPptx(bytes, filename);
+                        if (!DESKTOP || displayUrl) download();
+                        else void showDocumentFileOr({ documentId, versionId }, download);
+                    },
+                }}
                 onClose={() => setDismissed(bytes)}
             />
             <div

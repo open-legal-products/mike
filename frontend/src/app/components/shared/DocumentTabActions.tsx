@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 import {
     Download,
     FileText,
+    FolderOpen,
     MessageSquarePlus,
     Pencil,
     Trash2,
@@ -24,6 +25,8 @@ import {
 } from "@mike/ui";
 import { WarningPopup } from "@/app/components/popups/WarningPopup";
 import { userFacingApiError } from "@/app/lib/userFacingError";
+import { documentFileActionLabel } from "@/app/lib/documentFileActions";
+import { DESKTOP } from "@/app/lib/target";
 import type { HeaderActionsMenuItem } from "./HeaderActionsMenu";
 
 export interface DocumentActions {
@@ -59,8 +62,10 @@ export function documentContextMenuItems(
         ...(actions.onDownload
             ? [
                   {
-                      label: "Download",
-                      icon: Download,
+                      // Desktop: the file is in the folder already, and
+                      // the hosts' download handlers show it there.
+                      label: documentFileActionLabel(),
+                      icon: DESKTOP ? FolderOpen : Download,
                       onSelect: actions.onDownload,
                       disabled: actions.downloading,
                   },

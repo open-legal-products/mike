@@ -34,6 +34,9 @@ import { notifyProjectsChanged } from "@/app/lib/projectChanges";
 import type { RouterProfileLists } from "@mike/client";
 import { reportedUpstreamMessage, workspaceOrgId } from "@mike/client";
 import { announceChange, topicsOfApiPath } from "./crossTab";
+import { trashDocumentFile, trashFolder, trashName, trashProjectFolder } from "./desktopFiles";
+import { addWording } from "./documentWording";
+import { UserVisibleError } from "@mike/client";
 import {
     reportApiFailure,
     reportGatewayLimit,
@@ -44,7 +47,7 @@ import {
 import {
     UploadBatchError,
     createControlRequestRetryPolicy,
-    failedUploadMessage,
+    failedUploadMessage as sharedFailedUploadMessage,
     uploadOutcomeNeedsRetry,
     firstUploadResult,
     uploadFilesWithSessionCore,
@@ -93,7 +96,19 @@ import type {
 } from "@/app/components/shared/types";
 
 export { UploadBatchError };
-export { failedUploadMessage, uploadOutcomeNeedsRetry };
+export { uploadOutcomeNeedsRetry };
+
+/**
+ * Which files of a batch did not land, and why. The sentence is the shared
+ * upload client's, in this app's word for it: "uploaded" in the web app,
+ * "added" in the desktop app.
+ */
+export function failedUploadMessage<T>(
+    outcomes: UploadOutcome<T>[],
+    fallback?: string,
+): string {
+    return addWording(sharedFailedUploadMessage(outcomes, fallback));
+}
 export type {
     UploadOutcome,
     UploadProgress,
@@ -1784,6 +1799,13 @@ export async function updateProject(
 }
 
 export async function deleteProject(projectId: string): Promise<void> {
+    // Desktop: the folder Mike made for the project goes to the Trash first.
+    if (!(await trashProjectFolder(projectId))) {
+        throw new UserVisibleError(
+            `The project's folder could not be moved to the ${trashName()}, so the project was not deleted.`,
+            { kind: "conflict" },
+        );
+    }
     await apiRequest("projects.manage", `/projects/${projectId}`, { method: "DELETE" });
     notifyProjectsChanged();
 }
@@ -2462,6 +2484,7 @@ export async function deleteProjectFolder(
     projectId: string,
     folderId: string,
 ): Promise<void> {
+    await trashFolderFirst("project", folderId);
     await apiRequest("documents.directory", `/projects/${projectId}/folders/${folderId}`, {
         method: "DELETE",
     });
@@ -2758,6 +2781,8 @@ export async function deleteLibraryFolder(
     kind: LibraryScope,
     folderId: string,
 ): Promise<void> {
+    // Templates are Mike's own and have no folder on disk; the window answers so.
+    await trashFolderFirst("library", folderId);
     await apiRequest("documents.directory", libraryUrl(kind, `/folders/${folderId}`), {
         method: "DELETE",
     });
@@ -3030,8 +3055,57 @@ export async function getDocument(documentId: string): Promise<Document> {
     return apiRequest<Document>("documents.directory", `/single-documents/${documentId}`);
 }
 
+/**
+ * Desktop: a folder deleted in Mike goes to the Trash with the files in it.
+ * Left on disk it would be found again and listed a moment later.
+ */
+async function trashFolderFirst(scope: "library" | "project", folderId: string): Promise<void> {
+    if (await trashFolder(scope, folderId)) return;
+    throw new UserVisibleError(
+        `The folder could not be moved to the ${trashName()}, so it was not deleted.`,
+        { kind: "conflict" },
+    );
+}
+
 export async function deleteDocument(documentId: string): Promise<void> {
+    // Desktop: the document is a file of the person's, and Delete moves it
+    // to the Trash. It is never erased outright.
+    if (!(await trashDocumentFile(documentId))) {
+        throw new UserVisibleError(
+            `The file could not be moved to the ${trashName()}, so the document was not deleted.`,
+            { kind: "conflict" },
+        );
+    }
     await apiRequest("documents.directory", `/single-documents/${documentId}`, { method: "DELETE" });
+}
+
+// ---------------------------------------------------------------------------
+// Desktop: documents are files in the person's own folders
+// ---------------------------------------------------------------------------
+
+/** Where the Mike folder and its three parts are on this computer. */
+export interface LocalFolders {
+    folder: string;
+    library: string;
+    projects: string;
+    exports: string;
+}
+
+export async function getLocalFolders(): Promise<LocalFolders> {
+    return apiRequest<LocalFolders>("documents.directory", "/local-files");
+}
+
+/**
+ * A mark per folder that changes whenever Mike took in a change made on disk
+ * (see localFilesChanges.ts). It says that something changed, not what.
+ */
+export interface LocalFilesRevisions {
+    library: string;
+    projects: Record<string, string>;
+}
+
+export async function getLocalFilesRevisions(signal?: AbortSignal): Promise<LocalFilesRevisions> {
+    return apiRequest<LocalFilesRevisions>("documents.directory", "/local-files/revisions", { signal });
 }
 
 interface DocumentEditResolution {
@@ -4559,7 +4633,7 @@ export async function uploadPlaybookSource(
         body: file,
     });
     if (!upload.ok) {
-        throw new Error("The document could not be uploaded. Please try again.");
+        throw new Error(addWording("The document could not be uploaded. Please try again."));
     }
     return apiRequest("playbooks.import", playbookSourcesPath(playbookId), {
         method: "POST",
@@ -4683,7 +4757,7 @@ export async function startPlaybookImport(
         body: file,
     });
     if (!upload.ok) {
-        throw new Error("The playbook could not be uploaded. Please try again.");
+        throw new Error(addWording("The playbook could not be uploaded. Please try again."));
     }
 
     return apiRequest<PlaybookImport>("playbooks.import", "/playbooks/import", {

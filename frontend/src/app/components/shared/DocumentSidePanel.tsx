@@ -28,6 +28,16 @@ import { reportFault,
     notifyError,
 } from "@/app/lib/userFacingError";
 import { resolveDocumentViewType } from "@/app/lib/documentViewType";
+import { DESKTOP } from "@/app/lib/target";
+import {
+    ADD_WORD,
+    ADD_WORD_LOWER,
+    ADDED_WORD,
+    ADDED_WORD_LOWER,
+    EARLIER_VERSIONS_DELETED,
+    moveDocumentsToTrashQuestion,
+    moveToTrashLabels,
+} from "@/app/lib/documentWording";
 import { textLayerNotice } from "@/app/lib/textLayerWarning";
 import {
     LIQUID_FLOAT_PANEL_SURFACE_CLASS,
@@ -84,6 +94,11 @@ interface DocumentSidePanelProps {
     /** Read-only panels only: copies the document into the caller's collection. */
     onAdd?: (doc: Document) => void;
     addLabel?: string;
+    /**
+     * Desktop: the document is a file in one of the person's folders, so
+     * Delete moves it to the Trash and asks first by name.
+     */
+    fileOnDisk?: boolean;
 }
 
 export function DocumentSidePanel({
@@ -108,7 +123,9 @@ export function DocumentSidePanel({
     onDelete,
     onAdd,
     addLabel = "Add",
+    fileOnDisk = false,
 }: DocumentSidePanelProps) {
+    const trashes = DESKTOP && fileOnDisk;
     const [mounted, setMounted] = useState(false);
     const [uploading, setUploading] = useState(false);
     const [uploadError, setUploadError] = useState<string | null>(null);
@@ -263,6 +280,7 @@ export function DocumentSidePanel({
         null;
     const selectedVersionId = selectedVersion?.id ?? versionId ?? null;
     const selectedFilename = selectedVersion?.filename?.trim() || doc.filename;
+    const trashLabels = moveToTrashLabels();
     const selectedFileType =
         selectedVersion != null
             ? fileTypeForVersion(selectedVersion, doc.file_type)
@@ -351,9 +369,8 @@ export function DocumentSidePanel({
         } catch (err) {
             setUploadError(
                 reportFault(err, {
-                    action: "upload a new version",
-                    fallback:
-                        "The new version could not be uploaded. Try again.",
+                    action: `${ADD_WORD_LOWER} a new version`,
+                    fallback: `The new version could not be ${ADDED_WORD_LOWER}. Try again.`,
                     operation: "documents.upload",
                 }).message,
             );
@@ -457,7 +474,8 @@ export function DocumentSidePanel({
             onOwnerOnlyAction?.("delete this document");
             return;
         }
-        if (versions.length > 1) {
+        // Desktop: Delete moves the file to the Trash, and always asks first.
+        if (trashes || versions.length > 1) {
             setDeleteDocumentStatus("idle");
             setConfirmDeleteDocumentOpen(true);
             return;
@@ -747,9 +765,9 @@ export function DocumentSidePanel({
                                         : "—"
                                 }
                             />
-                            <DataRow label="Uploaded by" value={ownerLabel} />
+                            <DataRow label={`${ADDED_WORD} by`} value={ownerLabel} />
                             <DataRow
-                                label="Uploaded"
+                                label={ADDED_WORD}
                                 value={
                                     selectedUploadedAt
                                         ? formatDateTime(selectedUploadedAt)
@@ -976,7 +994,7 @@ export function DocumentSidePanel({
                                                                     title={
                                                                         canDelete
                                                                             ? "Delete version"
-                                                                            : "Only the person who uploaded this document can delete its versions"
+                                                                            : `Only the person who ${ADDED_WORD_LOWER} this document can delete its versions`
                                                                     }
                                                                 >
                                                                     {versionDeleting ? (
@@ -1002,7 +1020,7 @@ export function DocumentSidePanel({
                         <NoticeCardUI
                             role="alert"
                             className="mx-4 mb-2"
-                            title="New version not uploaded"
+                            title={`New version not ${ADDED_WORD_LOWER}`}
                             message={uploadError}
                             onDismiss={() => setUploadError(null)}
                             dismissLabel="Dismiss warning"
@@ -1071,7 +1089,7 @@ export function DocumentSidePanel({
                             title={
                                 canDelete
                                     ? "Delete document"
-                                    : "Only the person who uploaded this document can delete it"
+                                    : `Only the person who ${ADDED_WORD_LOWER} this document can delete it`
                             }
                         >
                             <Trash2 className="h-3.5 w-3.5 shrink-0" />
@@ -1087,7 +1105,7 @@ export function DocumentSidePanel({
                                     loading={uploading}
                                 >
                                     <Upload className="h-3.5 w-3.5 shrink-0" />
-                                    Upload new version
+                                    {ADD_WORD} new version
                                 </PillButtonUI>
                             </>
                         )}
@@ -1111,9 +1129,21 @@ export function DocumentSidePanel({
             />
             <ConfirmPopup
                 open={confirmDeleteDocumentOpen}
-                title="Delete document?"
-                message={`${selectedFilename} has ${versions.length} versions. Deleting this document will delete all of its versions.`}
-                confirmLabel="Delete"
+                title={
+                    trashes
+                        ? moveDocumentsToTrashQuestion([doc.filename])
+                        : "Delete document?"
+                }
+                message={
+                    trashes
+                        ? versions.length > 1
+                            ? EARLIER_VERSIONS_DELETED.document
+                            : undefined
+                        : `${selectedFilename} has ${versions.length} versions. Deleting this document will delete all of its versions.`
+                }
+                confirmLabel={trashes ? trashLabels.confirm : "Delete"}
+                confirmLoadingLabel={trashes ? trashLabels.loading : undefined}
+                confirmCompleteLabel={trashes ? trashLabels.complete : undefined}
                 confirmVariant="danger"
                 confirmStatus={
                     deleteDocumentStatus === "deleting"

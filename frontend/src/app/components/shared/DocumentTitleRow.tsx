@@ -1,9 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Download, ExternalLink, SquarePen } from "lucide-react";
+import { Download, ExternalLink, FolderOpen, SquarePen } from "lucide-react";
 import { downloadDocumentFile } from "@/app/lib/downloadDocument";
 import { userFacingApiError } from "@/app/lib/userFacingError";
+import { showDocumentFileIfCurrent } from "@/app/lib/documentFileActions";
+import { useLatestRef } from "@/app/hooks/useLatestRef";
+import { showInFileManagerLabel } from "@/app/lib/desktopFiles";
+import { DESKTOP } from "@/app/lib/target";
 import { TextButtonUI, textButtonUIClassName } from "@mike/ui";
 import { WarningPopup } from "../popups/WarningPopup";
 import { FileTypeIcon } from "./FileTypeIcon";
@@ -128,6 +132,17 @@ export function DocumentTitleRow({
                             filename={document.title}
                             isReloading={isReloading}
                             onDownload={onDownload}
+                            // Edits that are not saved yet, or could not
+                            // be, are only in the editor, so those are still
+                            // downloaded: the file in the folder does not
+                            // hold them.
+                            showsFile={
+                                DESKTOP &&
+                                !saveState?.error &&
+                                !saveState?.dirty &&
+                                saveState?.status !== "pending" &&
+                                saveState?.status !== "saving"
+                            }
                         />
                     )}
                     {actions.map((action, index) =>
@@ -258,22 +273,37 @@ function DownloadButton({
     filename,
     isReloading,
     onDownload,
+    showsFile,
 }: {
     documentId: string;
     versionId: string | null;
     filename: string;
     isReloading?: boolean;
     onDownload?: () => Promise<void> | undefined;
+    /** Desktop: show the document's file in the folder instead of downloading it. */
+    showsFile: boolean;
 }) {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const onScreen = useLatestRef({ documentId, versionId });
 
     const handleClick = async () => {
         if (busy || isReloading) return;
         setBusy(true);
         setError(null);
         try {
-            const localDownload = onDownload?.();
+            // Desktop: the document is a file in the folder already, so it
+            // is shown there. An earlier version is not that file, and is
+            // downloaded as before.
+            if (showsFile && (await showDocumentFileIfCurrent(documentId, versionId)))
+                return;
+            // What the editor holds is what is on screen now. If another
+            // version was opened while the file was being looked for, that
+            // is no longer what was asked for, which is then fetched.
+            const stillOnScreen =
+                onScreen.current.documentId === documentId &&
+                onScreen.current.versionId === versionId;
+            const localDownload = stillOnScreen ? onDownload?.() : undefined;
             if (localDownload) {
                 await localDownload;
                 return;
@@ -302,12 +332,16 @@ function DownloadButton({
             />
             <TextButtonUI
                 size="icon-xs"
-                aria-label="Download"
-                title="Download"
+                aria-label={showsFile ? showInFileManagerLabel() : "Download"}
+                title={showsFile ? showInFileManagerLabel() : "Download"}
                 onClick={handleClick}
                 loading={!!spinning}
             >
-                <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                {showsFile ? (
+                    <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />
+                ) : (
+                    <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                )}
             </TextButtonUI>
         </>
     );

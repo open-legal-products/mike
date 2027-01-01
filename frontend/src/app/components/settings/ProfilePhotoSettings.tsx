@@ -1,5 +1,6 @@
 "use client";
 
+import { ADD_WORD } from "@/app/lib/documentWording";
 import { useRef, useState } from "react";
 import { useAuth } from "@/app/contexts/AuthContext";
 import { useUserProfile } from "@/app/contexts/UserProfileContext";
@@ -54,7 +55,7 @@ export function ProfilePhotoSettings() {
         </div>
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-3">
-        <input ref={input} type="file" accept={ORG_LOGO_ACCEPT} className="hidden" aria-label="Upload profile photo" onChange={(event) => {
+        <input ref={input} type="file" accept={ORG_LOGO_ACCEPT} className="hidden" aria-label={`${ADD_WORD} profile photo`} onChange={(event) => {
           const picked = event.target.files?.[0];
           event.target.value = "";
           if (!picked) return;
@@ -72,7 +73,7 @@ export function ProfilePhotoSettings() {
           if (profile?.profilePhoto) setEditing(true);
           else input.current?.click();
         }}>
-          {profile?.profilePhoto ? "Edit" : "Upload photo"}
+          {profile?.profilePhoto ? "Edit" : `${ADD_WORD} photo`}
         </PillButtonUI>
       </div>
       {editing ? <ImageCropModal

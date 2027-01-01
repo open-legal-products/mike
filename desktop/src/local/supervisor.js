@@ -60,15 +60,18 @@ function hasExited(proc) {
   return proc.exitCode !== null || proc.signalCode !== null;
 }
 
-function spawnService(name, bin, args, { env, cwd, dirs }) {
+function spawnService(name, bin, args, { env, cwd, dirs, channel = false }) {
   throwIfAborted();
   const out = log(dirs, name);
   const proc = spawn(bin, args, {
     env: localEnvironment(env),
     cwd,
-    stdio: ["ignore", out, out],
+    // `channel` is a way to tell the service things that no request can.
+    stdio: channel ? ["ignore", out, out, "ipc"] : ["ignore", out, out],
     windowsHide: true,
   });
+  // A service that has gone takes its channel with it; that is not an error.
+  if (channel) proc.on("error", () => {});
   // The child holds its own copy of the log's handle.
   fs.closeSync(out);
   children.push({ name, proc });
@@ -375,7 +378,9 @@ function localModelPort() {
     ? port : 11434;
 }
 
-async function startLocalStack(app, status = () => {}) {
+// `files` is where the person's documents are kept and the token only the
+// shell knows: { mikeFolder, shellToken } (see ./mike-folder.js).
+async function startLocalStack(app, status = () => {}, files = {}) {
   if (running) return { frontendUrl: FRONTEND_URL };
   if (booting) throw new Error("local stack is already starting");
   const paths = stackPaths(app);
@@ -432,6 +437,7 @@ async function startLocalStack(app, status = () => {}) {
     spawnService("backend", process.execPath,
       [path.join(paths.backendDir, "dist", "index.js")], {
       dirs,
+      channel: true,
       cwd: paths.backendDir,
       env: {
         ELECTRON_RUN_AS_NODE: "1",
@@ -455,6 +461,11 @@ async function startLocalStack(app, status = () => {}) {
         STORAGE_DRIVER: "fs",
         STORAGE_FS_ROOT: dirs.storage,
         MIKE_DESKTOP_BACKEND: "1",
+        // Documents are files in the Mike folder and in project folders; the
+        // storage above holds only Mike's own working files.
+        ...(files.mikeFolder
+          ? { MIKE_LOCAL_FILES: "1", MIKE_FOLDER: files.mikeFolder, MIKE_SHELL_TOKEN: files.shellToken ?? "" }
+          : {}),
         MIKE_DESKTOP_PI_JOURNAL_DIR: path.join(dirs.root, "pi-turn-journal"),
         BACKEND_PUBLIC_URL: BACKEND_URL,
         DOWNLOAD_SIGNING_SECRET: secrets.downloadSigningSecret,
@@ -552,8 +563,19 @@ function localStackActive() {
   return running || booting || children.length > 0;
 }
 
+// A folder the person chose in the system's folder picker. The backend acts
+// on no folder a request names unless it was told of it here first, so a page
+// can only ever point it at a folder the person picked.
+function noteChosenFolder(folder) {
+  const backend = children.find((child) => child.name === "backend")?.proc;
+  if (!backend || !backend.connected || typeof folder !== "string") return false;
+  backend.send({ type: "mike:folder-chosen", folder });
+  return true;
+}
+
 module.exports = {
   assertBackendNodeSupported,
+  noteChosenFolder,
   startLocalStack,
   stopLocalStack,
   localStackRunning,

@@ -1,3 +1,5 @@
+import { ADD_WORD_LOWER } from "@/app/lib/documentWording";
+
 /**
  * Warning for a PDF whose pages carry no text layer (scanned without OCR). The
  * assistant reads PDFs through their text layer only, so those pages are
@@ -10,7 +12,7 @@ export function textLayerWarning(
 ): string | null {
     if (!textlessPageCount || textlessPageCount < 1) return null;
     if (pageCount != null && textlessPageCount >= pageCount) {
-        return "No text layer: this PDF looks scanned, so the assistant cannot read it. Run OCR on it and upload it again.";
+        return `No text layer: this PDF looks scanned, so the assistant cannot read it. Run OCR on it and ${ADD_WORD_LOWER} it again.`;
     }
     const pages =
         pageCount != null
@@ -34,7 +36,7 @@ export function textLayerNotice(
         return {
             title: "No text layer",
             message:
-                "This PDF looks scanned, so the assistant cannot read it. Run OCR on it and upload it again.",
+                `This PDF looks scanned, so the assistant cannot read it. Run OCR on it and ${ADD_WORD_LOWER} it again.`,
         };
     }
     const pages =

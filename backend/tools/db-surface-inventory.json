@@ -1,44 +1,44 @@
 {
   "generatedBy": "backend/tools/db-surface-inventory.mjs",
   "handleMembers": {
-    "from": 660,
+    "from": 694,
     "rpc": 207
   },
   "builderMethods": {
     "verbs": {
-      "delete": 81,
-      "insert": 39,
-      "select": 486,
-      "update": 125,
+      "delete": 83,
+      "insert": 41,
+      "select": 506,
+      "update": 136,
       "upsert": 12
     },
     "filters": {
-      "eq": 833,
+      "eq": 873,
       "filter": 10,
       "gt": 8,
       "gte": 3,
       "ilike": 1,
-      "in": 159,
-      "is": 71,
+      "in": 161,
+      "is": 79,
       "lt": 20,
       "lte": 7,
       "neq": 12,
-      "not": 20,
-      "or": 14
+      "not": 21,
+      "or": 16
     },
     "modifiers": {
-      "limit": 33,
-      "maybeSingle": 138,
-      "order": 67,
+      "limit": 37,
+      "maybeSingle": 144,
+      "order": 68,
       "range": 12,
-      "single": 79,
+      "single": 80,
       "throwOnError": 1
     }
   },
   "options": {
     "order.ascending=false": 22,
     "order.ascending=q.sortDirection === \"asc\"": 1,
-    "order.ascending=true": 41,
+    "order.ascending=true": 42,
     "order.nullsFirst=false": 2,
     "select.count=exact": 3,
     "select.head=true": 2,
@@ -75,11 +75,11 @@
     "db_jobs": 26,
     "default_skill_installations": 4,
     "document_edits": 9,
-    "document_version_texts": 2,
-    "document_versions": 31,
-    "documents": 80,
+    "document_version_texts": 3,
+    "document_versions": 33,
+    "documents": 95,
     "hidden_skills": 2,
-    "library_folders": 15,
+    "library_folders": 22,
     "memory_consolidation_results": 3,
     "memory_consolidation_states": 2,
     "memory_conversation_activity": 1,
@@ -102,8 +102,8 @@
     "playbooks": 26,
     "project_access_grants": 9,
     "project_org_access_overrides": 8,
-    "project_subfolders": 18,
-    "projects": 24,
+    "project_subfolders": 25,
+    "projects": 31,
     "quick_actions": 6,
     "skill_open_source_submissions": 3,
     "skill_org_access_overrides": 5,
@@ -127,7 +127,7 @@
     "user_mcp_connectors": 11,
     "user_mcp_oauth_tokens": 1,
     "user_mcp_tool_audit_logs": 1,
-    "user_profiles": 41,
+    "user_profiles": 42,
     "user_router_models": 2,
     "word_chat_messages": 14,
     "word_chats": 10,
@@ -135,7 +135,7 @@
     "word_documents": 4
   },
   "selects": {
-    "distinct": 252,
+    "distinct": 265,
     "withoutColumns": 0,
     "star": 94,
     "embedded": {
@@ -279,6 +279,7 @@
       "document_edits: id,user_id,org_id,name,cm_number,created_at,updated_at",
       "document_edits: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
       "document_version_texts: version_id",
+      "document_version_texts: version_id,status",
       "document_versions: *",
       "document_versions: filename",
       "document_versions: filename,created_at",
@@ -287,6 +288,7 @@
       "document_versions: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
       "document_versions: id,document_id",
       "document_versions: id,document_id,storage_path,filename",
+      "document_versions: id,document_id,storage_path,filename,content_sha256",
       "document_versions: id,document_id,storage_path,pdf_storage_path,filename,file_type,size_bytes,page_count,textless_page_count,content_sha256",
       "document_versions: id,document_id,storage_path,pdf_storage_path,version_number,filename,source,file_type,size_bytes,page_count,textless_page_count,text_revision",
       "document_versions: id,document_id,version_id,change_id,status,created_at,resolved_at",
@@ -321,6 +323,8 @@
       "documents: id,current_version_id,status,folder_id,created_at",
       "documents: id,current_version_id,status,library_kind,user_id,project_id,org_id,skill_id",
       "documents: id,current_version_id,user_id,project_id,org_id,skill_id",
+      "documents: id,local_path,local_storage_key",
+      "documents: id,local_path,local_storage_key,current_version_id",
       "documents: id,org_id",
       "documents: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
       "documents: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
@@ -330,6 +334,9 @@
       "documents: id,org_id,skill_id",
       "documents: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
       "documents: id,project_id",
+      "documents: id,project_id,current_version_id",
+      "documents: id,project_id,folder_id,current_version_id,local_path,local_storage_key,local_size,local_mtime_ms",
+      "documents: id,project_id,library_folder_id,current_version_id,local_path,local_storage_key,local_size,local_mtime_ms",
       "documents: id,project_id,skill_id,org_id",
       "documents: id,project_id,status,current_version_id,created_at",
       "documents: id,provider,settings,enabled,created_at,updated_at",
@@ -356,7 +363,9 @@
       "hidden_skills: id,tabular_review_id",
       "library_folders: *",
       "library_folders: id",
+      "library_folders: id,local_path",
       "library_folders: id,name,parent_folder_id",
+      "library_folders: id,name,parent_folder_id,local_path",
       "library_folders: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
       "library_folders: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
       "library_folders: id,org_id,enabled,last_used_at,created_at,updated_at",
@@ -553,11 +562,14 @@
       "project_subfolders: id",
       "project_subfolders: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
       "project_subfolders: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "project_subfolders: id,local_path",
       "project_subfolders: id,name,parent_folder_id",
+      "project_subfolders: id,name,parent_folder_id,local_path",
       "project_subfolders: id,name,parent_folder_id,project_id",
       "project_subfolders: id,parent_folder_id",
       "project_subfolders: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
       "project_subfolders: id,project_id",
+      "project_subfolders: id,project_id,local_path",
       "project_subfolders: id,project_id,parent_folder_id",
       "project_subfolders: id,user_id,org_id,name,cm_number,created_at,updated_at",
       "project_subfolders: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
@@ -565,8 +577,11 @@
       "projects: id",
       "projects: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
       "projects: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "projects: id,local_folder",
+      "projects: id,local_folder,local_folder_kind",
       "projects: id,name",
       "projects: id,name,cm_number,created_at",
+      "projects: id,name,local_folder,local_folder_kind",
       "projects: id,name,org_id",
       "projects: id,org_id",
       "projects: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
@@ -1021,6 +1036,9 @@
     "not(expires_at, is, null)": [
       "src/workerRuntime.ts"
     ],
+    "not(local_path, is, null)": [
+      "src/modules/local-files/localFiles.sync.ts"
+    ],
     "not(memory_app_eligible_at, is, null)": [
       "src/modules/memory/memory.curator.ts"
     ],
@@ -1054,7 +1072,9 @@
     "or(library_kind.eq.file,library_kind.is.null)": [
       "src/modules/documents/documents.cleanup.ts",
       "src/modules/documents/documents.rename.ts",
-      "src/modules/library/library.service.ts"
+      "src/modules/library/library.service.ts",
+      "src/modules/local-files/localFiles.store.ts",
+      "src/modules/local-files/localFiles.sync.ts"
     ]
   },
   "rpcs": {
@@ -2741,8 +2761,8 @@
   },
   "responseFields": {
     "count": 3,
-    "data": 518,
-    "error": 685,
+    "data": 535,
+    "error": 693,
     "status": 6
   },
   "errorFields": {

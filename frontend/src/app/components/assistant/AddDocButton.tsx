@@ -1,5 +1,6 @@
 "use client";
 
+import { ADD_WORD } from "@/app/lib/documentWording";
 import { useRef } from "react";
 import {
     BookOpen,
@@ -59,7 +60,7 @@ export function AddDocButton({
             >
                 <DropdownItem onSelect={onLocalFiles}>
                     <Upload aria-hidden="true" className="h-4 w-4 shrink-0 text-gray-500" />
-                    Upload Documents
+                    {ADD_WORD} Documents
                 </DropdownItem>
                 <DropdownItem onSelect={() => {
                     openingDialog.current = true;

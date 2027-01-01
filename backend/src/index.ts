@@ -50,6 +50,7 @@ import {
 } from "./lib/processLifecycle";
 import { log, tpl } from "./lib/log";
 import { enforceAuthGatewayRules } from "./lib/authGatewayGuard";
+import { startLocalFiles, stopLocalFiles } from "./modules/local-files/localFiles.service";
 
 const PORT = process.env.PORT ?? 3001;
 const HOST = process.env.HOST?.trim() || undefined;
@@ -241,6 +242,9 @@ async function main(): Promise<void> {
       }
       // WORKERS_MODE === "none": a standalone worker process owns background
       // work (node dist/worker.js).
+      // The desktop app's documents live in folders on this computer;
+      // keeping them and the app in step is this (main) thread's work.
+      startLocalFiles(createServerSupabase);
       if (isDesktopBackend()) {
         // Best effort: a turn loads these itself if this has not finished.
         void Promise.all([
@@ -261,6 +265,7 @@ void main();
 // background workers wherever they run, then exit 0. A hard timeout guards
 // against a connection or job that never drains.
 async function stopBackgroundWork(): Promise<void> {
+  await stopLocalFiles();
   // In-flight turns have drained by now: log what they counted.
   flushToolActivity();
   if (WORKERS_MODE === "inline") {

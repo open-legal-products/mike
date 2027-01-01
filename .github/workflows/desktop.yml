@@ -27,6 +27,8 @@
 #                  re-runs it: main once merged a migration written for psql
 #                  (#505, CREATE INDEX CONCURRENTLY) that the app's runner,
 #                  which fresh installs never exercise, could not apply.
+#                - e2e/folder.e2e.mjs: the three services and the Mike
+#                  folder, without a window.
 #                - e2e/services.e2e.mjs: the app with its services, first
 #                  start and reopening, from source and then packaged (on
 #                  Windows, as the installer installed it).
@@ -207,9 +209,16 @@ jobs:
       - name: Packaged app size within budget
         run: node desktop/scripts/check-app-size.mjs
 
-      # The suite below runs the services from the checkout: the backend and
-      # frontend builds `npm run dist` just made, which staging copied and
-      # left as they were.
+      # The two suites below run the services from the checkout: the backend
+      # and frontend builds `npm run dist` just made, which staging copied
+      # and left as they were. A failed folder run keeps its folder, for the
+      # logs uploaded below.
+      - name: The three services and the Mike folder, from source
+        run: npm run e2e:folder --prefix desktop
+        env:
+          MIKE_E2E_TMP: ${{ runner.temp }}
+          MIKE_E2E_KEEP: "1"
+
       - name: First start and reopening with the services, from source
         run: npm run e2e:services --prefix desktop
 
@@ -237,3 +246,12 @@ jobs:
         run: npm run e2e:shell --prefix desktop
         env:
           MIKE_E2E_PACKAGED: "1"
+
+      - name: Upload the services' logs from a failed folder run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-services-logs-${{ matrix.os }}
+          path: ${{ runner.temp }}/mike-folder-e2e-*/data/local/logs/
+          if-no-files-found: ignore
+          retention-days: 7

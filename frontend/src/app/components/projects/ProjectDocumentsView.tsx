@@ -7,6 +7,7 @@ import {
     useCallback,
     useEffect,
     useMemo,
+    useRef,
     useState,
 } from "react";
 import { useRouter } from "next/navigation";
@@ -32,6 +33,7 @@ import {
     type DocTableFolder,
 } from "@/app/components/documents/DocTable";
 import { TabPillButtonUI } from "@mike/ui";
+import { useLocalFileChanges } from "@/app/hooks/useLocalFileChanges";
 import { ProjectSectionToolbar, useProjectWorkspace } from "./ProjectWorkspace";
 
 interface Props {
@@ -171,11 +173,45 @@ export function ProjectDocumentsView({ projectId, folderId = null }: Props) {
         [setProject],
     );
 
+    // The provider these setters write to outlives this project's page, and
+    // two reloads can be under way at once. Only the latest answer for the
+    // project on screen is written: an older one, or one for a project that
+    // has been left, is dropped.
+    const refreshAsked = useRef(0);
+    const refreshWaiting = useRef(false);
+    useEffect(
+        () => () => {
+            refreshAsked.current += 1;
+            refreshWaiting.current = false;
+        },
+        [projectId],
+    );
     const refreshCollection = useCallback(async () => {
+        const asked = ++refreshAsked.current;
         const updated = await getProject(projectId);
+        if (asked !== refreshAsked.current) return;
         setProject(updated);
         setFolders(updated.folders ?? []);
     }, [projectId, setFolders, setProject]);
+    // Desktop: a file added, renamed, moved or removed in the project's
+    // folder shows here. The table stays on screen while it asks again, and
+    // a reload that fails says nothing: the next change asks once more.
+    // The provider's own load of the project is not one of these reloads,
+    // and writes whatever it is answered. Its answer may have been read
+    // before a change that comes while it is under way, so that change is
+    // kept and asked about once the load has ended, never alongside it.
+    useLocalFileChanges({ project: projectId }, () => {
+        if (projectLoading) {
+            refreshWaiting.current = true;
+            return;
+        }
+        void refreshCollection().catch(() => undefined);
+    });
+    useEffect(() => {
+        if (projectLoading || !refreshWaiting.current) return;
+        refreshWaiting.current = false;
+        void refreshCollection().catch(() => undefined);
+    }, [projectLoading, refreshCollection]);
     const operations = useMemo(
         () => ({
             uploadDocument: (file: File, targetFolderId?: string | null) =>

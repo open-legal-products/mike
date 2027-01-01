@@ -8,6 +8,7 @@ import {
     EyeOff,
     Eraser,
     FolderMinus,
+    FolderOpen,
     Hash,
     History,
     Loader2,
@@ -30,6 +31,8 @@ import {
 } from "@mike/ui";
 import { notifyError } from "@/app/lib/userFacingError";
 import { LIQUID_GLASS_HOVER_CLASS } from "@/app/components/ui/liquid-surface";
+import { showInFileManagerLabel } from "@/app/lib/desktopFiles";
+import { ADD_WORD } from "@/app/lib/documentWording";
 
 export { CLOSE_ROW_ACTIONS_EVENT, closeRowActionMenus };
 
@@ -48,6 +51,11 @@ interface Props {
     onHide?: () => void;
     onUnhide?: () => void;
     onDownload?: () => void;
+    /**
+     * Desktop: the row is a file in the person's folder, so `onDownload`
+     * shows it there and the item reads "Show in Finder".
+     */
+    downloadShowsFile?: boolean;
     onClearResults?: () => void;
     clearResultsDisabled?: boolean;
     onRemoveFromFolder?: () => void;
@@ -93,6 +101,7 @@ export function RowActionMenuItems({
     onHide,
     onUnhide,
     onDownload,
+    downloadShowsFile = false,
     onClearResults,
     clearResultsDisabled,
     onRemoveFromFolder,
@@ -109,7 +118,7 @@ export function RowActionMenuItems({
     editDetailsLabel = "Edit details",
     newSubfolderLabel = "New subfolder",
     renameLabel = "Rename",
-    uploadNewVersionLabel = "Upload new version",
+    uploadNewVersionLabel = `${ADD_WORD} new version`,
     deleteLabel = "Delete",
     onClose,
 }: RowActionMenuItemsProps) {
@@ -203,8 +212,12 @@ export function RowActionMenuItems({
             )}
             {onDownload && (
                 <DropdownItem onSelect={run(onDownload)}>
-                    <Download className="h-3.5 w-3.5" />
-                    Download
+                    {downloadShowsFile ? (
+                        <FolderOpen className="h-3.5 w-3.5" />
+                    ) : (
+                        <Download className="h-3.5 w-3.5" />
+                    )}
+                    {downloadShowsFile ? showInFileManagerLabel() : "Download"}
                 </DropdownItem>
             )}
             {onShowAllVersions && (

@@ -7,10 +7,18 @@ import { WarningPopup } from "@/app/components/popups/WarningPopup";
 import {
     deleteDocument,
     getDocument,
+    listDocumentVersions,
     renameLibraryDocument,
     renameProjectDocument,
 } from "@/app/lib/mikeApi";
+import {
+    EARLIER_VERSIONS_DELETED,
+    mayHaveEarlierVersions,
+    moveDocumentsToTrashQuestion,
+    moveToTrashLabels,
+} from "@/app/lib/documentWording";
 import { panelDocumentAtVersion } from "@/app/lib/panelDocumentAtVersion";
+import { DESKTOP } from "@/app/lib/target";
 import { userFacingApiError } from "@/app/lib/userFacingError";
 import { cn } from "@/app/lib/utils";
 import type { PanelDocument } from "../shared/types";
@@ -36,15 +44,70 @@ export function AssistantDocumentPanelHost({
         title: string;
         message: string;
     } | null>(null);
+    // Desktop: deleting a document that is a file in the person's folder
+    // moves the file to the Trash. Set when Delete is asked for.
+    const [deleteTrashes, setDeleteTrashes] = useState(false);
+    // And whether Mike keeps earlier versions of it, which the Trash does not.
+    const [deleteLosesVersions, setDeleteLosesVersions] = useState(false);
     const { tabs, setTabs, setActiveTabId, getTargetPane, canWrite } = panel;
+    const trashLabels = moveToTrashLabels();
+
+    const requestDelete = (document: PanelDocument) => {
+        if (!DESKTOP) {
+            setDeleteTarget(document);
+            return;
+        }
+        // A tab knows the document's id only, and a template is not a file
+        // in the folder, so which question to ask has to be looked up.
+        // Every version Mike holds counts, whichever one is in use: an edit
+        // that was not finished leaves a later one behind the one in use.
+        // Not knowing is taken as having some.
+        const heldVersions = listDocumentVersions(document.document_id).then(
+            (held) => held.versions.length,
+            () => null,
+        );
+        return Promise.all([getDocument(document.document_id), heldVersions]).then(
+            ([file, held]) => {
+                setDeleteTrashes(
+                    !!file.project_id ||
+                        !file.library_kind ||
+                        file.library_kind === "file",
+                );
+                setDeleteLosesVersions(
+                    held === null || held > 1 || mayHaveEarlierVersions(file),
+                );
+                setDeleteTarget(document);
+            },
+            (cause) =>
+                setActionError({
+                    title: "Delete failed",
+                    message: userFacingApiError(
+                        cause,
+                        "This file could not be deleted. Please try again.",
+                    ),
+                }),
+        );
+    };
 
     return (
         <>
             <ConfirmPopup
                 open={!!deleteTarget}
-                title="Delete file?"
-                message={`Delete “${deleteTarget?.title ?? "this file"}” and its versions? This cannot be undone.`}
-                confirmLabel="Delete file"
+                title={
+                    deleteTrashes && deleteTarget
+                        ? moveDocumentsToTrashQuestion([deleteTarget.title])
+                        : "Delete file?"
+                }
+                message={
+                    deleteTrashes
+                        ? deleteLosesVersions
+                            ? EARLIER_VERSIONS_DELETED.document
+                            : undefined
+                        : `Delete “${deleteTarget?.title ?? "this file"}” and its versions? This cannot be undone.`
+                }
+                confirmLabel={deleteTrashes ? trashLabels.confirm : "Delete file"}
+                confirmLoadingLabel={deleteTrashes ? trashLabels.loading : undefined}
+                confirmCompleteLabel={deleteTrashes ? trashLabels.complete : undefined}
                 confirmVariant="danger"
                 confirmStatus={deletingDocument ? "loading" : "idle"}
                 onCancel={() => { if (!deletingDocument) setDeleteTarget(null); }}
@@ -148,7 +211,7 @@ export function AssistantDocumentPanelHost({
                                     ),
                                 );
                             },
-                            onDelete: canWrite ? () => setDeleteTarget(document) : undefined,
+                            onDelete: canWrite ? () => requestDelete(document) : undefined,
                         })}
                         activeTabId={panel.activeTabId}
                         onActivateTab={setActiveTabId}

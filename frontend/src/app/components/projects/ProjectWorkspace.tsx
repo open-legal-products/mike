@@ -43,7 +43,9 @@ import {
 } from "@/app/components/popups/PermissionDeniedPopup";
 import { AccessModal } from "@/app/components/sharing";
 import { DESKTOP } from "@/app/lib/target";
-import { notifyError } from "@/app/lib/userFacingError";
+import { openDesktopFolder } from "@/app/lib/desktopFiles";
+import { projectDeleteMessage } from "@/app/lib/projectFolders";
+import { notifyError, UserVisibleError } from "@/app/lib/userFacingError";
 import { useAssignLatest } from "@/app/hooks/useLatestRef";
 import { useAuth } from "@/app/contexts/AuthContext";
 import { DocumentWorkspaceScope } from "@/app/contexts/WorkspaceContext";
@@ -500,6 +502,24 @@ export function ProjectWorkspaceProvider({
         );
     }
 
+    // Desktop: Show in Finder. A folder that is not there, or that the
+    // system would not open, is said; the button never does nothing.
+    async function showProjectFolder() {
+        const notOpened = (cause?: unknown) =>
+            notifyError(
+                new UserVisibleError(
+                    "This project's folder could not be opened. It may have been moved, or its disk may not be connected.",
+                    { kind: "not_found", cause },
+                ),
+                { action: "open this project's folder" },
+            );
+        try {
+            if (!(await openDesktopFolder({ project: projectId }))) notOpened();
+        } catch (cause) {
+            notOpened(cause);
+        }
+    }
+
     function requestProjectDelete() {
         if (!canDo("container.delete")) {
             denyUnlessLoading("delete this project");
@@ -608,6 +628,9 @@ export function ProjectWorkspaceProvider({
                         onOpenDetails={() => setProjectDetailsOpen(true)}
                         onOpenMemory={() => setProjectMemoryOpen(true)}
                         onDeleteProject={requestProjectDelete}
+                        onShowFolder={
+                            DESKTOP ? () => void showProjectFolder() : null
+                        }
                         onSearchChange={setSearch}
                         onOpenAccess={() => setAccessModalOpen(true)}
                         onNewChat={() => void createChat()}
@@ -669,8 +692,20 @@ export function ProjectWorkspaceProvider({
 
                     <ConfirmPopup
                         open={deleteProjectConfirmOpen}
-                        title="Delete project?"
-                        message="This will permanently delete the project and its related documents, chats, and tabular reviews."
+                        title={
+                            DESKTOP ? (
+                                <span className="[overflow-wrap:anywhere]">
+                                    {`Delete ${project?.name ?? "this project"}?`}
+                                </span>
+                            ) : (
+                                "Delete project?"
+                            )
+                        }
+                        message={
+                            DESKTOP
+                                ? projectDeleteMessage()
+                                : "This will permanently delete the project and its related documents, chats, and tabular reviews."
+                        }
                         confirmLabel="Delete"
                         confirmVariant="danger"
                         confirmStatus={

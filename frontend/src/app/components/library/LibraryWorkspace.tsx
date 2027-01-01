@@ -55,8 +55,10 @@ import { useWorkspaceParam } from "@/app/contexts/WorkspaceContext";
 import type { Document } from "@/app/components/shared/types";
 import { useDebouncedValue } from "@/app/hooks/useDebouncedValue";
 import { notifyError } from "@/app/lib/userFacingError";
-import { useAssignLatest } from "@/app/hooks/useLatestRef";
+import { useAssignLatest, useLatestRef } from "@/app/hooks/useLatestRef";
 import { documentCountsByFolder } from "./documentCountsByFolder";
+import { useLocalFileChanges } from "@/app/hooks/useLocalFileChanges";
+import { DESKTOP } from "@/app/lib/target";
 
 type LibraryViewCollection = {
     documents: Document[];
@@ -72,7 +74,11 @@ type LibraryWorkspaceContextValue = {
     loadingMoreDocumentsByKind: Record<LibraryKind, Record<string, boolean>>;
     loadLibrary: (
         kind: LibraryKind,
-        options?: { showLoading?: boolean },
+        options?: {
+            showLoading?: boolean;
+            quiet?: boolean;
+            onOvertaken?: () => void;
+        },
     ) => Promise<void>;
     loadFolderChildren: (kind: LibraryKind, folderId: string) => Promise<void>;
     loadMoreDocuments: (
@@ -190,6 +196,10 @@ export function LibraryWorkspaceProvider({
     const loadMoreDocumentsRequestsRef = useRef<Map<string, Promise<void>>>(
         new Map(),
     );
+    // Counts the next pages and folder contents that have been put on
+    // screen. A quiet reload asks with the rows on screen when it starts, so
+    // one that is overtaken by any of these would take those rows off again.
+    const pagesLandedRef = useRef(0);
 
     const retryRef = useRef<{
         loadLibrary: (kind: LibraryKind) => void;
@@ -202,23 +212,45 @@ export function LibraryWorkspaceProvider({
     // contents of folders the user has expanded, or documents loaded beyond
     // the first page.
     const loadLibrary = useCallback(
-        async (kind: LibraryKind, options: { showLoading?: boolean } = {}) => {
+        // `quiet` is the reload nobody asked for (desktop: a file changed on
+        // disk): it asks for at least a full page per level, so a file
+        // added in Finder has room to appear, and a failure leaves what is
+        // on screen and says nothing; the next change asks again.
+        async (
+            kind: LibraryKind,
+            options: {
+                showLoading?: boolean;
+                quiet?: boolean;
+                onOvertaken?: () => void;
+            } = {},
+        ) => {
             if (options.showLoading) {
                 setLoadingByKind((prev) => ({ ...prev, [kind]: true }));
             }
             try {
+                const pagesLanded = pagesLandedRef.current;
                 const loadedFolderIds = [...loadedFolderIdsByKind[kind]];
                 const limits = documentLimitByKind[kind];
+                const levelLimit = (limit: number | undefined) =>
+                    options.quiet
+                        ? Math.max(limit ?? 0, DOCUMENT_PAGE_SIZE)
+                        : (limit ?? DOCUMENT_PAGE_SIZE);
         const response = await getLibraryLevels(scoped(kind), [
           {
             parentId: null,
-                        limit: limits[ROOT_LEVEL_KEY] ?? DOCUMENT_PAGE_SIZE,
+                        limit: levelLimit(limits[ROOT_LEVEL_KEY]),
           },
           ...loadedFolderIds.map((folderId) => ({
             parentId: folderId,
-                                limit: limits[folderId] ?? DOCUMENT_PAGE_SIZE,
+                                limit: levelLimit(limits[folderId]),
           })),
                 ]);
+                // Rows that arrived while this was being answered are not in
+                // the answer. It is dropped, and whoever asked asks again.
+                if (options.quiet && pagesLandedRef.current !== pagesLanded) {
+                    options.onOvertaken?.();
+                    return;
+                }
         const root = response.levels.find((level) => level.parentId === null);
         if (!root) throw new Error("Library root was not returned");
 
@@ -268,6 +300,7 @@ export function LibraryWorkspaceProvider({
           },
         }));
             } catch (error) {
+                if (options.quiet) return;
                 // Everything below resets this kind to an empty shelf. That
                 // is indistinguishable from "you have no files", so the user
                 // has to be told which one it is.
@@ -307,6 +340,7 @@ export function LibraryWorkspaceProvider({
           const children = await getLibraryFolderChildren(scoped(kind), folderId, {
             limit: DOCUMENT_PAGE_SIZE,
           });
+                    pagesLandedRef.current += 1;
                     setCollections((prev) => {
                         const current = prev[kind] ?? EMPTY_COLLECTION;
             const existingDocIds = new Set(current.documents.map((d) => d.id));
@@ -395,6 +429,7 @@ export function LibraryWorkspaceProvider({
                   offset,
                               });
 
+                    pagesLandedRef.current += 1;
                     setCollections((prev) => {
                         const current = prev[kind] ?? EMPTY_COLLECTION;
             const existingDocumentIds = new Set(
@@ -551,6 +586,19 @@ export function LibraryWorkspaceLayout({ children }: { children: ReactNode }) {
     );
 }
 
+/** The folders of a list, with the folders of a path put in or brought up to date. */
+function withFolderPath(
+    current: DocTableFolder[],
+    path: DocTableFolder[],
+): DocTableFolder[] {
+    const pathById = new Map(path.map((folder) => [folder.id, folder]));
+    const currentIds = new Set(current.map((folder) => folder.id));
+    return [
+        ...current.map((folder) => pathById.get(folder.id) ?? folder),
+        ...path.filter((folder) => !currentIds.has(folder.id)),
+    ];
+}
+
 export function LibraryCollectionPage({
     kind,
     folderId = null,
@@ -627,24 +675,9 @@ export function LibraryCollectionPage({
             : getLibraryFolderPath(scoped(kind), folderId).then(
                   ({ folders: path }) => {
                       if (cancelled) return;
-                      setFoldersForKind(kind, (current) => {
-                          const pathById = new Map(
-                              path.map((folder) => [folder.id, folder]),
-                          );
-                          const merged = current.map(
-                              (folder) =>
-                                  pathById.get(folder.id) ?? folder,
-                          );
-                          const currentIds = new Set(
-                              current.map((folder) => folder.id),
-                          );
-                          return [
-                              ...merged,
-                              ...path.filter(
-                                  (folder) => !currentIds.has(folder.id),
-                              ),
-                          ];
-                      });
+                      setFoldersForKind(kind, (current) =>
+                          withFolderPath(current, path),
+                      );
                   },
               );
 
@@ -731,6 +764,74 @@ export function LibraryCollectionPage({
     const [uploadFolderAction, setUploadFolderAction] = useState<
         (() => void) | null
     >(null);
+    // Desktop: the folder on screen can stop being listed while it is open.
+    // It was removed on disk, or it was opened by its address and no level
+    // that is open lists it, so a reload after a change on disk left it out.
+    // Asking for its path tells the two apart: a folder that is still there
+    // is put back, and one that is gone gives way to the folder it was in,
+    // or to the Library. Without this the table would show loading rows for
+    // as long as the page stayed open.
+    const openFolder = folderId
+        ? collection?.folders.find((folder) => folder.id === folderId)
+        : undefined;
+    const openFolderParentId = openFolder?.parent_folder_id ?? null;
+    const seenOpenFolderRef = useRef<{ id: string; parentId: string | null } | null>(null);
+    const askingForOpenFolderRef = useRef<string | null>(null);
+    const foldersRef = useLatestRef(collection?.folders);
+    const folderIdRef = useLatestRef(folderId);
+    const filesOnDiskHere = DESKTOP && kind === "files";
+    useEffect(() => {
+        if (!filesOnDiskHere || !folderId) {
+            seenOpenFolderRef.current = null;
+            return;
+        }
+        if (openFolder) {
+            seenOpenFolderRef.current = { id: folderId, parentId: openFolderParentId };
+            return;
+        }
+        const seen = seenOpenFolderRef.current;
+        // Never yet on screen: the route's own lookup is finding it.
+        if (!collectionLoaded || seen?.id !== folderId) return;
+        if (askingForOpenFolderRef.current === folderId) return;
+        askingForOpenFolderRef.current = folderId;
+        void getLibraryFolderPath(scoped(kind), folderId)
+            .then(
+                ({ folders: path }) => {
+                    if (!path.some((folder) => folder.id === folderId)) return false;
+                    setFoldersForKind(kind, (current) => withFolderPath(current, path));
+                    return true;
+                },
+                () => false,
+            )
+            .then((found) => {
+                askingForOpenFolderRef.current = null;
+                if (found || folderIdRef.current !== folderId) return;
+                seenOpenFolderRef.current = null;
+                const parentListed =
+                    !!seen.parentId &&
+                    !!foldersRef.current?.some((folder) => folder.id === seen.parentId);
+                router.replace(
+                    parentListed
+                        ? `${collectionRootPath}/folders/${encodeURIComponent(seen.parentId!)}`
+                        : collectionRootPath,
+                    { scroll: false },
+                );
+            });
+    }, [
+        collectionLoaded,
+        collectionRootPath,
+        filesOnDiskHere,
+        folderId,
+        folderIdRef,
+        foldersRef,
+        kind,
+        openFolder,
+        openFolderParentId,
+        router,
+        scoped,
+        setFoldersForKind,
+    ]);
+
     const [folderBackAction, setFolderBackAction] = useState<
         (() => void) | null
     >(null);
@@ -952,6 +1053,87 @@ export function LibraryCollectionPage({
   // "Retry" re-enters the latest loader; a callback cannot reference itself.
   useAssignLatest(loadMoreServerDocumentsRef, () => void handleLoadMoreServerDocuments());
 
+    // Desktop: the Library's documents are the files in the Library folder
+    // (templates are Mike's own and are not). A file added, edited, renamed,
+    // moved or removed there shows here: the table stays on screen while it
+    // asks again, and a reload that fails says nothing.
+    const filesOnDisk = DESKTOP && kind === "files";
+    // Two changes on disk close together ask twice. The answers must not
+    // land out of order, or the older one is what stays on screen: the list
+    // is asked for one at a time, and a change that comes while it is being
+    // read is one more read after it; a search keeps only its latest answer.
+    // An answer that a next page or a folder's contents overtook is dropped
+    // (it would take those rows off the screen) and asked for again. "Again"
+    // waits for the next render, so that it asks with the rows then on screen.
+    const quietReload = useRef({ running: false, again: false });
+    const [quietReloadTurn, setQuietReloadTurn] = useState(0);
+    const quietSearch = useRef(0);
+    const reloadListQuietly = () => {
+        const state = quietReload.current;
+        if (state.running) {
+            state.again = true;
+            return;
+        }
+        state.running = true;
+        void loadLibrary(kind, {
+            quiet: true,
+            onOvertaken: () => {
+                state.again = true;
+            },
+        }).finally(() => {
+            state.running = false;
+            if (!state.again) return;
+            state.again = false;
+            setQuietReloadTurn((turn) => turn + 1);
+        });
+    };
+    const reloadListQuietlyRef = useLatestRef(reloadListQuietly);
+    useEffect(() => {
+        if (quietReloadTurn > 0) reloadListQuietlyRef.current();
+    }, [quietReloadTurn, reloadListQuietlyRef]);
+    useLocalFileChanges(filesOnDisk && collectionLoaded ? "library" : null, () => {
+        reloadListQuietly();
+        refreshSearchRef.current();
+    });
+    // A search, filter or sort on screen is its own list, and is asked for
+    // again too. While it is itself being loaded the change is not dropped:
+    // that answer may have been read before the change, so it is asked for
+    // once more when the loading ends.
+    const refreshSearchRef = useRef<() => void>(() => undefined);
+    const searchRefreshWaiting = useRef(false);
+    useAssignLatest(refreshSearchRef, () => {
+        if (!serverQueryActive) return;
+        if (serverQueryLoading || serverQueryLoadingMore) {
+            searchRefreshWaiting.current = true;
+            return;
+        }
+        const requestVersion = serverQueryRequestRef.current;
+        const asked = ++quietSearch.current;
+        void searchLibraryDocuments(scoped(kind), {
+            limit: Math.max(DOCUMENT_PAGE_SIZE, serverDocuments?.length ?? 0),
+            search: debouncedSearch.trim() || undefined,
+            fileType: tableQuery.fileType ?? undefined,
+            sortKey: tableQuery.sort?.key,
+            sortDirection: tableQuery.sort?.direction,
+        })
+            .then((result) => {
+                if (requestVersion !== serverQueryRequestRef.current) return;
+                if (asked !== quietSearch.current) return;
+                setServerDocuments(result.documents);
+                setServerQueryHasMore(result.documentsHasMore);
+            })
+            .catch(() => {
+                // Nobody asked for this reload: the list on screen stays,
+                // and the next change on disk asks again.
+            });
+    });
+    useEffect(() => {
+        if (serverQueryLoading || serverQueryLoadingMore) return;
+        if (!searchRefreshWaiting.current) return;
+        searchRefreshWaiting.current = false;
+        refreshSearchRef.current();
+    }, [serverQueryLoading, serverQueryLoadingMore]);
+
     const operations = useMemo(
         () => ({
             uploadDocument: (file: File, folderId?: string | null) =>
@@ -999,10 +1181,15 @@ export function LibraryCollectionPage({
                 moveLibraryDocument(scoped(kind), documentId, folderId),
             renameDocument: (documentId: string, filename: string) =>
                 renameLibraryDocument(scoped(kind), documentId, filename),
-      bulkDeleteDocuments: (documentIds: string[]) =>
-        bulkDeleteLibraryDocuments(scoped(kind), documentIds),
+      // Desktop: each document is a file that Delete moves to the Trash,
+      // which the bulk request does not do; the table deletes them one by
+      // one instead (deleteDocument in mikeApi.ts).
+      bulkDeleteDocuments: filesOnDisk
+        ? undefined
+        : (documentIds: string[]) =>
+            bulkDeleteLibraryDocuments(scoped(kind), documentIds),
         }),
-        [kind, loadLibrary, scoped],
+        [filesOnDisk, kind, loadLibrary, scoped],
     );
 
     return (
@@ -1106,6 +1293,7 @@ export function LibraryCollectionPage({
                     search={search}
                     operations={operations}
                     emptyStateTitle={title}
+                    filesOnDisk={kind === "files"}
                     emptyStateSecondaryAction={
                         kind === "templates"
                             ? presetsEmptyStateAction

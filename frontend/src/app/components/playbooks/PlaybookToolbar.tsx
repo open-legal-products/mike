@@ -1,5 +1,6 @@
 "use client";
 
+import { ADD_WORD } from "@/app/lib/documentWording";
 import { Plus, Upload } from "lucide-react";
 import { TableToolbar } from "@/app/components/shared/TableToolbar";
 import { TabPillButtonUI } from "@mike/ui";
@@ -64,7 +65,7 @@ export function PlaybookToolbar({
                 onClick={onUpload}
               >
                 <Upload aria-hidden="true" className="h-3.5 w-3.5" />
-                Upload
+                {ADD_WORD}
               </TabPillButtonUI>
             )}
           </div>

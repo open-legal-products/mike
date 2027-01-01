@@ -21,6 +21,7 @@
     "dist:shell": "electron-builder --config electron-builder.json --publish never",
     "e2e:shell": "node e2e/shell.e2e.mjs",
     "e2e:services": "node e2e/services.e2e.mjs",
+    "e2e:folder": "node e2e/folder.e2e.mjs",
     "test": "node --test \"src/**/*.test.*\"",
     "icon": "electron scripts/render-icon.js && bash scripts/make-icns.sh"
   },

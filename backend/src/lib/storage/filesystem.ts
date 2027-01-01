@@ -14,7 +14,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, readFileSync } from "node:fs";
 import fs, { stat } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Transform, addAbortSignal } from "node:stream";
@@ -54,6 +54,68 @@ async function fsWalk(dir: string, out: string[], root: string): Promise<void> {
 
 function isMissingFile(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === "ENOENT";
+}
+
+// ---------------------------------------------------------------------------
+// Files kept in a folder of the person's own (the desktop app)
+//
+// The desktop app keeps a document where the person can open it: in ~/Mike, or
+// in a project's own folder. The document's storage key does not change for
+// that. Beside where the key's file would be sits a small link file naming the
+// real one, and every operation on the key goes to it:
+//
+//   read, size      the real file
+//   write, copy to  the real file, replaced in one step
+//   delete          the link only. Nothing here ever erases a person's file.
+//
+// So the rest of the backend reads, converts and edits such a document exactly
+// as it does one kept under STORAGE_FS_ROOT. Links are honoured only when
+// MIKE_LOCAL_FILES=1, which the desktop app sets.
+// ---------------------------------------------------------------------------
+
+const LINK_SUFFIX = ".mikelink";
+
+function localFilesEnabled(): boolean {
+  return process.env.MIKE_LOCAL_FILES === "1";
+}
+
+/** The real file a stored path stands for, or null when it holds its own bytes. */
+function linkedTarget(stored: string): string | null {
+  if (!localFilesEnabled()) return null;
+  let raw: string;
+  try {
+    raw = readFileSync(stored + LINK_SUFFIX, "utf8");
+  } catch (error) {
+    if (isMissingFile(error) || (error as NodeJS.ErrnoException)?.code === "ENOTDIR") return null;
+    throw error;
+  }
+  const target = (JSON.parse(raw) as { path?: unknown }).path;
+  if (typeof target !== "string" || !path.isAbsolute(target)) {
+    throw new Error("a stored file's link names no file");
+  }
+  return target;
+}
+
+/**
+ * A name for a temporary file next to `target`. A sibling, so the rename
+ * stays on one volume; hidden and named as a temporary file so that nothing
+ * watching the folder takes it for a document. It does not carry the
+ * target's own name, which may already be as long as a name can be.
+ */
+function tempBeside(target: string): string {
+  return path.join(path.dirname(target), `.${randomUUID()}.mike-tmp`);
+}
+
+/** Put `write`'s output where `target` is, whole or not at all. */
+async function replaceFile(target: string, write: (temp: string) => Promise<void>): Promise<void> {
+  const temp = tempBeside(target);
+  try {
+    await write(temp);
+    await fs.rename(temp, target);
+  } catch (error) {
+    await fs.rm(temp, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 export function createFilesystemStorageAdapter(): StorageAdapter {
@@ -105,6 +167,21 @@ export function createFilesystemStorageAdapter(): StorageAdapter {
     return resolved;
   }
 
+  /** Where a key's bytes are read from: its linked file, else its own. */
+  function readPathFor(key: string): string {
+    const stored = fsPathFor(key);
+    return linkedTarget(stored) ?? stored;
+  }
+
+  /** Write a key's bytes: into its linked file if it has one, else its own. */
+  async function writeKey(key: string, write: (file: string) => Promise<void>): Promise<void> {
+    const stored = fsPathFor(key);
+    const linked = linkedTarget(stored);
+    if (linked) return replaceFile(linked, write);
+    await fs.mkdir(path.dirname(stored), { recursive: true });
+    await write(stored);
+  }
+
   /**
    * Stream a request body straight onto disk for the signed PUT route.
    * Streaming (rather than an express body parser) is what keeps a
@@ -121,12 +198,15 @@ export function createFilesystemStorageAdapter(): StorageAdapter {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
       throw new BlobUploadSizeError();
     }
-    const target = fsPathFor(key);
+    const stored = fsPathFor(key);
+    const target = linkedTarget(stored) ?? stored;
     await fs.mkdir(path.dirname(target), { recursive: true });
     // Stream into a sibling temp file and rename on success, so an aborted or
     // oversized upload never truncates a blob already stored at this key and
     // never leaves a partial file behind for any caller.
-    const temp = `${target}.${randomUUID()}.part`;
+    const temp = target === stored
+      ? `${target}.${randomUUID()}.part`
+      : tempBeside(target);
     const handle = await fs.open(temp, "wx");
     let committed = false;
     let written = 0;
@@ -176,17 +256,13 @@ export function createFilesystemStorageAdapter(): StorageAdapter {
     configurationHint: "STORAGE_FS_ROOT must be set when STORAGE_DRIVER=fs",
 
     async uploadFile(key, content) {
-      const target = fsPathFor(key);
-      await fs.mkdir(path.dirname(target), { recursive: true });
-      await fs.writeFile(target, Buffer.from(content));
+      await writeKey(key, (file) => fs.writeFile(file, Buffer.from(content)));
     },
 
     async uploadFileFromPath(key, filePath) {
-      const target = fsPathFor(key);
-      await fs.mkdir(path.dirname(target), { recursive: true });
       // copyFile streams internally, so a large generated PDF never has to be
       // buffered whole the way the ArrayBuffer overload above would.
-      await fs.copyFile(filePath, target);
+      await writeKey(key, (file) => fs.copyFile(filePath, file));
     },
 
     async getSignedUploadUrl(key, contentType, expectedSizeBytes, expiresIn) {
@@ -206,7 +282,7 @@ export function createFilesystemStorageAdapter(): StorageAdapter {
 
     async downloadFile(key) {
       try {
-        const bytes = await fs.readFile(fsPathFor(key));
+        const bytes = await fs.readFile(readPathFor(key));
         return bytes.buffer.slice(
           bytes.byteOffset,
           bytes.byteOffset + bytes.byteLength,
@@ -221,13 +297,13 @@ export function createFilesystemStorageAdapter(): StorageAdapter {
     async openReadStream(key, options) {
       // createReadStream opens lazily, so the facade's contract holds:
       // nothing is read until a consumer pulls.
-      const stream = createReadStream(fsPathFor(key));
+      const stream = createReadStream(readPathFor(key));
       return options?.signal ? addAbortSignal(options.signal, stream) : stream;
     },
 
     async headFile(key) {
       try {
-        const info = await stat(fsPathFor(key));
+        const info = await stat(readPathFor(key));
         // The filesystem has no content hash, so the etag is a weak validator
         // from size and modification time (the same one static file servers
         // use): it changes whenever the file is rewritten, which is all a
@@ -250,21 +326,92 @@ export function createFilesystemStorageAdapter(): StorageAdapter {
       const dirPart = lastSlash >= 0 ? prefix.slice(0, lastSlash) : "";
       const all: string[] = [];
       await fsWalk(dirPart ? fsPathFor(dirPart) : root, all, root);
-      return all.filter((key) => key.startsWith(prefix)).sort();
+      // A linked key is listed under its own name, as one that holds bytes is.
+      const keys = all.map((key) =>
+        localFilesEnabled() && key.endsWith(LINK_SUFFIX) ? key.slice(0, -LINK_SUFFIX.length) : key,
+      );
+      return [...new Set(keys)].filter((key) => key.startsWith(prefix)).sort();
     },
 
     async copyFile(sourceKey, targetKey) {
-      const target = fsPathFor(targetKey);
-      await fs.mkdir(path.dirname(target), { recursive: true });
-      await fs.copyFile(fsPathFor(sourceKey), target);
+      const source = readPathFor(sourceKey);
+      await writeKey(targetKey, (file) => fs.copyFile(source, file));
     },
 
     async deleteFile(key) {
-      try {
-        await fs.unlink(fsPathFor(key));
-      } catch (error) {
-        if (!isMissingFile(error)) throw error;
+      const stored = fsPathFor(key);
+      for (const file of localFilesEnabled() ? [stored + LINK_SUFFIX, stored] : [stored]) {
+        try {
+          await fs.unlink(file);
+        } catch (error) {
+          if (!isMissingFile(error)) throw error;
+        }
       }
+    },
+
+    localFiles: {
+      linkedPath(key) {
+        return linkedTarget(fsPathFor(key));
+      },
+
+      async link(key, target) {
+        if (!localFilesEnabled()) throw new Error("MIKE_LOCAL_FILES is not set");
+        if (!path.isAbsolute(target)) throw new Error("a stored file can only be linked to an absolute path");
+        const stored = fsPathFor(key);
+        await fs.mkdir(path.dirname(stored), { recursive: true });
+        const link = stored + LINK_SUFFIX;
+        const temp = `${link}.${randomUUID()}.part`;
+        try {
+          await fs.writeFile(temp, JSON.stringify({ path: target }));
+          await fs.rename(temp, link);
+        } catch (error) {
+          await fs.rm(temp, { force: true }).catch(() => {});
+          throw error;
+        }
+        // The key's own bytes, if it held any, are now the linked file's.
+        await fs.rm(stored, { force: true });
+      },
+
+      async moveInto(key, target) {
+        if (!localFilesEnabled()) throw new Error("MIKE_LOCAL_FILES is not set");
+        const stored = fsPathFor(key);
+        if (linkedTarget(stored)) throw new Error("the stored file is already kept in a folder");
+        await fs.mkdir(path.dirname(target), { recursive: true });
+        // Refuses a name that is taken. The bytes are at both places until
+        // the link is written, so a reader never finds neither.
+        await fs.copyFile(stored, target, fs.constants.COPYFILE_EXCL);
+        const made = await fs.stat(target).catch(() => null);
+        try {
+          await this.link(key, target);
+        } catch (error) {
+          // The link is what makes the copy the document's file. Without it
+          // the copy is a second file in the person's folder, which would be
+          // listed as a second document: take it back. Once the link is
+          // written the copy is the file, whatever failed after.
+          let linked: string | null = null;
+          try {
+            linked = linkedTarget(stored);
+          } catch {
+            linked = null;
+          }
+          // Only the copy made here is taken back. A file that has replaced
+          // it meanwhile is someone's own, and stays.
+          const there = await fs.stat(target).catch(() => null);
+          const ours =
+            !!made &&
+            !!there &&
+            there.dev === made.dev &&
+            there.ino === made.ino &&
+            there.size === made.size &&
+            there.mtimeMs === made.mtimeMs;
+          if (linked !== target && ours) await fs.rm(target, { force: true }).catch(() => {});
+          throw error;
+        }
+      },
+
+      async unlink(key) {
+        await fs.rm(fsPathFor(key) + LINK_SUFFIX, { force: true });
+      },
     },
 
     async getSignedUrl(key, expiresIn, _responseContentDisposition, downloadFilename) {
@@ -278,6 +425,7 @@ export function createFilesystemStorageAdapter(): StorageAdapter {
     writeBlobFromStream,
 
     async discardBlob(key) {
+      // Only a key's own bytes: an upload is never staged in a linked file.
       await fs.rm(fsPathFor(key), { force: true }).catch(() => {});
     },
   };

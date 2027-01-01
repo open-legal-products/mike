@@ -201,6 +201,7 @@ const STORAGE_FAILURE_KIND = {
   upload: "storage.upload_failed",
   download: "storage.download_failed",
   delete: "storage.delete_failed",
+  link: "storage.link_failed",
 } as const satisfies Record<string, ErrorKind>;
 
 export type StorageOperation = keyof typeof STORAGE_FAILURE_KIND;
@@ -588,6 +589,56 @@ export async function getSignedUrl(
       "Object storage signed URL failed",
       { cause: error },
     );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Files kept in a folder of the person's own (the desktop app)
+// ---------------------------------------------------------------------------
+
+function localFileStore(): NonNullable<StorageAdapter["localFiles"]> {
+  requireStorageConfig();
+  if (!adapter.localFiles) {
+    throw new StorageOperationError("link", {
+      cause: new Error("this storage does not keep files in the person's folders"),
+    });
+  }
+  return adapter.localFiles;
+}
+
+/** The file on this computer that `key` is kept in, or null. */
+export function localFilePath(key: string): string | null {
+  if (!adapter.enabled || !adapter.localFiles) return null;
+  return adapter.localFiles.linkedPath(key);
+}
+
+/** Keep `key` in the file at `target` from now on. Its bytes are not copied. */
+export async function linkLocalFile(key: string, target: string): Promise<void> {
+  const store = localFileStore();
+  try {
+    await store.link(key, target);
+  } catch (error) {
+    throw new StorageOperationError("link", { cause: error });
+  }
+}
+
+/** Move the bytes stored under `key` to a new file at `target` and keep them there. */
+export async function moveToLocalFile(key: string, target: string): Promise<void> {
+  const store = localFileStore();
+  try {
+    await store.moveInto(key, target);
+  } catch (error) {
+    throw new StorageOperationError("link", { cause: error });
+  }
+}
+
+/** Stop keeping `key` in a file. The file is left where it is. */
+export async function unlinkLocalFile(key: string): Promise<void> {
+  const store = localFileStore();
+  try {
+    await store.unlink(key);
+  } catch (error) {
+    throw new StorageOperationError("link", { cause: error });
   }
 }
 

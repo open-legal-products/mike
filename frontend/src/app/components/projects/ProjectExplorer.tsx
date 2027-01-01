@@ -39,6 +39,7 @@ import {
     type ProjectTreeItemKind,
 } from "@/app/lib/projectTreeMoves";
 import { useLatestRef } from "@/app/hooks/useLatestRef";
+import { ADDING_WORD } from "@/app/lib/documentWording";
 
 interface Props {
     projectName?: string | null;
@@ -251,7 +252,7 @@ export const ProjectExplorer = forwardRef<ProjectExplorerHandle, Props>(function
                         <li
                             key={`uploading-${upload.clientId}`}
                             role="status"
-                            aria-label={`Uploading ${upload.filename}`}
+                            aria-label={`${ADDING_WORD} ${upload.filename}`}
                             className="flex items-center gap-2 py-1.5 pr-2 text-gray-400"
                             style={{ paddingLeft: basePadding }}
                         >

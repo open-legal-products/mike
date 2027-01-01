@@ -9,6 +9,7 @@ import {
     HeaderButtonUI,
     TabPillButtonUI,
 } from "@mike/ui";
+import { ADD_WORD } from "@/app/lib/documentWording";
 
 interface DocumentUploadMenuProps {
     onSavedFiles?: (() => void) | null;
@@ -34,12 +35,12 @@ export function DocumentUploadMenu({
             <DropdownTrigger asChild>
                 <TriggerButton
                     disabled={triggerDisabled}
-                    title="Upload"
-                    aria-label="Upload"
+                    title={ADD_WORD}
+                    aria-label={ADD_WORD}
                     {...(toolbar ? { className: "pl-2" } : { iconOnly: true })}
                 >
                     <Upload aria-hidden="true" className="h-3.5 w-3.5" />
-                    {toolbar && "Upload"}
+                    {toolbar && ADD_WORD}
                 </TriggerButton>
             </DropdownTrigger>
             <DropdownContent
@@ -62,7 +63,7 @@ export function DocumentUploadMenu({
                     className="flex items-center px-3 py-2"
                 >
                     <Upload className="mr-2 h-3.5 w-3.5" />
-                    Upload Documents
+                    {ADD_WORD} Documents
                 </DropdownItem>
                 {onUploadFolder !== undefined && (
                     <DropdownItem
@@ -71,7 +72,7 @@ export function DocumentUploadMenu({
                         className="flex items-center px-3 py-2"
                     >
                         <FolderUp className="mr-2 h-3.5 w-3.5" />
-                        Upload folder
+                        {ADD_WORD} folder
                     </DropdownItem>
                 )}
             </DropdownContent>
