@@ -2,13 +2,15 @@
 
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { ManagedByOrganization } from "@/app/components/settings/ManagedByOrganization";
 import { PersonalProviderKeys } from "@/app/components/settings/PersonalProviderKeys";
 import {
     providerKeysHref,
     useWorkspaceSettingsScope,
 } from "@/app/hooks/useWorkspaceSettingsScope";
-import { WorkspaceScopePending } from "@/app/components/settings/WorkspaceScopePending";
+import {
+  ManagedByOrganization,
+  WorkspaceScopePending,
+} from "@/app/components/sharing";
 
 /**
  * Settings > API Keys: the caller's own keys, for personal work.

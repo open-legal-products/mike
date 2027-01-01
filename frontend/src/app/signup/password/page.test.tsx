@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import SignupPasswordPage from "./page";
+import SignupPasswordPage from "./page.web";
 
 const { confirmSignup, getAuthSession, updateAuthPassword, replace, refreshSession } = vi.hoisted(() => ({
     confirmSignup: vi.fn(),

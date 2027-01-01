@@ -31,7 +31,6 @@ export type DesktopBridge = {
     platform?: string;
     updateTab?: (patch: DesktopTabPatch) => void;
     openTab?: (target: string, options?: { background?: boolean }) => void;
-    guestCredentials?: () => Promise<{ email: string; password: string } | null>;
 };
 
 declare global {

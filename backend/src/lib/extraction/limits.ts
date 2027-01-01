@@ -35,7 +35,15 @@ export function isAllocationFailure(error: unknown): boolean {
 // isolated.ts without importing the parser (which imports runtimeConfig).
 
 /** The executable the parser child is launched through, or null when it runs directly. */
-export function extractionLauncher(platform: NodeJS.Platform = process.platform): "prlimit" | null {
+export function extractionLauncher(
+  platform: NodeJS.Platform = process.platform,
+  versions: Record<string, string | undefined> = process.versions,
+): "prlimit" | null {
+  // The desktop app's backend runs on Electron's executable, which cannot
+  // start inside an address-space limit of this size (it ends on SIGTRAP
+  // before running anything). There the parser keeps the bounds every
+  // other system has, as on macOS and Windows.
+  if (versions.electron) return null;
   return platform === "linux" ? "prlimit" : null;
 }
 

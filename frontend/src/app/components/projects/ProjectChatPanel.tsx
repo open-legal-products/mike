@@ -59,6 +59,7 @@ import { LIQUID_GLASS_FLAT_CLASS } from "@/app/components/ui/liquid-surface";
 import { cn } from "@/app/lib/utils";
 import { userFacingApiError } from "@/app/lib/userFacingError";
 import type { MessageExcerpt } from "@mike/client";
+import { DESKTOP } from "@/app/lib/target";
 
 const ICON_SIZE = 28;
 const GAP = 14;
@@ -248,7 +249,10 @@ export function ProjectChatPanel({
     const { user, authLoading } = useAuth();
     const { profile } = useUserProfile();
     const username =
-        profile?.displayName?.trim() || user?.email?.split("@")[0] || "there";
+        profile?.displayName?.trim() ||
+        // The desktop account's address is not the person's own.
+        (DESKTOP ? undefined : user?.email?.split("@")[0]) ||
+        "there";
 
     const activeChatIdRef = useRef(activeChatId);
     useLayoutEffect(() => {

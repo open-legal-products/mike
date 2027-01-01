@@ -12,7 +12,8 @@ import { PillButtonUI } from "@mike/ui";
 import { FullScreenLoader } from "@/app/components/shared/FullScreenLoader";
 import { useAuth } from "@/app/contexts/AuthContext";
 import { useUserProfile } from "@/app/contexts/UserProfileContext";
-import { onboardingStepLabel, useInvitationsStep } from "@/app/onboarding/invitationsStep";
+import { useInvitationsStep } from "@/app/components/sharing";
+import { onboardingStepLabel } from "@/app/onboarding/stepLabel";
 
 export default function OnboardingPracticePage() {
     const router = useRouter();

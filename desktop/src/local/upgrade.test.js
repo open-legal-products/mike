@@ -3,15 +3,15 @@
 //
 // Why this exists: main's drift job proves "baseline schema.sql + migrations
 // added since == today's schema.sql" for deployments upgraded with psql. The
-// Mac app upgrades a user's workspace with schema.js instead (pure-JS `pg`,
-// no psql in the bundle), so that guarantee said nothing about it — and a
-// migration psql applies happily (#505's CREATE INDEX CONCURRENTLY) took
-// every existing installation down at boot while the packaged first-run e2e
-// stayed green, because a fresh install never replays migrations at all.
+// desktop app upgrades a person's workspace with schema.js instead (pure-JS
+// `pg`, no psql in the bundle), so that guarantee says nothing about it — and
+// a migration psql applies happily (CREATE INDEX CONCURRENTLY) would take
+// every existing installation down at boot while a first-run e2e stayed
+// green, because a fresh install never replays migrations at all.
 //
 // So: start the bundled Postgres in a temp dir, build the "existing
-// installation" (baseline schema.sql out of git + the ledger an install of
-// that vintage would carry), upgrade it with schema.applySchema, and demand
+// installation" (baseline schema.sql out of git, which records the ledger an
+// install of that vintage carries), upgrade it with schema.applySchema, and demand
 // the result fingerprints identically to a fresh install through the same
 // code. Needs the fetched pg binaries (`npm run local:fetch`, or
 // MIKE_LOCAL_FETCH_ONLY=postgres for just these) and git history reaching
@@ -23,21 +23,26 @@ const fs = require("node:fs");
 const os = require("node:os");
 const net = require("node:net");
 const path = require("node:path");
-const { spawn, spawnSync } = require("node:child_process");
+const { spawnSync } = require("node:child_process");
 const { Client } = require("pg");
 const schema = require("./schema");
+const { startPostgres, stopPostgresAndWait } = require("./postgres");
 const { TRANSACTION_BLOCK_ERROR } = require("./sql");
 
-// Same pin as schema-drift.yml, for the same reason: a commit where
-// schema.sql and the migrations were in agreement. Advance both together.
-const BASELINE_REF = "9a1277ba99cbd7dfae77e5b882e5cef8521fca2f";
+// The first schema a desktop install can have been made from: the app's
+// database keeps people in the backend's own sign-in tables, which the older
+// migrations (written against GoTrue's) cannot be replayed on, and no build
+// before this one was released. Advance it only to a commit at which
+// schema.sql and the migrations agree; never move it back.
+const BASELINE_REF = "d2d71a91a933dbe275c47f9ba818ff05c1671279";
 
 const REPO = path.resolve(__dirname, "..", "..", "..");
 const BACKEND = path.join(REPO, "backend");
 const PG_BIN = path.join(__dirname, "..", "..", "local-stack", "bin", "pg", "bin");
+const pgProgram = (name) => path.join(PG_BIN, process.platform === "win32" ? `${name}.exe` : name);
 const FINGERPRINT_SQL = path.join(BACKEND, "scripts", "schema-fingerprint.sql");
 
-const pgAvailable = fs.existsSync(path.join(PG_BIN, "postgres"));
+const pgAvailable = fs.existsSync(pgProgram("postgres"));
 const gitHasBaseline =
   spawnSync("git", ["-C", REPO, "cat-file", "-e", `${BASELINE_REF}^{commit}`]).status === 0;
 const required = process.env.MIKE_REQUIRE_LOCAL_STACK === "1";
@@ -74,15 +79,23 @@ async function freePort() {
 async function startCluster() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mike-upgrade-test-"));
   const pgdata = path.join(dir, "pgdata");
-  const res = spawnSync(path.join(PG_BIN, "initdb"),
+  const res = spawnSync(pgProgram("initdb"),
     ["-D", pgdata, "-U", "postgres", "-E", "UTF8", "--auth=trust"], { encoding: "utf8" });
   if (res.status !== 0) throw new Error(`initdb failed: ${res.stderr}`);
   const port = await freePort();
-  const proc = spawn(path.join(PG_BIN, "postgres"),
-    ["-D", pgdata, "-p", String(port), "-c", "listen_addresses=127.0.0.1", "-k", "", "-c", "fsync=off"],
-    { stdio: ["ignore", "ignore", "pipe"] });
-  let stderr = "";
-  proc.stderr.on("data", (d) => { stderr += d; });
+  // Started as the app starts it (./postgres.js): through pg_ctl, which is
+  // what lets it run on a Windows build machine.
+  const proc = startPostgres({
+    pgCtl: pgProgram("pg_ctl"),
+    pgdata,
+    port,
+    logFile: path.join(dir, "postgres.log"),
+    env: process.env,
+    settings: { fsync: "off" },
+  });
+  const serverLog = () => {
+    try { return fs.readFileSync(path.join(dir, "postgres.log"), "utf8").slice(-2000); } catch { return ""; }
+  };
   const withPg = async (fn) => {
     const client = new Client({ host: "127.0.0.1", port, user: "postgres", database: "postgres" });
     await client.connect();
@@ -90,82 +103,31 @@ async function startCluster() {
   };
   const deadline = Date.now() + 30_000;
   for (;;) {
-    if (proc.exitCode !== null) throw new Error(`postgres exited: ${stderr}`);
+    if (proc.exitCode !== null) throw new Error(`postgres exited: ${serverLog()}`);
     try { await withPg((c) => c.query("select 1")); break; } catch { /* booting */ }
-    if (Date.now() > deadline) throw new Error(`postgres never came up: ${stderr}`);
+    if (Date.now() > deadline) throw new Error(`postgres never came up: ${serverLog()}`);
     await sleep(200);
   }
   const stop = async () => {
-    proc.kill("SIGINT");
-    await new Promise((r) => { proc.on("exit", r); setTimeout(r, 10_000); });
+    // Windows has no signal for a clean stop; pg_ctl asks for one everywhere.
+    stopPostgresAndWait({ pgCtl: pgProgram("pg_ctl"), pgdata, env: process.env, seconds: 10 });
+    if (proc.exitCode === null) proc.kill();
     fs.rmSync(dir, { recursive: true, force: true });
   };
-  return { withPg, stop };
+  return { withPg, stop, port };
 }
 
-// GoTrue owns `auth` and creates auth.users at boot; the product schema only
-// references it (foreign keys, the signup/email triggers, the password
-// capability check, and the request gate's session and second-factor checks).
-// A stub carrying GoTrue's user, session and factor columns stands in for
-// GoTrue here — the shape of the users table is not under test, but every
-// column a migration reads must be on it, as it is in GoTrue's own table.
+// The roles and the sign-in's tables are made the way the app makes them at
+// every start (schema.prepareRoles); only the product schema is under test.
+const PASSWORDS = { app: "test-app", auth: "test-auth", accounts: "test-accounts" };
 async function resetDatabase(withPg) {
   await schema.pgExec(withPg, `
     drop schema if exists public cascade;
-    create schema public;
-    grant usage on schema public to anon, authenticated, service_role;
+    create schema public authorization pg_database_owner;
+    grant usage on schema public to public;
     drop schema if exists auth cascade;
-    create schema auth;
-    create table auth.users (
-      instance_id uuid,
-      id uuid primary key,
-      aud varchar(255),
-      role varchar(255),
-      email varchar(255) unique,
-      encrypted_password varchar(255),
-      email_confirmed_at timestamptz,
-      confirmed_at timestamptz,
-      invited_at timestamptz,
-      last_sign_in_at timestamptz,
-      raw_app_meta_data jsonb,
-      raw_user_meta_data jsonb,
-      is_super_admin boolean,
-      created_at timestamptz default now(),
-      updated_at timestamptz default now(),
-      phone text unique,
-      phone_confirmed_at timestamptz,
-      deleted_at timestamptz,
-      is_sso_user boolean not null default false,
-      is_anonymous boolean not null default false
-    );
-    create table auth.sessions (
-      id uuid primary key,
-      user_id uuid not null references auth.users(id) on delete cascade,
-      created_at timestamptz,
-      updated_at timestamptz,
-      factor_id uuid,
-      aal text,
-      not_after timestamptz
-    );
-    create table auth.mfa_factors (
-      id uuid primary key,
-      user_id uuid not null references auth.users(id) on delete cascade,
-      friendly_name text,
-      factor_type text not null,
-      status text not null,
-      created_at timestamptz not null default now(),
-      updated_at timestamptz not null default now()
-    );
-    create function auth.jwt() returns jsonb language sql stable as $$
-      select coalesce(nullif(current_setting('request.jwt.claim', true), ''),
-        nullif(current_setting('request.jwt.claims', true), ''))::jsonb
-    $$;
-    create function auth.uid() returns uuid language sql stable as $$
-      select coalesce(nullif(current_setting('request.jwt.claim.sub', true), ''),
-        (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'))::uuid
-    $$;
-    grant usage on schema auth to anon, authenticated, service_role;
   `, "reset");
+  await schema.prepareRoles(withPg, BACKEND, PASSWORDS);
 }
 
 // backend/scripts/schema-fingerprint.sql is written for `psql -XAtq`: the
@@ -186,30 +148,22 @@ const baselineMigrations = () =>
     .split("\n").filter((f) => f.endsWith(".sql")).map((f) => path.basename(f)).sort();
 
 // What an installation created at BASELINE_REF looks like on disk: that
-// commit's schema.sql, and a ledger saying every migration shipped at that
-// time is already contained in it (applySchema's own fresh-install rule).
+// commit's schema.sql, which records every migration shipped at that time as
+// already contained in it.
 async function buildBaselineInstallation(withPg) {
   await resetDatabase(withPg);
   await schema.pgExecFile(withPg, baselineSchema(), "baseline schema.sql");
-  await schema.pgExec(withPg, `
-    create table if not exists public.mike_schema_migrations (
-      name text primary key,
-      applied_at timestamptz not null default now()
-    );
-    insert into public.mike_schema_migrations (name)
-      values ${baselineMigrations().map((m) => `('${m}')`).join(",")}
-      on conflict do nothing;
-  `, "baseline ledger");
+  const recorded = await withPg(async (c) =>
+    (await c.query("select filename from public.schema_migrations order by filename")).rows.map((r) => r.filename));
+  assert.deepEqual(recorded, baselineMigrations(), "the baseline schema.sql records the migrations of its own commit");
 }
 
 test("an installation from the schema baseline upgrades through the app's runner to today's schema", { skip }, async () => {
   const cluster = await startCluster();
   try {
     const { withPg } = cluster;
-    await schema.bootstrapRoles(withPg, "test-password");
     const current = schema.listMigrations(BACKEND);
     const pending = current.filter((m) => !baselineMigrations().includes(m));
-    assert.ok(pending.length > 0, "the baseline must predate at least one migration");
 
     // 1. The trap, stated as a test: applied the naive way (one implicit
     //    transaction per file, which is what `pg` does with a multi-statement
@@ -238,32 +192,30 @@ test("an installation from the schema baseline upgrades through the app's runner
     await buildBaselineInstallation(withPg);
     const statuses = [];
     await schema.applySchema(withPg, BACKEND, (s) => statuses.push(s));
-    for (const m of pending) {
-      assert.ok(statuses.includes(`Applying update ${m}…`), `runner must replay ${m}`);
-    }
+    assert.deepEqual(statuses, pending.map(() => "Updating Mike…"), "the runner replays each pending migration");
     const ledger = await withPg(async (c) =>
-      (await c.query("select name from public.mike_schema_migrations order by name")).rows.map((r) => r.name));
-    assert.deepEqual(ledger, current, "ledger must list every shipped migration after the upgrade");
-    const sharedLedger = await withPg(async (c) =>
       (await c.query("select filename from public.schema_migrations order by filename")).rows.map((r) => r.filename));
-    assert.deepEqual(sharedLedger, current, "desktop upgrades must also populate the shared migration ledger");
+    assert.deepEqual(ledger, current, "the ledger lists every shipped migration after the upgrade");
+    await schema.openBackendLogin(withPg, BACKEND);
     const privileges = await withPg(async (c) => (await c.query(`select
-      has_table_privilege('service_role', 'public.schema_migrations', 'SELECT') as shared,
-      has_table_privilege('service_role', 'public.mike_schema_migrations', 'SELECT') as desktop`)).rows[0]);
-    assert.deepEqual(privileges, { shared: false, desktop: false });
+      has_table_privilege('service_role', 'public.schema_migrations', 'SELECT') as ledger,
+      has_table_privilege('mike_app', 'public.projects', 'SELECT') as data,
+      (select rolcanlogin from pg_roles where rolname = 'mike_app') as open`)).rows[0]);
+    assert.deepEqual(privileges, { ledger: false, data: true, open: true });
     const upgraded = await fingerprint(withPg);
 
     // 3. Idempotence: a second boot on the upgraded workspace replays nothing.
     const again = [];
     await schema.applySchema(withPg, BACKEND, (s) => again.push(s));
-    assert.deepEqual(again.filter((s) => s.startsWith("Applying")), []);
+    assert.deepEqual(again, []);
 
     // 4. Fresh install through the same runner must land on the same shape —
     //    the schema-drift guarantee, restated for the desktop code path.
     await resetDatabase(withPg);
     const freshStatuses = [];
     await schema.applySchema(withPg, BACKEND, (s) => freshStatuses.push(s));
-    assert.deepEqual(freshStatuses, ["Setting up the product schema…"]);
+    assert.deepEqual(freshStatuses, ["Setting up Mike…"]);
+    await schema.openBackendLogin(withPg, BACKEND);
     const fresh = await fingerprint(withPg);
     assert.ok(fresh.length > 1000, "fingerprint should describe a real schema");
     if (upgraded !== fresh) {
@@ -275,6 +227,39 @@ test("an installation from the schema baseline upgrades through the app's runner
         `only after upgrade (${onlyUpgraded.length}):\n  ${onlyUpgraded.slice(0, 20).join("\n  ")}\n` +
         `only on fresh install (${onlyFresh.length}):\n  ${onlyFresh.slice(0, 20).join("\n  ")}`);
     }
+  } finally {
+    await cluster.stop();
+  }
+});
+
+// A first start that is cut off while schema.sql loads cannot happen through
+// this runner (one transaction), but a database that has tables and no ledger
+// must not be taken for a finished one: nothing would ever complete it.
+test("a half-made schema is started again, and the backend is let in only at the end", {
+  skip: !pgAvailable && `bundled postgres not fetched (${PG_BIN})`,
+}, async () => {
+  const cluster = await startCluster();
+  try {
+    const { withPg } = cluster;
+    await resetDatabase(withPg);
+    await schema.pgExec(withPg, "create table public.left_over (id int)", "left over");
+    assert.equal(await schema.schemaState(withPg), "partial");
+    const login = async () => (await withPg((c) => c.query("select rolcanlogin from pg_roles where rolname = 'mike_app'"))).rows[0].rolcanlogin;
+    assert.equal(await login(), false, "a new login for the data starts closed");
+
+    await schema.prepareDatabase(withPg, BACKEND, PASSWORDS);
+    assert.equal(await schema.schemaState(withPg), "complete");
+    assert.equal(await schema.pgValue(withPg, "select to_regclass('public.left_over') is null"), "true");
+    assert.equal(await login(), true);
+
+    // The backend's own login reaches the data and not the ledger.
+    const asBackend = async (sql) => {
+      const client = new Client({ host: "127.0.0.1", port: cluster.port, user: "mike_app", password: PASSWORDS.app, database: "postgres" });
+      await client.connect();
+      try { return await client.query(sql); } finally { await client.end(); }
+    };
+    assert.equal((await asBackend("select count(*)::int as n from public.projects")).rows[0].n, 0);
+    await assert.rejects(asBackend("select 1 from public.schema_migrations"), /permission denied/);
   } finally {
     await cluster.stop();
   }

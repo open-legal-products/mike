@@ -25,7 +25,7 @@ import {
   PERSONAL_WORKSPACE_LABEL,
   useWorkspace,
 } from "@/app/contexts/WorkspaceContext";
-import { HistoryActorFilter } from "./HistoryActorFilter";
+import { HistoryActorFilter } from "@/app/components/sharing";
 import { browserTimeZone } from "@/app/lib/browserTimeZone";
 import { runUserExport } from "@/app/lib/asyncExport";
 import { appendUniqueRows } from "@/app/lib/paginatedRows";

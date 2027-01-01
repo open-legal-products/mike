@@ -19,14 +19,14 @@ import {
 } from "@mike/ui";
 import { useChatHistoryContext } from "@/app/contexts/ChatHistoryContext";
 import { RenameModal } from "@/app/components/modals/RenameModal";
-import { LeaveChatPopup } from "@/app/components/assistant/LeaveChatPopup";
+import { ChatAccessModal, LeaveChatPopup } from "@/app/components/sharing";
+import { DESKTOP } from "@/app/lib/target";
 import { WarningPopup } from "@/app/components/popups/WarningPopup";
 import { opensTabs } from "@/app/lib/desktopTab";
 import { can, roleFrom } from "@/app/lib/permissions";
 import { userFacingApiError } from "@/app/lib/userFacingError";
 import type { Chat } from "@/app/components/shared/types";
 import { ChatSkeuoIcon } from "@/app/components/shared/AppSidebarSkeuoIcons";
-import { ChatAccessModal } from "@/app/components/assistant/ChatAccessModal";
 import { cn } from "@/app/lib/utils";
 import {
     LIQUID_GLASS_SELECTED_CLASS,
@@ -68,15 +68,17 @@ export function SidebarChatItem({
     // Chat management belongs to owners; editors can still send messages.
     const role = roleFrom(chat);
     const canRename = can(role, "access.manage");
-    const canShare = can(role, "access.manage");
+    const canShare = !DESKTOP && can(role, "access.manage");
     const canDelete = can(role, "container.delete");
-    const canLeave = chat.can_leave === true && chat.project_id === null && role !== "owner";
+    const canLeave = !DESKTOP && chat.can_leave === true && chat.project_id === null && role !== "owner";
+    // Somebody else's thread. The desktop app has one person's chats only.
+    const sharedWithCaller = !DESKTOP && chat.is_owner === false;
     // One label for the row's tooltip and its accessible name, so the
     // "Shared" marker rendered beside the title is part of both.
     const chatTitle = chat.title ?? "Untitled chat";
     const rowLabel = [
         projectName ? `${projectName}: ${chatTitle}` : chatTitle,
-        chat.is_owner === false ? "(Shared)" : null,
+        sharedWithCaller ? "(Shared)" : null,
         responseStatus === "loading"
             ? "(Response loading)"
             : responseStatus === "complete"
@@ -210,7 +212,7 @@ export function SidebarChatItem({
                     Strictly `=== false`: a row that carries no is_owner
                     at all has told us nothing, and marking it "Shared"
                     would be a claim we cannot make. */}
-                {chat.is_owner === false && (
+                {sharedWithCaller && (
                     <span className="mx-1 shrink-0 text-xs text-gray-400 font-normal">
                         Shared
                     </span>

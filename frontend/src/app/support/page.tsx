@@ -7,6 +7,7 @@ import { useAuth } from "@/app/contexts/AuthContext";
 import { FieldLabel } from "@/app/components/ui/form-field";
 import { authenticatedFetch } from "@/app/lib/authEvents";
 import { NoticeCardUI, noticeActionClassName } from "@mike/ui";
+import { DESKTOP } from "@/app/lib/target";
 import {
     describeError,
     supportMailtoFor,
@@ -249,7 +250,7 @@ export default function SupportPage() {
                             </div>
 
                             {/* Email Display (if logged in) */}
-                            {user?.email && (
+                            {!DESKTOP && user?.email && (
                                 <div className="text-sm text-gray-500">
                                     We&apos;ll respond to:{" "}
                                     <span className="font-medium">

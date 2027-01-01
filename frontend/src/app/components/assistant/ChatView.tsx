@@ -49,8 +49,8 @@ import {
     type AssistantDocumentPanel,
 } from "./useAssistantDocumentPanel";
 import { AssistantSkillModal } from "./AssistantSkillModal";
-import { ChatAccessModal } from "./ChatAccessModal";
-import { LeaveChatPopup } from "./LeaveChatPopup";
+import { ChatAccessModal, LeaveChatPopup } from "@/app/components/sharing";
+import { DESKTOP } from "@/app/lib/target";
 import type {
     AssistantEvent,
     Chat,
@@ -304,7 +304,7 @@ export function AssistantChatColumn({
         null;
     const permissionChat = chat?.id === chatId ? chat : activeChat;
     const activeChatRole = permissionChat ? roleFrom(permissionChat) : null;
-    const canLeaveChat = permissionChat?.can_leave === true && permissionChat.project_id === null && activeChatRole !== "owner";
+    const canLeaveChat = !DESKTOP && permissionChat?.can_leave === true && permissionChat.project_id === null && activeChatRole !== "owner";
     // Where documents attached here come from and are uploaded to: the
     // workspace a chat started on its own belongs to. A project chat follows
     // its project, and a chat not yet begun the active workspace — neither
@@ -790,12 +790,16 @@ export function AssistantChatColumn({
     };
 
     const chatActionItems: HeaderActionsMenuItem[] = can(activeChatRole, "access.manage") ? [
-        {
-            label: "Share",
-            icon: Users,
-            onSelect: handleShareChat,
-            disabled: !activeChat,
-        },
+        ...(DESKTOP
+            ? []
+            : [
+                  {
+                      label: "Share",
+                      icon: Users,
+                      onSelect: handleShareChat,
+                      disabled: !activeChat,
+                  },
+              ]),
         {
             label: "Rename",
             icon: Pencil,

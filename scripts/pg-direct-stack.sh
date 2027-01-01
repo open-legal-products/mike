@@ -35,10 +35,13 @@
 #   PG_DIRECT_PORT_BASE  Postgres's port; GoTrue, PostgREST and the gateway
 #                        take the next three (default 24810). Remembered in the
 #                        data directory. All of them listen on 127.0.0.1 only.
-#   PG_DIRECT_BIN_DIR    directory holding pg/bin/postgres, gotrue,
-#                        gotrue-migrations and postgrest (default: the desktop
-#                        app's desktop/local-stack/bin, in this checkout or the
-#                        main one; `npm run local:fetch` in desktop/ fills it)
+#   PG_DIRECT_BIN_DIR    directory holding pg/bin/postgres and, unless
+#                        --builtin-auth, gotrue, gotrue-migrations and
+#                        postgrest (default: the desktop app's
+#                        desktop/local-stack/bin, in this checkout or the main
+#                        one; `npm run local:fetch` in desktop/ puts Postgres
+#                        there and nothing else, as the desktop app runs
+#                        neither GoTrue nor PostgREST)
 #   PG_DIRECT_PSQL       psql to use (default: from PATH, then Homebrew libpq)
 #   PG_DIRECT_SMTP_PORT  a mail catcher on 127.0.0.1. GoTrue then mails links and
 #                        confirms accounts by them, as in docker-compose.yml.
@@ -316,7 +319,7 @@ find_binaries() {
     local file files=("$PG_BIN/initdb" "$PG_BIN/pg_ctl" "$PG_BIN/postgres")
     [ "$AUTH" = builtin ] || files+=("$BIN/gotrue" "$BIN/postgrest")
     for file in "${files[@]}"; do
-        [ -x "$file" ] || die "$file not found; run 'npm run local:fetch' in desktop/ or set PG_DIRECT_BIN_DIR"
+        [ -x "$file" ] || die "$file not found; set PG_DIRECT_BIN_DIR, or for Postgres run 'npm run local:fetch' in desktop/ (it fetches nothing else)"
     done
 }
 

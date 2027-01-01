@@ -3,11 +3,11 @@
 Mike's data is in a Postgres database. The backend reaches it in one of two ways,
 which it calls drivers:
 
-- **`postgres`, a direct connection.** What a new Docker Compose install gets. The
-  database can be an ordinary Postgres server.
+- **`postgres`, a direct connection.** What a new Docker Compose install gets, and
+  what the desktop app runs on. The database can be an ordinary Postgres server.
 - **`supabase`, through Supabase's data API** (PostgREST). What every install from
   before the direct connection has, and keeps: a managed Supabase project, an
-  older Compose install, Vercel, the desktop app. It stays supported.
+  older Compose install, Vercel. It stays supported.
 
 Sign-in is a separate choice, `AUTH_DRIVER`. A new Compose install has the
 [built-in sign-in](#built-in-sign-in), which is Better Auth inside the backend, and
@@ -817,8 +817,9 @@ revoke update on all sequences in schema public from service_role;
 
 ## Run the database without Docker
 
-`scripts/pg-direct-stack.sh` is for developing and testing the drivers. It needs Node, `curl`, `psql`, and the desktop app's bundled binaries
-(`npm run local:fetch` in `desktop/`).
+`scripts/pg-direct-stack.sh` is for developing and testing the drivers. It needs Node, `curl`, `psql`, and the desktop app's bundled Postgres
+(`npm run local:fetch` in `desktop/`). Unless it is started with `--builtin-auth`, it also needs GoTrue and PostgREST binaries beside that
+Postgres, or in the directory `PG_DIRECT_BIN_DIR` names: `local:fetch` no longer fetches them, because the desktop app no longer runs them.
 
 ```bash
 scripts/pg-direct-stack.sh up         # create it if needed, and start it

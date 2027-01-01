@@ -55,7 +55,8 @@ import {
   HeaderActionsMenu,
   type HeaderActionsMenuItem,
 } from "@/app/components/shared/HeaderActionsMenu";
-import { AccessModal } from "@/app/components/modals/AccessModal";
+import { AccessModal } from "@/app/components/sharing";
+import { DESKTOP } from "@/app/lib/target";
 import { AddDocumentsModal } from "@/app/components/modals/AddDocumentsModal";
 import { OpenSourceSkillModal } from "@/app/components/skills/OpenSourceSkillModal";
 import { PageHeader } from "@/app/components/shared/PageHeader";
@@ -168,9 +169,12 @@ export function SkillDetailPage({ id, skillType }: Props) {
   const skillRole = roleFromLoaded(skill);
   const readOnly =
     skill?.is_system === true || skill?.allow_edit === false || !can(skillRole, "content.edit");
-  const canShare = can(skillRole, "access.manage");
+  const canManageAccess = can(skillRole, "access.manage");
+  const canShare = !DESKTOP && canManageAccess;
   const canOpenSource =
-    SKILL_CONTRIBUTIONS_ENABLED && canShare && skill?.is_system !== true;
+    SKILL_CONTRIBUTIONS_ENABLED &&
+    canManageAccess &&
+    skill?.is_system !== true;
 
   // Editor state
   const [promptMd, setPromptMd] = useState("");
@@ -588,7 +592,9 @@ export function SkillDetailPage({ id, skillType }: Props) {
   }
 
   const defaultContributorName =
-    profile?.displayName?.trim() || user?.email || "your account name";
+    profile?.displayName?.trim() ||
+    (DESKTOP ? undefined : user?.email) ||
+    "your account name";
   const openSourcePending =
     skill.open_source_submission?.status === "pending";
   const skillActionItems: HeaderActionsMenuItem[] = [

@@ -9,6 +9,13 @@
     "!src/**/*.test.*",
     "package.json"
   ],
+  "extraResources": [
+    {
+      "from": "local-stack",
+      "to": "local-stack",
+      "filter": ["**/*"]
+    }
+  ],
   "mac": {
     "category": "public.app-category.productivity",
     "target": [
@@ -21,5 +28,30 @@
     "entitlements": "assets/entitlements.mac.plist",
     "entitlementsInherit": "assets/entitlements.mac.plist",
     "notarize": true
+  },
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      }
+    ],
+    "icon": "assets/icon-1024.png",
+    "forceCodeSigning": true,
+    "signExts": [
+      ".dll",
+      ".node"
+    ],
+    "signtoolOptions": {
+      "signingHashAlgorithms": [
+        "sha256"
+      ]
+    }
+  },
+  "nsis": {
+    "oneClick": true,
+    "perMachine": false
   }
 }

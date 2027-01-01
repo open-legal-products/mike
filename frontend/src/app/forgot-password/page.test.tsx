@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import ForgotPasswordPage from "./page";
+import ForgotPasswordPage from "./page.web";
 
 const { requestPasswordReset } = vi.hoisted(() => ({
     requestPasswordReset: vi.fn(),

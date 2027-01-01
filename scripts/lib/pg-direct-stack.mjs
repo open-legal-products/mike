@@ -3,9 +3,11 @@
 //   node pg-direct-stack.mjs secrets   print a new set of secrets as KEY=value
 //   node pg-direct-stack.mjs gateway   serve /auth/v1 and /rest/v1
 //
-// Both follow the desktop app's local stack (desktop/src/local/secrets.js and
-// gateway.js). They are adapted rather than imported: that code belongs to
-// another application and is tied to its ports and its data directory.
+// Both follow what the desktop app's local stack did when it ran GoTrue and
+// PostgREST behind a gateway of its own (it now runs neither; see
+// desktop/src/local/secrets.js for its secrets today). They were adapted
+// rather than imported: that code belonged to another application and was
+// tied to its ports and its data directory.
 import { createHmac, randomBytes } from "node:crypto";
 import http from "node:http";
 import { pipeline } from "node:stream";

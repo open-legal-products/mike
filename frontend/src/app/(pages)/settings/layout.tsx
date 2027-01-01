@@ -4,7 +4,11 @@ import { useEffect, useMemo } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { useAuth } from "@/app/contexts/AuthContext";
-import { useOrganizationInvitationCount } from "@/app/hooks/useOrganizationInvitationCount";
+import {
+    InvitationCountBadge,
+    useOrganizationInvitationCount,
+} from "@/app/components/sharing";
+import { DESKTOP } from "@/app/lib/target";
 import { useMemberDataActions } from "@/app/hooks/useMemberDataActions";
 import { useWorkspaceSettingsScope } from "@/app/hooks/useWorkspaceSettingsScope";
 import { SettingsShell } from "@/app/components/settings/SettingsShell";
@@ -45,7 +49,9 @@ const GROUPS: SettingsSectionGroup[] = [
             {
                 id: "account",
                 label: "Account",
-                description: "Your name, photo, email and plan.",
+                description: DESKTOP
+                    ? "Your name, photo and plan."
+                    : "Your name, photo, email and plan.",
                 href: "/settings/account",
                 icon: AccountSkeuoIcon,
             },
@@ -149,6 +155,9 @@ const GROUPS: SettingsSectionGroup[] = [
 // In an organization's workspace these are the organization's, set by its
 // owners and admins for everyone working there; a member has nothing to
 // change, so they are not listed (useWorkspaceSettingsScope).
+// The desktop app signs its one account in by itself and has no
+// organizations, so it has neither page.
+const WEB_ONLY_TAB_IDS = new Set(["security", "organizations"]);
 const GOVERNED_TAB_IDS = new Set(["features", "models"]);
 // An organization's keys are managed only in its own settings, by its owners
 // and admins, so API Keys is listed only in Personal; an organization's usage
@@ -179,6 +188,7 @@ export default function SettingsLayout({
                 ...group,
                 sections: group.sections.filter(
                     (section) =>
+                        !(DESKTOP && WEB_ONLY_TAB_IDS.has(section.id)) &&
                         !(hidePrivacyData && section.id === "privacy-data") &&
                         !(hideGoverned && GOVERNED_TAB_IDS.has(section.id)) &&
                         !(
@@ -197,8 +207,11 @@ export default function SettingsLayout({
                 group.sections.map((section) => section.id),
             ),
         );
-        return SETTINGS_SEARCH_ENTRIES.filter((entry) =>
-            visibleTabIds.has(entry.tabId),
+        return SETTINGS_SEARCH_ENTRIES.filter(
+            (entry) =>
+                visibleTabIds.has(entry.tabId) &&
+                // The desktop app's Account page has no Email section.
+                !(DESKTOP && entry.id === "account-email"),
         );
     }, [visibleGroups]);
     const groups = useMemo(
@@ -256,16 +269,5 @@ export default function SettingsLayout({
         >
             {children}
         </SettingsShell>
-    );
-}
-
-function InvitationCountBadge({ count }: { count: number }) {
-    return (
-        <span className="ml-2 inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-blue-600 px-1.5 text-xs font-semibold tabular-nums text-white">
-            {count}{" "}
-            <span className="sr-only">
-                {count === 1 ? "pending invitation" : "pending invitations"}
-            </span>
-        </span>
     );
 }

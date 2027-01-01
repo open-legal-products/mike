@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { ApiKeyUsageSection } from "@/app/components/usage/ApiKeyUsageSection";
-import { WorkspaceScopePending } from "@/app/components/settings/WorkspaceScopePending";
+import { WorkspaceScopePending } from "@/app/components/sharing";
 import { useWorkspace } from "@/app/contexts/WorkspaceContext";
 import { useWorkspaceSettingsScope } from "@/app/hooks/useWorkspaceSettingsScope";
 

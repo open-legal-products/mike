@@ -27,14 +27,21 @@ import {
 } from "@/app/contexts/WorkspaceContext";
 import { createSecureUuid } from "@mike/client";
 import {
+    AccessVisibilityField,
     CreateAccessStep,
     type PendingDirectGrant,
     type PendingOrgOverride,
-} from "../modals/CreateAccessStep";
-import { AccessVisibilityField } from "../modals/AccessVisibilityField";
+} from "@/app/components/sharing";
+import { DESKTOP } from "@/app/lib/target";
 import { settleBulkRequests } from "@/app/lib/bulkRequests";
 
 const PERSONAL_WORKSPACE = "__personal__";
+
+type Step = "details" | "access" | "documents";
+// The desktop app has nobody to give access to, so its details lead straight
+// to the documents.
+const STEP_AFTER_DETAILS: Step = DESKTOP ? "documents" : "access";
+const STEP_BEFORE_DOCUMENTS: Step = DESKTOP ? "details" : "access";
 
 interface Props {
     open: boolean;
@@ -49,9 +56,7 @@ interface Props {
 
 /** Collects project details, pending access choices, and documents before creating the project. */
 export function NewProjectModal({ open, onClose, onCreated }: Props) {
-    const [step, setStep] = useState<"details" | "access" | "documents">(
-        "details",
-    );
+    const [step, setStep] = useState<Step>("details");
     const [name, setName] = useState("");
     const [cmNumber, setCmNumber] = useState("");
     const [practice, setPractice] = useState("");
@@ -172,7 +177,7 @@ export function NewProjectModal({ open, onClose, onCreated }: Props) {
         e.preventDefault();
         if (!name.trim()) return;
         if (step === "details") {
-            setStep("access");
+            setStep(STEP_AFTER_DETAILS);
             return;
         }
         if (step === "access") {
@@ -507,7 +512,7 @@ export function NewProjectModal({ open, onClose, onCreated }: Props) {
                 step === "documents"
                     ? {
                           label: "Back",
-                          onClick: () => setStep("access"),
+                          onClick: () => setStep(STEP_BEFORE_DOCUMENTS),
                           // Back stays open once the project exists: a retry
                           // persists a changed memory choice before anything
                           // else, so the details step still describes
@@ -534,7 +539,7 @@ export function NewProjectModal({ open, onClose, onCreated }: Props) {
                     ? {
                           label: "Next",
                           type: "button",
-                          onClick: () => setStep("access"),
+                          onClick: () => setStep(STEP_AFTER_DETAILS),
                           disabled: !name.trim() || loading,
                       }
                     : step === "access"

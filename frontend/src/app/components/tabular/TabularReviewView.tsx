@@ -59,7 +59,8 @@ import type {
 import { AddColumnModal } from "./AddColumnModal";
 import { TRSkillModal } from "./TRSkillModal";
 import { AddDocumentsModal } from "../modals/AddDocumentsModal";
-import { AccessModal } from "../modals/AccessModal";
+import { AccessModal } from "@/app/components/sharing";
+import { DESKTOP } from "@/app/lib/target";
 import { PermissionDeniedPopup } from "../popups/PermissionDeniedPopup";
 import { ApiKeyMissingPopup } from "../popups/ApiKeyMissingPopup";
 import { ConfirmPopup } from "../popups/ConfirmPopup";
@@ -526,7 +527,8 @@ export function TRView({ reviewId, projectId }: Props) {
     >(null);
     const deniedContacts = project?.admin_contacts ?? reviewContacts;
     useEffect(() => {
-        if (!ownerOnlyAction || project || reviewContacts) return;
+        // The desktop app has nobody else to name.
+        if (DESKTOP || !ownerOnlyAction || project || reviewContacts) return;
         let cancelled = false;
         getTabularReviewPeople(reviewId)
             .then((people) => {
@@ -1800,7 +1802,7 @@ export function TRView({ reviewId, projectId }: Props) {
                             // Who has the review, a click away as on a
                             // playbook. A review in a project has the
                             // project's access instead.
-                            !projectId && {
+                            !DESKTOP && !projectId && {
                                 onClick: () => setAccessModalOpen(true),
                                 disabled: loading,
                                 title: "Access",
@@ -2253,7 +2255,7 @@ export function TRView({ reviewId, projectId }: Props) {
             />
 
             <AccessModal
-                open={accessModalOpen}
+                open={!DESKTOP && accessModalOpen}
                 onClose={() => setAccessModalOpen(false)}
                 resource={review}
                 fetchAccess={getTabularReviewPeople}

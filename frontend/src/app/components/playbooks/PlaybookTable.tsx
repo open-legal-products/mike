@@ -14,11 +14,12 @@ import {
 } from "lucide-react";
 import { RowActions } from "@/app/components/shared/RowActions";
 import { DropdownItem, PillButtonUI } from "@mike/ui";
-import { AccessScopeLabel } from "@/app/components/shared/AccessScopeLabel";
 import {
+  AccessScopeLabel,
   CreatorLabel,
   CreatorLabelSkeleton,
-} from "@/app/components/shared/CreatorLabel";
+} from "@/app/components/sharing";
+import { DESKTOP } from "@/app/lib/target";
 import {
   SkeletonLine,
   TABLE_CHECKBOX_CLASS,
@@ -172,7 +173,15 @@ export function PlaybookActionItems({
               run: () => onDetails(playbook.id),
             },
             { label: "Run", icon: Play, run: () => onRun(playbook.id) },
-            { label: "People", icon: Users, run: () => onPeople(playbook) },
+            ...(DESKTOP
+              ? []
+              : [
+                  {
+                    label: "People",
+                    icon: Users,
+                    run: () => onPeople(playbook),
+                  },
+                ]),
             {
               label: "Delete",
               icon: Trash2,
@@ -381,38 +390,42 @@ export function PlaybookTable({
               />
               Name
             </TableHeaderCell>
-            <TableHeaderCell
-              role="columnheader"
-              className={`${CREATOR_COLUMN} gap-1`}
-            >
-              <span>Creator</span>
-              {showFilters && (
-                <TableFilters
-                  label="Filter by creator"
-                  value={active.creator}
-                  allLabel="All Creators"
-                  widthClassName="w-48"
-                  options={options.creator}
-                  onChange={(value) => changeFilter("creator", value)}
-                />
-              )}
-            </TableHeaderCell>
-            <TableHeaderCell
-              role="columnheader"
-              className={`${ACCESS_COLUMN} gap-1`}
-            >
-              <span>Access</span>
-              {showFilters && (
-                <TableFilters
-                  label="Filter by access"
-                  value={active.access}
-                  allLabel="All Access"
-                  widthClassName="w-40"
-                  options={ACCESS_FILTER_OPTIONS}
-                  onChange={(value) => changeFilter("access", value)}
-                />
-              )}
-            </TableHeaderCell>
+            {DESKTOP ? null : (
+              <>
+                <TableHeaderCell
+                  role="columnheader"
+                  className={`${CREATOR_COLUMN} gap-1`}
+                >
+                  <span>Creator</span>
+                  {showFilters && (
+                    <TableFilters
+                      label="Filter by creator"
+                      value={active.creator}
+                      allLabel="All Creators"
+                      widthClassName="w-48"
+                      options={options.creator}
+                      onChange={(value) => changeFilter("creator", value)}
+                    />
+                  )}
+                </TableHeaderCell>
+                <TableHeaderCell
+                  role="columnheader"
+                  className={`${ACCESS_COLUMN} gap-1`}
+                >
+                  <span>Access</span>
+                  {showFilters && (
+                    <TableFilters
+                      label="Filter by access"
+                      value={active.access}
+                      allLabel="All Access"
+                      widthClassName="w-40"
+                      options={ACCESS_FILTER_OPTIONS}
+                      onChange={(value) => changeFilter("access", value)}
+                    />
+                  )}
+                </TableHeaderCell>
+              </>
+            )}
             <TableHeaderCell
               role="columnheader"
               className={`${TYPE_COLUMN} gap-1`}
@@ -485,12 +498,16 @@ export function PlaybookTable({
                   <span className="mr-3 h-2.5 w-2.5 shrink-0 rounded bg-gray-200 animate-pulse" />
                   <SkeletonLine className="w-44" />
                 </TableCell>
-                <TableCell role="cell" className={CREATOR_COLUMN}>
-                  <CreatorLabelSkeleton className="w-16" />
-                </TableCell>
-                <TableCell role="cell" className={ACCESS_COLUMN}>
-                  <SkeletonLine className="w-14" />
-                </TableCell>
+                {DESKTOP ? null : (
+                  <>
+                    <TableCell role="cell" className={CREATOR_COLUMN}>
+                      <CreatorLabelSkeleton className="w-16" />
+                    </TableCell>
+                    <TableCell role="cell" className={ACCESS_COLUMN}>
+                      <SkeletonLine className="w-14" />
+                    </TableCell>
+                  </>
+                )}
                 <TableCell role="cell" className={TYPE_COLUMN}>
                   <SkeletonLine className="w-16" />
                 </TableCell>
@@ -616,12 +633,16 @@ export function PlaybookTable({
                       Compiling…
                     </span>
                   </TableCell>
-                  <TableCell role="cell" className={CREATOR_COLUMN}>
-                    <SkeletonLine className="w-16" />
-                  </TableCell>
-                  <TableCell role="cell" className={ACCESS_COLUMN}>
-                    <SkeletonLine className="w-14" />
-                  </TableCell>
+                  {DESKTOP ? null : (
+                    <>
+                      <TableCell role="cell" className={CREATOR_COLUMN}>
+                        <SkeletonLine className="w-16" />
+                      </TableCell>
+                      <TableCell role="cell" className={ACCESS_COLUMN}>
+                        <SkeletonLine className="w-14" />
+                      </TableCell>
+                    </>
+                  )}
                   <TableCell role="cell" className={TYPE_COLUMN}>
                     <SkeletonLine className="w-16" />
                   </TableCell>
@@ -714,23 +735,27 @@ export function PlaybookTable({
                     </span>
                   )}
                 </TableCell>
-                <TableCell role="cell" className={CREATOR_COLUMN}>
-                  <CreatorLabel
-                    label={creatorLabel(playbook)}
-                    photo={playbook.creatorPhoto}
-                    name={playbook.creatorName}
-                  />
-                </TableCell>
-                <TableCell role="cell" className={ACCESS_COLUMN}>
-                  <AccessScopeLabel
-                    scope={accessScope(playbook)}
-                    directGrantCount={
-                      playbook.canManageAccess
-                        ? playbook.sharedWith.length
-                        : undefined
-                    }
-                  />
-                </TableCell>
+                {DESKTOP ? null : (
+                  <>
+                    <TableCell role="cell" className={CREATOR_COLUMN}>
+                      <CreatorLabel
+                        label={creatorLabel(playbook)}
+                        photo={playbook.creatorPhoto}
+                        name={playbook.creatorName}
+                      />
+                    </TableCell>
+                    <TableCell role="cell" className={ACCESS_COLUMN}>
+                      <AccessScopeLabel
+                        scope={accessScope(playbook)}
+                        directGrantCount={
+                          playbook.canManageAccess
+                            ? playbook.sharedWith.length
+                            : undefined
+                        }
+                      />
+                    </TableCell>
+                  </>
+                )}
                 <TableCell
                   role="cell"
                   className={`${TYPE_COLUMN} ${DETAIL_TEXT}`}
