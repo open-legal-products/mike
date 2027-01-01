@@ -46,6 +46,28 @@ describe("createLocalChanges", () => {
         expect(local.apply(later)).toBe(later);
     });
 
+    it("keeps only the fields the screen changed, and the read's word on the rest", () => {
+        type Row = { id: string; name: string; count?: number };
+        const local = createLocalChanges<Row>();
+        const shown: Row[] = [{ id: "a", name: "a", count: 1 }];
+        local.readBegins();
+        // Saved here: a new name. The count is as the screen last knew it.
+        const renamed = [{ ...shown[0], name: "Renamed" }];
+        local.track(shown, renamed);
+        // A copy with nothing different is no change at all.
+        local.track(renamed, [{ ...renamed[0] }]);
+        // The read knows of a document added elsewhere.
+        expect(local.apply([{ id: "a", name: "a", count: 2 }])).toEqual([
+            { id: "a", name: "Renamed", count: 2 },
+        ]);
+
+        // A second change before the read lands is kept with the first.
+        local.track(renamed, [{ id: "a", name: "Renamed" }]);
+        expect(local.apply([{ id: "a", name: "a", count: 2 }])).toEqual([
+            { id: "a", name: "Renamed", count: undefined },
+        ]);
+    });
+
     it("forgets a change to a row the screen then takes out", () => {
         const local = createLocalChanges<{ id: string; name: string }>();
         const shown = rows("a", "b");
