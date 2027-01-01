@@ -48,7 +48,7 @@ export function exportsRoot(): string {
   return path.join(mikeFolder()!, EXPORTS_FOLDER);
 }
 
-export { safeName, freeName, nameKey } from "../../lib/localFileNames";
+export { safeName, freeName, freeNameAmong, nameKey } from "../../lib/localFileNames";
 
 /** Files Mike never shows: hidden ones, and what other programs leave while they save. */
 export function isLeftOut(name: string): boolean {

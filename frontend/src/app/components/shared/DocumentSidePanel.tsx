@@ -34,6 +34,7 @@ import {
     ADD_WORD_LOWER,
     ADDED_WORD,
     ADDED_WORD_LOWER,
+    EARLIER_VERSIONS_DELETED,
     moveDocumentsToTrashQuestion,
     moveToTrashLabels,
 } from "@/app/lib/documentWording";
@@ -1136,7 +1137,7 @@ export function DocumentSidePanel({
                 message={
                     trashes
                         ? versions.length > 1
-                            ? "Its earlier versions are deleted."
+                            ? EARLIER_VERSIONS_DELETED.document
                             : undefined
                         : `${selectedFilename} has ${versions.length} versions. Deleting this document will delete all of its versions.`
                 }

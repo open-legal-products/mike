@@ -64,6 +64,7 @@ import {
     ADD_WORD_LOWER,
     ADDED_WORD_LOWER,
     ADDING_WORD,
+    EARLIER_VERSIONS_DELETED,
     moveDocumentsToTrashQuestion,
     moveFolderToTrashQuestion,
     moveItemsToTrashQuestion,
@@ -4401,6 +4402,26 @@ export function DocTable({
             : onlySelectedFolder
               ? moveFolderToTrashQuestion(onlySelectedFolder.name)
               : moveItemsToTrashQuestion(selectedDeleteSummary);
+    // The Trash keeps the files, not the earlier versions Mike holds of
+    // them. Said where there are some to lose; what is in a folder is not
+    // all loaded, so a folder is taken to have some.
+    const selectedDocsWithEarlierVersions = selectedStandaloneDocIds.filter((id) => {
+        const doc = docById.get(id);
+        return (
+            !!doc &&
+            (versionsByDocId.get(id)?.versions.length ?? currentVersionNumber(doc) ?? 1) > 1
+        );
+    }).length;
+    const trashSelectionWarning =
+        selectedFolderIds.size > 0
+            ? onlySelectedFolder
+                ? EARLIER_VERSIONS_DELETED.folder
+                : EARLIER_VERSIONS_DELETED.folders
+            : selectedDocsWithEarlierVersions === 0
+              ? undefined
+              : selectedStandaloneDocIds.length === 1
+                ? EARLIER_VERSIONS_DELETED.document
+                : EARLIER_VERSIONS_DELETED.documents;
 
     return (
         <div
@@ -4470,9 +4491,7 @@ export function DocTable({
                 open={confirmDeleteAllOpen && !!selectionActions}
                 title={localFiles ? trashSelectionQuestion : "Delete selected items?"}
                 message={localFiles ? (
-                    selectedFolderIds.size > 0 && !onlySelectedFolder ? (
-                        "The documents in the folders go with them."
-                    ) : undefined
+                    trashSelectionWarning
                 ) : (
                     <div className="space-y-2">
                         <p>
@@ -4524,7 +4543,7 @@ export function DocTable({
                 message={
                     localFiles
                         ? pendingDeleteDocVersionCount > 1
-                            ? "Its earlier versions are deleted."
+                            ? EARLIER_VERSIONS_DELETED.document
                             : undefined
                         : pendingDeleteDocMessage
                 }
@@ -4554,7 +4573,7 @@ export function DocTable({
                         ? moveFolderToTrashQuestion(pendingDeleteFolder.folder.name)
                         : "Delete folder?"
                 }
-                message={localFiles ? undefined : pendingDeleteFolderMessage}
+                message={localFiles ? EARLIER_VERSIONS_DELETED.folder : pendingDeleteFolderMessage}
                 confirmLabel={localFiles ? trashLabels.confirm : "Delete"}
                 confirmLoadingLabel={localFiles ? trashLabels.loading : undefined}
                 confirmCompleteLabel={localFiles ? trashLabels.complete : undefined}

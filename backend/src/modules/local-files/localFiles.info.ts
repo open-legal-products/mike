@@ -26,20 +26,39 @@ export function getLocalFolders(): LocalFolders | null {
   return { folder, library: libraryRoot(), projects: projectsRoot(), exports: exportsRoot() };
 }
 
-/** Where a document's file is on this computer, if it is a file in a folder. */
+/**
+ * Where a document's file is on this computer, if it is a file in a folder,
+ * and whether that file is the document as it now stands. It is not when the
+ * document's current version was made in Mike and is not the file: the file
+ * then holds what the document was before.
+ */
 export async function getDocumentPath(
   db: Db,
   args: { userId: string; documentId: string },
-): Promise<ServiceResult<{ path: string | null }>> {
+): Promise<ServiceResult<{ path: string | null; current: boolean }>> {
   const { data } = await db
     .from("documents")
-    .select("id, local_path")
+    .select("id, local_path, local_storage_key, current_version_id")
     .eq("id", args.documentId)
     .eq("user_id", args.userId)
     .maybeSingle();
   if (!data) return failure("not_found", "Document not found");
+  const document = data as {
+    local_path?: string | null;
+    local_storage_key?: string | null;
+    current_version_id?: string | null;
+  };
   // A document Mike keeps itself, a template for instance, has no file here.
-  return ok({ path: (data as { local_path?: string | null }).local_path ?? null });
+  const file = document.local_path ?? null;
+  if (!file || !document.current_version_id) return ok({ path: file, current: false });
+  const { data: version } = await db
+    .from("document_versions")
+    .select("id, storage_path")
+    .eq("id", document.current_version_id)
+    .eq("document_id", args.documentId)
+    .maybeSingle();
+  const key = (version as { storage_path?: string | null } | null)?.storage_path ?? null;
+  return ok({ path: file, current: !!key && key === document.local_storage_key });
 }
 
 /** Where a folder of the Library, or of a project, is on this computer. */

@@ -4,13 +4,14 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  moveFile,
   reconcileFolder,
   type DocumentRow,
   type FilePlace,
   type FolderRow,
   type Store,
 } from "./localFiles.reconcile";
-import { fileStamp, hashFile } from "./localFiles.scan";
+import { fileStamp, foldsCase, hashFile } from "./localFiles.scan";
 
 /**
  * The app's side, held in memory. Bytes of a document that is only in the
@@ -264,6 +265,78 @@ describe("what is on disk shows in the app", () => {
     await fs.mkdir(root, { recursive: true });
   });
 
+  // A folder Mike may not read (no permission, a disk that answered with an
+  // error) says nothing of what is in it. Its documents were not seen, which
+  // is not the same as their files being gone.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "keeps the documents of a folder it cannot read",
+    async () => {
+      await write("Open.pdf", "open");
+      await write("Locked/Deed.pdf", "deed");
+      await pass();
+      const locked = path.join(root, "Locked");
+
+      for (const mode of [0o000, 0o600, 0o100]) {
+        await fs.chmod(locked, mode);
+        try {
+          await pass();
+          const later = await pass(5000);
+          expect(later.removed).toBe(0);
+          expect(later.again).toBe(false);
+          expect(store.names()).toEqual(["Deed.pdf", "Open.pdf"]);
+          expect(store.folderRows.map((row) => row.name)).toEqual(["Locked"]);
+        } finally {
+          await fs.chmod(locked, 0o755);
+        }
+      }
+
+      // Readable again, and really deleted: now it goes.
+      await fs.rm(path.join(locked, "Deed.pdf"));
+      await pass();
+      expect((await pass(5000)).removed).toBe(1);
+      expect(store.names()).toEqual(["Open.pdf"]);
+    },
+  );
+
+  it("lists a file once when a link in the folder leads to it as well", async () => {
+    await write("Actual/A.pdf", "a");
+    await write("B.pdf", "b");
+    await fs.symlink(path.join(root, "Actual"), path.join(root, "Alias"), "dir");
+    await fs.symlink(path.join(root, "B.pdf"), path.join(root, "B again.pdf"), "file");
+
+    await pass();
+    await pass();
+
+    expect(store.names()).toEqual(["A.pdf", "B.pdf"]);
+    expect(store.folderRows.map((row) => row.name)).toEqual(["Actual"]);
+  });
+
+  it("takes two names that differ only in capitals for two files where the disk does", async () => {
+    await write("Lease.pdf", "one");
+    await write("lease.pdf", "two, and longer");
+    const one = (await fs.readdir(root)).length === 1;
+    expect(await foldsCase(root)).toBe(one);
+    if (one) return; // A Mac's or Windows' usual disk: there is one file.
+
+    await pass();
+    expect(store.names()).toEqual(["Lease.pdf", "lease.pdf"]);
+    expect(new Set(store.documentRows.map((row) => row.sha256)).size).toBe(2);
+
+    await fs.rm(path.join(root, "lease.pdf"));
+    await pass();
+    await pass(5000);
+    expect(store.names()).toEqual(["Lease.pdf"]);
+  });
+
+  it("says when a folder was made or removed on disk and nothing else changed", async () => {
+    await fs.mkdir(path.join(root, "Empty"));
+    expect((await pass()).folders).toBe(1);
+    expect((await pass()).folders).toBe(0);
+    await fs.rmdir(path.join(root, "Empty"));
+    expect((await pass()).folders).toBe(1);
+    expect(store.folderRows).toEqual([]);
+  });
+
   it("never renames a file for a character Mike itself would not use", async () => {
     await write('Smith "final" draft?.docx', "odd name");
     await write("Board: minutes/Minutes.pdf", "minutes");
@@ -327,6 +400,54 @@ describe("what is done in the app shows on disk", () => {
     expect(await tree()).toEqual(["Lease - 12 High Street.docx"]);
     expect(store.documentRows).toHaveLength(1);
     expect((await pass()).moved).toBe(0);
+  });
+
+  // Edited in Word and renamed in Mike before Mike looked again: both happen.
+  it("reads a file that was edited on disk and renamed in the app in one go", async () => {
+    const file = await write("Lease.docx", "the lease");
+    await pass();
+    const id = store.documentRows[0].id;
+    await fs.writeFile(file, "the lease, with a longer second clause");
+    await fs.utimes(file, new Date(), new Date(Date.now() + 5000));
+    store.documentRows[0].filename = "Lease - signed.docx";
+
+    const result = await pass();
+
+    expect(result).toMatchObject({ moved: 1, changed: 1 });
+    const row = store.documentRows[0];
+    expect(row.id).toBe(id);
+    expect(row.localPath).toBe(path.join(root, "Lease - signed.docx"));
+    expect(row.sha256).toBe(await hashFile(row.localPath!));
+    expect(await pass()).toMatchObject({ moved: 0, changed: 0 });
+  });
+
+  // The name was free when it was chosen; another program took it since.
+  it("does not replace a file that has taken the name a move was going to", async () => {
+    const from = await write("A.pdf", "a");
+    const taken = await write("B.pdf", "someone else's");
+
+    await expect(moveFile(from, taken)).rejects.toThrow();
+
+    expect(await fs.readFile(taken, "utf8")).toBe("someone else's");
+    expect(await fs.readFile(from, "utf8")).toBe("a");
+    await moveFile(from, path.join(root, "C.pdf"));
+    expect(await tree()).toEqual(["B.pdf", "C.pdf"]);
+  });
+
+  // A folder renamed to a name that something else has is numbered, once.
+  it("leaves a folder alone once it has been given a numbered name", async () => {
+    await write("Drafts/A.docx", "a");
+    await write("Final/B.docx", "b");
+    await pass();
+    store.folderRows.find((row) => row.name === "Drafts")!.name = "Final";
+
+    await pass();
+    expect(await tree()).toEqual(["Final (2)/", "Final (2)/A.docx", "Final/", "Final/B.docx"]);
+    await pass();
+    await pass();
+
+    expect(await tree()).toEqual(["Final (2)/", "Final (2)/A.docx", "Final/", "Final/B.docx"]);
+    expect(store.documentRows).toHaveLength(2);
   });
 
   it("moves the file when the document is moved to another folder", async () => {

@@ -27,8 +27,8 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import { documentTypeOf, freeName, nameKey, safeName } from "./localFiles.paths";
-import { fileStamp, hashFile, isDirectory, scanFolder, type ScannedFile } from "./localFiles.scan";
+import { documentTypeOf, freeName, freeNameAmong, nameKey, safeName } from "./localFiles.paths";
+import { foldsCase, hashFile, isDirectory, presence, scanFolder, type ScannedFile } from "./localFiles.scan";
 
 export type FolderRow = {
   id: string;
@@ -96,11 +96,11 @@ export type ReconcileResult = {
   moved: number;
   removed: number;
   placed: number;
+  /** Folders found on disk, or gone from it. */
+  folders: number;
   /** Something is still waiting out its grace period: look again soon. */
   again: boolean;
 };
-
-const key = (file: string) => nameKey(path.resolve(file));
 
 export async function reconcileFolder(
   root: string,
@@ -114,12 +114,21 @@ export async function reconcileFolder(
     moved: 0,
     removed: 0,
     placed: 0,
+    folders: 0,
     again: false,
   };
   if (!(await isDirectory(root))) {
     result.rootMissing = true;
     return result;
   }
+
+  // Two paths are one file when the disk says so: "A.pdf" and "a.pdf" are
+  // one file on most Mac and Windows disks, and two on a disk that tells
+  // capitals apart. (Choosing a free name stays careful either way: a name
+  // is never made that differs from another only in its capitals.)
+  const folds = await foldsCase(root);
+  const key = (file: string) =>
+    folds ? nameKey(path.resolve(file)) : path.resolve(file).normalize("NFC");
 
   const folders = await store.folders();
   const documents = await store.documents();
@@ -168,10 +177,18 @@ export async function reconcileFolder(
     if (!(await isDirectory(folder.localPath))) continue; // Changed on disk; settled below.
 
     // Renamed or moved in the app: do the same to the folder on disk.
-    const names = await takenIn(parent);
-    const name = freeName(path.basename(expected), (candidate) => names.has(nameKey(candidate)));
-    const target = path.join(parent, name);
     const from = folder.localPath;
+    // Its own name is not in its way. Without this a folder that was given
+    // "Final (2)" because "Final" is taken would be renamed again on every
+    // pass, to "Final (3)" and back.
+    const beside = key(path.dirname(from)) === key(parent);
+    const name = freeNameAmong(
+      path.basename(expected),
+      await fs.readdir(parent).catch(() => [] as string[]),
+      beside ? path.basename(from) : null,
+    );
+    const target = path.join(parent, name);
+    if (key(target) === key(from)) continue;
     try {
       await fs.rename(from, target);
     } catch {
@@ -216,6 +233,7 @@ export async function reconcileFolder(
     const parentId = folderIdFor(path.dirname(dir));
     if (parentId === undefined) continue;
     const created = await store.createFolder({ name: path.basename(dir), parentId, localPath: dir });
+    result.folders += 1;
     folders.push(created);
     folderById.set(created.id, created);
     folderByPath.set(key(dir), created);
@@ -225,6 +243,9 @@ export async function reconcileFolder(
   for (const file of scan.files) onDisk.set(key(file.path), file);
   const claimed = new Set<string>();
   const lost: DocumentRow[] = [];
+  // Not seen is not the same as gone: a folder that could not be read says
+  // nothing of what is in it, and its documents stay as they are.
+  const unread = (file: string) => scan.unread.some((place) => isUnder(file, place));
 
   // ---- Documents the app already has on disk --------------------------------
 
@@ -232,7 +253,7 @@ export async function reconcileFolder(
     if (!document.localPath) continue;
     let file = onDisk.get(key(document.localPath));
     if (!file) {
-      lost.push(document);
+      if (!unread(document.localPath)) lost.push(document);
       continue;
     }
     claimed.add(key(file.path));
@@ -252,21 +273,21 @@ export async function reconcileFolder(
       const target = path.join(path.dirname(wanted), name);
       try {
         await fs.mkdir(path.dirname(target), { recursive: true });
-        await fs.rename(file.path, target);
-        const stamp = (await fileStamp(target)) ?? file;
-        file = { ...file, path: target, dir: path.dirname(target), name, ...stamp };
+        await moveFile(file.path, target);
+        file = { ...file, path: target, dir: path.dirname(target), name };
         claimed.add(key(target));
+        // Recorded under the size and time the app already held. If the file
+        // was edited on disk as well, before this pass, the check below still
+        // sees that it differs and reads what it now says.
         await store.moveDocument(document, {
           localPath: target,
-          size: file.size,
-          mtimeMs: file.mtimeMs,
+          size: document.size ?? file.size,
+          mtimeMs: document.mtimeMs ?? file.mtimeMs,
           folderId: document.folderId,
           filename: name,
         });
         document.localPath = target;
         document.filename = name;
-        document.size = file.size;
-        document.mtimeMs = file.mtimeMs;
         result.moved += 1;
       } catch {
         // Left where it is; tried again on the next pass.
@@ -346,9 +367,15 @@ export async function reconcileFolder(
     if (found.has(document.id)) continue;
     // Look once more: the scan may have run in the instant a program was
     // swapping its saved file into place.
-    if (await fileStamp(document.localPath!)) {
+    const there = await presence(document.localPath!);
+    if (there === "file") {
       options.missing.delete(document.id);
       result.again = true;
+      continue;
+    }
+    // The disk could not be asked. That is no reason to remove anything.
+    if (there === "unknown") {
+      options.missing.delete(document.id);
       continue;
     }
     const since = options.missing.get(document.id);
@@ -391,9 +418,12 @@ export async function reconcileFolder(
   );
   const parents = new Set(folders.map((folder) => folder.parentId).filter(Boolean) as string[]);
   for (const folder of [...folders].sort((a, b) => depthOf(b) - depthOf(a))) {
-    if (!folder.localPath || (await isDirectory(folder.localPath))) continue;
+    if (!folder.localPath) continue;
+    const there = await presence(folder.localPath);
+    if (there === "folder" || there === "unknown") continue;
     if (remaining.has(folder.id) || parents.has(folder.id)) continue;
     await store.deleteFolder(folder.id);
+    result.folders += 1;
     // Its own parent may now be empty too.
     if (folder.parentId && !folders.some((other) => other.id !== folder.id && other.parentId === folder.parentId)) {
       parents.delete(folder.parentId);
@@ -402,6 +432,35 @@ export async function reconcileFolder(
   }
 
   return result;
+}
+
+/**
+ * Move a file to a name that was free when it was chosen, and never onto
+ * another file. A plain rename replaces whatever has taken the name since,
+ * without a word, so the new name is made first, which fails if it is taken,
+ * and the old one is removed after.
+ */
+export async function moveFile(from: string, to: string): Promise<void> {
+  // Not on Windows: a file open in another program can be given a second
+  // name there but not lose its first, which would leave it with both.
+  if (process.platform !== "win32") {
+    let named = false;
+    try {
+      await fs.link(from, to);
+      named = true;
+      await fs.unlink(from);
+      return;
+    } catch (error) {
+      if (named) {
+        await fs.unlink(to).catch(() => {});
+        throw error;
+      }
+      if ((error as NodeJS.ErrnoException)?.code === "EEXIST") throw error;
+      // A disk that gives a file one name only (FAT, some network shares).
+    }
+  }
+  if ((await presence(to)) !== "gone") throw new Error("local files: the name is taken");
+  await fs.rename(from, to);
 }
 
 function isUnder(child: string, parent: string): boolean {

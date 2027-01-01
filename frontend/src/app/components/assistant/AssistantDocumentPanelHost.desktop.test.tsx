@@ -89,6 +89,42 @@ describe("AssistantDocumentPanelHost in the desktop app", () => {
         await waitFor(() => expect(setTabs).toHaveBeenCalled());
     });
 
+    // The file can be put back from the Trash. The earlier versions Mike
+    // kept of it cannot, and the question says so when there are any.
+    it("says that the document's earlier versions are deleted, when it has some", async () => {
+        const user = userEvent.setup();
+        getDocument.mockResolvedValue({
+            id: "doc-1",
+            project_id: "p1",
+            can_delete: true,
+            active_version_number: 3,
+        });
+        renderHost();
+        await user.click(screen.getByRole("button", { name: "Delete file" }));
+
+        const dialog = await screen.findByRole("dialog", {
+            name: "Move Lease.pdf to the Trash?",
+        });
+        expect(within(dialog).getByText("Its earlier versions are deleted.")).toBeVisible();
+    });
+
+    it("says nothing of versions for a document that has only the one", async () => {
+        const user = userEvent.setup();
+        getDocument.mockResolvedValue({
+            id: "doc-1",
+            project_id: "p1",
+            can_delete: true,
+            latest_version_number: 1,
+        });
+        renderHost();
+        await user.click(screen.getByRole("button", { name: "Delete file" }));
+
+        const dialog = await screen.findByRole("dialog", {
+            name: "Move Lease.pdf to the Trash?",
+        });
+        expect(within(dialog).queryByText(/earlier versions/)).toBeNull();
+    });
+
     it("keeps the plain question for a template, which is not a file in the folder", async () => {
         const user = userEvent.setup();
         getDocument.mockResolvedValue({

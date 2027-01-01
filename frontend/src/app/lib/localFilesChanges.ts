@@ -22,6 +22,9 @@ const listeners = new Map<string, Set<Listener>>();
 let seen: LocalFilesRevisions | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
 let asking = false;
+// An answer was asked for and did not come, before any had. Whatever
+// changed on disk since then was never told to anyone.
+let missed = false;
 
 const keyOf = (scope: LocalFilesScope) => (scope === "library" ? "library" : `project:${scope.project}`);
 
@@ -36,15 +39,20 @@ async function check() {
         const now = await getLocalFilesRevisions();
         const before = seen;
         seen = now;
-        // The first answer is only where things stand; lists were just loaded.
-        if (!before) return;
+        // The first answer is only where things stand; lists were just
+        // loaded. Unless it is late: then the lists are older than it is,
+        // and there is nothing to compare it with, so every list asks again.
+        const late = !before && missed;
+        missed = false;
+        if (!before && !late) return;
         for (const [key, set] of listeners) {
-            if (revisionOf(before, key) === revisionOf(now, key)) continue;
+            if (before && revisionOf(before, key) === revisionOf(now, key)) continue;
             for (const listener of [...set]) listener();
         }
     } catch {
         // Nobody asked for this check and nothing the person did fails with
         // it: the next tick asks again.
+        if (!seen) missed = true;
     } finally {
         asking = false;
     }

@@ -8,6 +8,7 @@ import {
     locateProjectFolder,
 } from "@/app/lib/mikeApi";
 import { chooseDesktopFolder, openDesktopFolder } from "@/app/lib/desktopFiles";
+import { clearToasts, getSnapshot } from "@mike/client";
 import { ProjectWorkspaceProvider } from "./ProjectWorkspace";
 
 // The desktop app (frontend/desktopBuild.ts): a project is a folder on the
@@ -234,6 +235,23 @@ describe("ProjectWorkspace in the desktop app", () => {
         expect(openDesktopFolder).toHaveBeenCalledExactlyOnceWith({
             project: "p1",
         });
+    });
+
+    // The window could not be asked at all: said, so that the button never
+    // does nothing.
+    it("says so when the window cannot be asked to open the folder", async () => {
+        clearToasts();
+        vi.mocked(openDesktopFolder).mockRejectedValue(new Error("no window"));
+        const user = renderProject();
+
+        await user.click(await screen.findByRole("button", { name: "Show folder" }));
+
+        await waitFor(() =>
+            expect(JSON.stringify(getSnapshot())).toContain(
+                "This project's folder could not be opened.",
+            ),
+        );
+        clearToasts();
     });
 
     it("looks for the folder again when it could not be opened", async () => {

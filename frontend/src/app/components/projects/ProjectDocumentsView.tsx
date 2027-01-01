@@ -7,6 +7,7 @@ import {
     useCallback,
     useEffect,
     useMemo,
+    useRef,
     useState,
 } from "react";
 import { useRouter } from "next/navigation";
@@ -172,8 +173,21 @@ export function ProjectDocumentsView({ projectId, folderId = null }: Props) {
         [setProject],
     );
 
+    // The provider these setters write to outlives this project's page, and
+    // two reloads can be under way at once. Only the latest answer for the
+    // project on screen is written: an older one, or one for a project that
+    // has been left, is dropped.
+    const refreshAsked = useRef(0);
+    useEffect(
+        () => () => {
+            refreshAsked.current += 1;
+        },
+        [projectId],
+    );
     const refreshCollection = useCallback(async () => {
+        const asked = ++refreshAsked.current;
         const updated = await getProject(projectId);
+        if (asked !== refreshAsked.current) return;
         setProject(updated);
         setFolders(updated.folders ?? []);
     }, [projectId, setFolders, setProject]);

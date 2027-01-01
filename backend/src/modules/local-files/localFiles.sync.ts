@@ -24,6 +24,7 @@ import { type Db } from "../../lib/supabase";
 import {
   exportsRoot,
   freeName,
+  freeNameAmong,
   isInside,
   libraryRoot,
   localFilesEnabled,
@@ -118,7 +119,7 @@ async function listProjects(db: Db, userId: string): Promise<ProjectRow[]> {
  * keep that folder's name in step with the project's. A folder the person
  * chose themselves is never renamed.
  */
-async function settleProjectFolders(db: Db, projects: ProjectRow[]): Promise<void> {
+export async function settleProjectFolders(db: Db, projects: ProjectRow[]): Promise<void> {
   const base = projectsRoot();
   for (const project of projects) {
     if (!project.local_folder) {
@@ -143,16 +144,38 @@ async function settleProjectFolders(db: Db, projects: ProjectRow[]): Promise<voi
     const wanted = safeName(project.name, "Untitled project");
     if (nameKey(safeName(path.basename(project.local_folder))) === nameKey(wanted)) continue;
     if (!(await isDirectory(project.local_folder))) continue;
-    const taken = new Set((await fs.readdir(base)).map(nameKey));
-    const name = freeName(wanted, (candidate) => taken.has(nameKey(candidate)));
+    // Its own name is not in its way. Without this the second of two
+    // projects called "Lease", whose folder is "Lease (2)", would be renamed
+    // on every pass, to "Lease (3)" and back.
+    const name = freeNameAmong(wanted, await fs.readdir(base), path.basename(project.local_folder));
     const target = path.join(base, name);
+    if (nameKey(target) === nameKey(project.local_folder)) continue;
+    const from = project.local_folder;
     try {
-      await fs.rename(project.local_folder, target);
+      await fs.rename(from, target);
     } catch {
       continue; // In use; the next pass tries again.
     }
-    await rebase(db, { kind: "project", projectId: project.id }, project.local_folder, target);
+    // The project is told where its folder is before anything else, and by
+    // itself. If that cannot be recorded, nothing says the folder has a new
+    // name, so it gets its old one back and the next pass tries again.
+    const { error } = await db.from("projects").update({ local_folder: target }).eq("id", project.id);
+    if (error) {
+      reportError(new Error("local files: rename project folder failed", { cause: error }), {
+        tags: { operation: "local_files.rename_project" },
+        level: "error",
+      });
+      await fs.rename(target, from).catch(() => undefined);
+      continue;
+    }
     project.local_folder = target;
+    // From here the project reads the folder at its new place. Records that
+    // do not follow are found again there by the pass, by their contents.
+    try {
+      await rebase(db, { kind: "project", projectId: project.id }, from, target);
+    } catch (cause) {
+      reportError(cause, { tags: { operation: "local_files.rename_records" }, level: "error" });
+    }
   }
 }
 
@@ -169,34 +192,47 @@ async function rebase(
 ): Promise<void> {
   const moved = (previous: string) => path.join(to, path.relative(from, previous));
   const under = (value: string | null): value is string => Boolean(value) && isInside(value!, from);
+  // Every answer is checked: a row that was not read or not written stops
+  // this with what went wrong, and the caller says so. What was written
+  // stays written, and running this again writes the rest.
+  const checked = <T extends { error: unknown }>(step: string, result: T): T => {
+    if (result.error) throw new Error(`local files: ${step} failed`, { cause: result.error });
+    return result;
+  };
 
   const projects = db.from("projects").select("id, local_folder");
-  const { data: projectRows } = await (what.kind === "project"
-    ? projects.eq("id", what.projectId)
-    : projects.eq("user_id", what.userId));
+  const { data: projectRows } = checked(
+    "read project folders",
+    await (what.kind === "project" ? projects.eq("id", what.projectId) : projects.eq("user_id", what.userId)),
+  );
   for (const row of (projectRows ?? []) as { id: string; local_folder: string | null }[]) {
     if (under(row.local_folder)) {
-      await db.from("projects").update({ local_folder: moved(row.local_folder) }).eq("id", row.id);
+      checked(
+        "move project folder",
+        await db.from("projects").update({ local_folder: moved(row.local_folder) }).eq("id", row.id),
+      );
     }
   }
 
   for (const table of ["project_subfolders", "library_folders"] as const) {
     if (what.kind === "project" && table === "library_folders") continue;
     const query = db.from(table).select("id, local_path");
-    const { data } = await (what.kind === "project"
-      ? query.eq("project_id", what.projectId)
-      : query.eq("user_id", what.userId));
+    const { data } = checked(
+      "read folders",
+      await (what.kind === "project" ? query.eq("project_id", what.projectId) : query.eq("user_id", what.userId)),
+    );
     for (const row of (data ?? []) as { id: string; local_path: string | null }[]) {
       if (under(row.local_path)) {
-        await db.from(table).update({ local_path: moved(row.local_path) }).eq("id", row.id);
+        checked("move folder", await db.from(table).update({ local_path: moved(row.local_path) }).eq("id", row.id));
       }
     }
   }
 
   const documents = db.from("documents").select("id, local_path, local_storage_key");
-  const { data: documentRows } = await (what.kind === "project"
-    ? documents.eq("project_id", what.projectId)
-    : documents.eq("user_id", what.userId));
+  const { data: documentRows } = checked(
+    "read documents",
+    await (what.kind === "project" ? documents.eq("project_id", what.projectId) : documents.eq("user_id", what.userId)),
+  );
   for (const row of (documentRows ?? []) as {
     id: string;
     local_path: string | null;
@@ -205,7 +241,7 @@ async function rebase(
     if (!under(row.local_path)) continue;
     const next = moved(row.local_path);
     if (row.local_storage_key) await linkLocalFile(row.local_storage_key, next);
-    await db.from("documents").update({ local_path: next }).eq("id", row.id);
+    checked("move document", await db.from("documents").update({ local_path: next }).eq("id", row.id));
   }
 }
 
@@ -339,7 +375,7 @@ async function pass(current: State, options: { everything: boolean }): Promise<v
     root.again = result.again;
     if (
       result.rootMissing !== root.rootMissing ||
-      result.added + result.changed + result.moved + result.removed + result.placed > 0
+      result.added + result.changed + result.moved + result.removed + result.placed + result.folders > 0
     ) {
       revisions.set(root.id, (revisions.get(root.id) ?? 0) + 1);
     }
@@ -381,10 +417,18 @@ export async function syncLocalFiles(options: { everything?: boolean } = {}): Pr
   const current = state;
   if (!current) return;
   if (current.running) {
+    const running = current.running;
     current.queued = true;
     if (options.everything) current.appChanged = true;
-    await current.running;
-    if (state === current && current.queued && !current.running) return syncLocalFiles(options);
+    await running;
+    if (state !== current) return;
+    // The pass asked for here is the one after the one that was running.
+    // Another caller may have started it already: wait for that one too.
+    if (current.running && current.running !== running) {
+      await current.running;
+      return;
+    }
+    if (current.queued) return syncLocalFiles(options);
     return;
   }
   current.queued = false;
@@ -503,17 +547,36 @@ export async function moveMikeFolder(parent: string): Promise<MoveResult> {
       } catch (error) {
         // Another disk: copy everything, then remove the original.
         if ((error as NodeJS.ErrnoException)?.code !== "EXDEV") throw error;
-        await fs.cp(from, to, { recursive: true, preserveTimestamps: true, errorOnExist: true });
-        await fs.rm(from, { recursive: true, force: true });
+        try {
+          await fs.cp(from, to, { recursive: true, preserveTimestamps: true, errorOnExist: true });
+        } catch (failure) {
+          // Half a copy is of no use, and would be in the way of trying again.
+          await fs.rm(to, { recursive: true, force: true }).catch(() => {});
+          throw failure;
+        }
+        // Everything is at the new place now. Whatever cannot be removed from
+        // the old one is a copy left behind, not a reason to call the move
+        // failed and go on reading a folder that is half gone.
+        await fs.rm(from, { recursive: true, force: true }).catch((error) => {
+          reportError(error, { tags: { operation: "local_files.move_cleanup" }, level: "warning" });
+        });
       }
-      setMikeFolder(to);
-      const userId = current.userId ?? (await localUserId(current.db));
-      if (userId) await rebase(current.db, { kind: "everything", userId }, from, to);
-      return { ok: true as const, folder: to };
     } catch (error) {
       reportError(error, { tags: { operation: "local_files.move" }, level: "error" });
       return { ok: false as const, reason: "failed" as const };
     }
+    // From here the folder is at the new place, whatever else happens, and
+    // the answer says so: the app must read it there from now on. A record
+    // that could not be made to follow is put right by the next pass, which
+    // knows a document by its contents when its file is not where it was.
+    setMikeFolder(to);
+    try {
+      const userId = current.userId ?? (await localUserId(current.db));
+      if (userId) await rebase(current.db, { kind: "everything", userId }, from, to);
+    } catch (error) {
+      reportError(error, { tags: { operation: "local_files.move_records" }, level: "error" });
+    }
+    return { ok: true as const, folder: to };
   })();
   current.running = moved.then(() => undefined);
   const result = await moved;

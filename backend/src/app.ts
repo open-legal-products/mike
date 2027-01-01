@@ -218,24 +218,27 @@ if (!signIn) {
   mountAuthBodyLimits(app);
   app.use("/auth", authRouter);
 }
-app.use("/chat", chatRouter);
-app.use("/word-chat", wordChatRouter);
-app.use("/models", modelsRouter);
-app.use("/projects/:projectId/memory", projectMemoryRouter);
-app.use("/projects", projectsRouter);
-if (!desktop) app.use("/orgs", orgsRouter);
 // The desktop app keeps documents in folders on this computer. Whatever a
 // request changes in the app (a rename, a move, a new folder) is then done to
 // the files, so say when one that could have changed something has finished.
-if (desktop && localFilesEnabled()) {
+// Ahead of every router that changes documents, projects among them: a
+// router that answers a request passes it no further.
+const localFiles = desktop && localFilesEnabled();
+if (localFiles) {
   app.use((req, res, next) => {
     if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
       res.once("finish", noteAppChange);
     }
     next();
   });
-  app.use("/local-files", localFilesRouter);
 }
+app.use("/chat", chatRouter);
+app.use("/word-chat", wordChatRouter);
+app.use("/models", modelsRouter);
+app.use("/projects/:projectId/memory", projectMemoryRouter);
+app.use("/projects", projectsRouter);
+if (!desktop) app.use("/orgs", orgsRouter);
+if (localFiles) app.use("/local-files", localFilesRouter);
 app.use("/projects/:projectId/chat", projectChatRouter);
 app.use("/single-documents", documentsRouter);
 app.use("/library", libraryRouter);

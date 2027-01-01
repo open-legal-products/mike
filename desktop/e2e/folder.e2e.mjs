@@ -119,12 +119,13 @@ async function shown(what, read, done, within = SHOWN_WITHIN_MS) {
   let last;
   for (;;) {
     last = await read();
-    if (done(last)) {
-      const took = Date.now() - started;
+    // Timed after the read: one that answers late has not kept the promise.
+    const took = Date.now() - started;
+    if (took <= within && done(last)) {
       console.log(`  ${what}: ${took} ms`);
       return last;
     }
-    if (Date.now() - started > within) {
+    if (took > within) {
       assert.fail(`${what} did not happen within ${within} ms; last seen ${JSON.stringify(last?.names ?? last)}`);
     }
     await new Promise((resolve) => setTimeout(resolve, 150));
@@ -284,7 +285,7 @@ try {
   await new Promise((resolve) => setTimeout(resolve, 700));
   fs.renameSync(inLibrary(".Lease.pdf.swap"), inLibrary("Lease.pdf"));
   const replaced = fs.statSync(inLibrary("Lease.pdf")).size;
-  state = await shown("replacement seen", library, (now) =>
+  await shown("replacement seen", library, (now) =>
     now.documents.some((document) => document.id === lease.id && Number(document.size_bytes) === replaced),
   );
   assert.equal((await versionsOf(lease.id)).length, 1);
@@ -664,7 +665,7 @@ try {
 
   console.log("A file deleted in Finder takes its document with it");
   fs.rmSync(inLibrary("Leases", "Head lease.pdf"));
-  state = await shown("removal seen", library, (now) => now.names.length === 0);
+  await shown("removal seen", library, (now) => now.names.length === 0);
   const gone = await api("GET", `/single-documents/${lease.id}`);
   assert.equal(gone.status, 404);
 

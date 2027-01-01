@@ -4,6 +4,7 @@ import {
     bulkDeleteLibraryDocuments,
     getLibraryFilterOptions,
     getLibraryLevels,
+    searchLibraryDocuments,
 } from "@/app/lib/mikeApi";
 import { ToastViewportUI, clearToasts } from "@mike/ui";
 
@@ -141,6 +142,69 @@ describe("the Library in the desktop app", () => {
         expect(getLibraryLevels).toHaveBeenCalledTimes(2);
         // The list stayed on screen the whole time: no skeleton in between.
         expect(table.loadingSeen).not.toContain(true);
+    });
+
+    // Two changes on disk close together: the folder is read one at a time,
+    // so the answer to the older read can never be the one left on screen.
+    it("reads the folder again one at a time when changes come close together", async () => {
+        renderLibrary();
+        await screen.findByText("Lease.pdf");
+
+        let answerFirst!: (value: never) => void;
+        vi.mocked(getLibraryLevels).mockReturnValueOnce(
+            new Promise((resolve) => {
+                answerFirst = resolve;
+            }) as never,
+        );
+        act(() => watch.changed());
+        await waitFor(() => expect(getLibraryLevels).toHaveBeenCalledTimes(2));
+
+        vi.mocked(getLibraryLevels).mockResolvedValue(level(["Lease.pdf", "Newer.pdf"]));
+        act(() => watch.changed());
+        act(() => watch.changed());
+        // Still the one read: what changed meanwhile waits for it to end.
+        expect(getLibraryLevels).toHaveBeenCalledTimes(2);
+
+        await act(async () => answerFirst(level(["Lease.pdf", "Older.pdf"])));
+        await screen.findByText("Newer.pdf");
+        expect(getLibraryLevels).toHaveBeenCalledTimes(3);
+        expect(screen.queryByText("Older.pdf")).toBeNull();
+    });
+
+    // A search on screen is its own list. A file that changes while the
+    // search is still being answered is not forgotten: the answer on its way
+    // may have been read before the change, so the search is asked once more.
+    it("asks a search again when the folder changed while it was being answered", async () => {
+        renderLibrary();
+        await screen.findByText("Lease.pdf");
+
+        let answerFirst!: (value: never) => void;
+        vi.mocked(searchLibraryDocuments).mockReturnValueOnce(
+            new Promise((resolve) => {
+                answerFirst = resolve;
+            }) as never,
+        );
+        const onServerQueryChange = table.props!.onServerQueryChange as (query: unknown) => void;
+        act(() => onServerQueryChange({ search: "", fileType: "pdf", sort: null }));
+        await waitFor(() => expect(searchLibraryDocuments).toHaveBeenCalledTimes(1));
+
+        // The folder changes before that answer is back.
+        const after = [{ id: "new", filename: "Lease (signed).pdf", folder_id: null }];
+        vi.mocked(searchLibraryDocuments).mockResolvedValue({
+            documents: after,
+            documentsHasMore: false,
+        } as never);
+        act(() => watch.changed());
+        expect(searchLibraryDocuments).toHaveBeenCalledTimes(1);
+
+        await act(async () =>
+            answerFirst({
+                documents: [{ id: "old", filename: "Lease.pdf", folder_id: null }],
+                documentsHasMore: false,
+            } as never),
+        );
+        await waitFor(() => expect(searchLibraryDocuments).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(table.props!.serverDocuments).toEqual(after));
     });
 
     it("keeps the list and says nothing when that reload fails", async () => {

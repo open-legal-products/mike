@@ -115,6 +115,47 @@ describe("files kept in the person's folders", () => {
     expect(text(await storage.downloadFile(other))).toBe("second");
   });
 
+  // The name of a person's file can be as long as a name may be. What is
+  // written beside it while it is replaced must not be longer still.
+  it("replaces a file whose name is as long as a name can be", async () => {
+    const storage = await loadStorage(root);
+    const file = path.join(folder, `${"L".repeat(235)}.docx`);
+    await fs.writeFile(file, "before");
+    await storage.linkLocalFile(key, file);
+
+    await storage.uploadFile(key, bytes("after"), "application/octet-stream");
+
+    expect(await fs.readFile(file, "utf8")).toBe("after");
+    expect(await fs.readdir(folder)).toEqual([path.basename(file)]);
+  });
+
+  // The copy in the folder is the document's file only once the link says
+  // so. If the link cannot be written, the copy would be a second file, and
+  // be listed as a second document: it is taken back, and nothing is left.
+  it("takes back the copy when the move into a folder cannot be finished", async () => {
+    const storage = await loadStorage(root);
+    await storage.uploadFile(key, bytes("uploaded"), "x");
+    const file = path.join(folder, "Lease.docx");
+    const rename = fs.rename.bind(fs);
+    const failing = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      if (String(to).endsWith(".mikelink")) throw new Error("the disk is full");
+      return rename(from, to);
+    });
+
+    try {
+      await expect(storage.moveToLocalFile(key, file)).rejects.toThrow();
+    } finally {
+      failing.mockRestore();
+    }
+
+    expect(await fs.readdir(folder)).toEqual([]);
+    expect(await fs.readdir(path.dirname(path.join(root, key)))).toEqual(["source.docx"]);
+    expect(text(await storage.downloadFile(key))).toBe("uploaded");
+    // And it can be tried again.
+    await storage.moveToLocalFile(key, file);
+    expect(await fs.readFile(file, "utf8")).toBe("uploaded");
+  });
+
   it("follows a file that was renamed once the link is written again", async () => {
     const storage = await loadStorage(root);
     const file = path.join(folder, "Lease.docx");

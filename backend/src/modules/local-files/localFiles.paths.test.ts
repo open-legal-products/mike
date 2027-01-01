@@ -3,6 +3,7 @@ import {
   documentTypeOf,
   folderRefusal,
   freeName,
+  freeNameAmong,
   isInside,
   isLeftOut,
   isPackage,
@@ -39,6 +40,26 @@ describe("names", () => {
     expect(freeName("Lease.pdf", has)).toBe("Lease (3).pdf");
     expect(freeName("Lease (2).pdf", has)).toBe("Lease (3).pdf");
     expect(freeName("Contracts", (name) => name === "Contracts")).toBe("Contracts (2)");
+  });
+
+  // Past what a number holds exactly, adding one gives the same number: a
+  // name that ends in one is a name, and is numbered like any other.
+  it("does not count on from a number too long to count with", () => {
+    const huge = "Lease (9007199254740992).pdf";
+    expect(freeName(huge, (candidate) => candidate === huge)).toBe("Lease (9007199254740992) (2).pdf");
+    const year = "Accounts (2026).pdf";
+    expect(freeName(year, (candidate) => candidate === year)).toBe("Accounts (2027).pdf");
+  });
+
+  // Two projects called "Lease": the second one's folder is "Lease (2)". It
+  // must be told that name again every time, or it is renamed on every look.
+  it("gives a folder that was numbered the same name again", () => {
+    const beside = ["Lease", "Lease (2)", "Memo"];
+    expect(freeNameAmong("Lease", beside, "Lease (2)")).toBe("Lease (2)");
+    expect(freeNameAmong("Lease", beside, "lease (2)")).toBe("Lease (2)");
+    expect(freeNameAmong("Lease", beside)).toBe("Lease (3)");
+    expect(freeNameAmong("Lease", ["Lease (2)", "Memo"], "Lease (2)")).toBe("Lease");
+    expect(freeNameAmong("Memo", beside, "Lease (2)")).toBe("Memo (2)");
   });
 
   it("leaves out hidden files and what Office keeps while a document is open", () => {

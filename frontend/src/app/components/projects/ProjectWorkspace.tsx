@@ -50,7 +50,7 @@ import {
     type ProjectFolderKind,
 } from "@/app/lib/projectFolders";
 import { useProjectFolderStatus } from "@/app/hooks/useProjectFolderStatus";
-import { notifyError } from "@/app/lib/userFacingError";
+import { notifyError, UserVisibleError } from "@/app/lib/userFacingError";
 import { useAssignLatest } from "@/app/hooks/useLatestRef";
 import { useAuth } from "@/app/contexts/AuthContext";
 import { DocumentWorkspaceScope } from "@/app/contexts/WorkspaceContext";
@@ -533,10 +533,22 @@ export function ProjectWorkspaceProvider({
     }
 
     async function showProjectFolder() {
-        // Not opened: most likely the folder is no longer where it was,
-        // which asking again shows as the notice with Locate folder.
-        if (!(await openDesktopFolder({ project: projectId })))
-            void refreshFolderStatus();
+        try {
+            // Not opened: most likely the folder is no longer where it was,
+            // which asking again shows as the notice with Locate folder.
+            if (!(await openDesktopFolder({ project: projectId })))
+                void refreshFolderStatus();
+        } catch (cause) {
+            // The window could not be asked at all. Said, so that the
+            // button never does nothing.
+            notifyError(
+                new UserVisibleError(
+                    "This project's folder could not be opened.",
+                    { kind: "unknown", cause },
+                ),
+                { action: "open this project's folder" },
+            );
+        }
     }
 
     async function confirmProjectDelete() {

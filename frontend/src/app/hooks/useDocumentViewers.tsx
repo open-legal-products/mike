@@ -22,10 +22,15 @@ export function useDocumentViewers() {
         else guards.current.delete(id);
     }, []);
     const download = useCallback((id: string, documentId: string, versionId?: string | null, filename?: string) => {
-        const run = () => {
-            const live = downloads.current.get(id);
-            return live ? live() : downloadDocumentFile(documentId, versionId, filename);
-        };
+        // The viewer that is open now is the one this was asked of. If the
+        // tab shows another version by the time the file could not be shown,
+        // that viewer's bytes are not the ones asked for: the version is
+        // fetched instead.
+        const live = downloads.current.get(id);
+        const run = () =>
+            live && downloads.current.get(id) === live
+                ? live()
+                : downloadDocumentFile(documentId, versionId, filename);
         // Desktop: the document is a file in the folder already, so it is
         // shown there. A version that is not that file is still downloaded,
         // and so are edits the file does not hold yet.

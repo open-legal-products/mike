@@ -172,6 +172,27 @@ describe("ChatInput in the desktop app", () => {
         expect(showDocumentFile).toHaveBeenCalledWith("added-0");
     });
 
+    // A folder can hold any number of documents. More than are added at
+    // once adds none of them, and says so, as the documents table does.
+    it("adds nothing from a folder with more documents than are added at once", async () => {
+        renderInput();
+        const folder = folderEntry(
+            "Everything",
+            Array.from({ length: 501 }, (_, index) => fileEntry(pdf(`Document ${index}.pdf`))),
+        );
+        fireEvent.drop(window, {
+            dataTransfer: {
+                types: ["Files"],
+                files: [new File([], "Everything")],
+                items: [{ kind: "file", webkitGetAsEntry: () => folder }],
+            },
+        });
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+            "You can add up to 500 supported documents at a time. Nothing was added.",
+        );
+        expect(uploadProjectDocuments).not.toHaveBeenCalled();
+    });
+
     it("names a dropped file it does not open", async () => {
         renderInput();
         const notes = new File(["x"], "Notes.txt", { type: "text/plain" });

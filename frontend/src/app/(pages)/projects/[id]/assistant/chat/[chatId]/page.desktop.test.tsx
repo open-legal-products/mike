@@ -325,9 +325,39 @@ describe("the project's chat page in the desktop app", () => {
             name: "Move Draft.docx to the Trash?",
         });
         expect(within(dialog).queryByText(/cannot be undone/)).toBeNull();
+        // It has only the one version, so there is nothing more to say.
+        expect(within(dialog).queryByText(/earlier versions/)).toBeNull();
         expect(state.deleteDocument).not.toHaveBeenCalled();
         fireEvent.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
         await waitFor(() => expect(state.deleteDocument).toHaveBeenCalledWith("doc1"));
+    });
+
+    // The file can be put back from the Trash; the earlier versions Mike
+    // kept of it cannot.
+    it("says that earlier versions are deleted when the document has some", async () => {
+        vi.mocked(getProject).mockResolvedValueOnce({
+            id: "p1",
+            name: "Matter",
+            access_role: "owner",
+            documents: [{ id: "doc1", filename: "Draft.docx", latest_version_number: 3 }],
+            folders: [],
+        } as never);
+        state.getDocument.mockResolvedValue({
+            id: "doc1",
+            filename: "Draft.docx",
+            can_edit: true,
+            can_delete: true,
+        });
+        await renderWorkspace();
+        fireEvent.click(screen.getByRole("button", { name: "Open draft" }));
+        await act(async () => {});
+        fireEvent.contextMenu(screen.getByRole("tab", { name: /Draft.docx/ }));
+        fireEvent.click(await screen.findByRole("menuitem", { name: "Delete file" }));
+
+        const dialog = await screen.findByRole("dialog", {
+            name: "Move Draft.docx to the Trash?",
+        });
+        expect(within(dialog).getByText("Its earlier versions are deleted.")).toBeVisible();
     });
 
     it("offers Show in Finder for the open document, not Download", async () => {
