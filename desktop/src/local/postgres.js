@@ -35,6 +35,24 @@ function processAlive(pid) {
   }
 }
 
+/**
+ * The server that has been starting in `pgdata` since `since` (a time in
+ * milliseconds), when it is still there. The third line of postmaster.pid is
+ * when its server started: a file from before `since` is one an earlier run
+ * left, and the process id in it may by now be any program's.
+ */
+function serverStartedSince(pgdata, since) {
+  try {
+    const [first, , started] = fs.readFileSync(path.join(pgdata, "postmaster.pid"), "utf8").split("\n");
+    const pid = Number(first);
+    if (!Number.isInteger(pid) || pid <= 0) return null;
+    if (!(Number(started) >= Math.floor(since / 1000))) return null;
+    return processAlive(pid) ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The server's own options, as pg_ctl hands them on: no quoting needed. */
 function serverOptions(port, settings = {}) {
   return [
@@ -72,6 +90,7 @@ function startPostgres({ pgCtl, pgdata, port, logFile, env, settings }) {
   };
   // -w: pg_ctl stays until the server accepts connections, and says so with
   // its exit code; a server that cannot start is reported, not left unseen.
+  const launched = Date.now();
   const starter = spawn(
     pgCtl,
     ["start", "-D", pgdata, "-l", logFile, "-w", "-t", "60", "-o", serverOptions(port, settings)],
@@ -79,11 +98,14 @@ function startPostgres({ pgCtl, pgdata, port, logFile, env, settings }) {
   );
   starter.on("error", () => ended(1));
   starter.on("exit", (code) => {
-    if (code !== 0) return ended(code ?? 1);
-    server.pid = postmasterPid(pgdata);
-    if (server.pid === null) return ended(1);
+    // pg_ctl stops waiting after its time while the server it started may
+    // still be coming up. Whether the server is gone is the server's to say:
+    // one that is still there stays tracked, so that it is stopped with the
+    // rest and not left running behind a start that failed.
+    server.pid = code === 0 ? postmasterPid(pgdata) : serverStartedSince(pgdata, launched);
+    if (server.pid === null) return ended(code || 1);
     watch = setInterval(() => {
-      if (!processAlive(server.pid)) ended(0);
+      if (!processAlive(server.pid)) ended(code ?? 1);
     }, 200);
     // Watching must not keep the app open.
     watch.unref();
@@ -100,4 +122,4 @@ function stopPostgresAndWait({ pgCtl, pgdata, env, seconds = 20 }) {
   }).status === 0;
 }
 
-module.exports = { startPostgres, stopPostgresAndWait, postmasterPid, processAlive, serverOptions };
+module.exports = { startPostgres, stopPostgresAndWait, postmasterPid, processAlive, serverOptions, serverStartedSince };
