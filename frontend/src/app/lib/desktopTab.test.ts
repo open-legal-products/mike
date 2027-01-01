@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
     chatIdOfPath,
     describeDesktopTab,
+    desktopBridge,
     getDesktopTabName,
     offerDesktopTabName,
     openedInNewTab,
+    subscribeDesktopTabName,
 } from "./desktopTab";
 
 afterEach(() => {
@@ -46,6 +48,41 @@ describe("the name a page offers for its tab", () => {
         expect(getDesktopTabName()).toBe("Acme v Globex");
         project();
         expect(getDesktopTabName()).toBeNull();
+    });
+
+    it("keeps the more specific name when a less specific one is offered after it", () => {
+        const heard = vi.fn();
+        const unsubscribe = subscribeDesktopTabName(heard);
+        const review = offerDesktopTabName("Disclosure review", 1);
+        const project = offerDesktopTabName("Acme v Globex");
+        expect(getDesktopTabName()).toBe("Disclosure review");
+        // The name did not change, so nobody is told again.
+        expect(heard).toHaveBeenCalledTimes(1);
+        review();
+        expect(getDesktopTabName()).toBe("Acme v Globex");
+        expect(heard).toHaveBeenCalledTimes(2);
+        unsubscribe();
+        project();
+        expect(heard).toHaveBeenCalledTimes(2);
+    });
+
+    it("takes a blank name as no name", () => {
+        const blank = offerDesktopTabName("   ");
+        expect(getDesktopTabName()).toBeNull();
+        blank();
+        expect(getDesktopTabName()).toBeNull();
+    });
+});
+
+describe("the desktop bridge", () => {
+    it("is absent in a browser and on the server", () => {
+        expect(desktopBridge()).toBeNull();
+        vi.stubGlobal("window", undefined);
+        try {
+            expect(desktopBridge()).toBeNull();
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 });
 
