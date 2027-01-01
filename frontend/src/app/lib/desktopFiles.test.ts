@@ -4,6 +4,9 @@ vi.mock("./target", () => ({ DESKTOP: true }));
 
 import {
     fileManagerName,
+    hasDesktopFiles,
+    openDesktopFolder,
+    trashFolder,
     showInFileManagerLabel,
     trashDocumentFile,
     trashName,
@@ -55,9 +58,37 @@ describe("moving to the Trash before deleting", () => {
         expect(trashProject).toHaveBeenCalledWith("p-1");
     });
 
+    it("asks the window to move a folder and the files in it", async () => {
+        const trash = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+        bridge("darwin", { trashFolder: trash });
+        expect(await trashFolder("library", "f-1")).toBe(true);
+        expect(await trashFolder("project", "f-2")).toBe(false);
+        expect(trash.mock.calls).toEqual([["library", "f-1"], ["project", "f-2"]]);
+    });
+
     it("has nothing to move where there is no window to ask", async () => {
         expect(await trashDocumentFile("doc-1")).toBe(true);
+        expect(await trashFolder("library", "f-1")).toBe(true);
         expect(await trashProjectFolder("p-1")).toBe(true);
         expect(await showDocumentFile("doc-1")).toBe(false);
+        expect(await openDesktopFolder("library")).toBe(false);
+    });
+});
+
+describe("the person's folders", () => {
+    it("can be reached only through the window", () => {
+        expect(hasDesktopFiles()).toBe(false);
+        bridge("darwin");
+        expect(hasDesktopFiles()).toBe(true);
+    });
+
+    it("shows a document's file, and opens a folder", async () => {
+        const show = vi.fn().mockResolvedValue(true);
+        const open = vi.fn().mockResolvedValue(true);
+        bridge("darwin", { show, open });
+        expect(await showDocumentFile("doc-1")).toBe(true);
+        expect(await openDesktopFolder({ project: "p-1" })).toBe(true);
+        expect(show).toHaveBeenCalledWith("doc-1");
+        expect(open).toHaveBeenCalledWith({ project: "p-1" });
     });
 });
