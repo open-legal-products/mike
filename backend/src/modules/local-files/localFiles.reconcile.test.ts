@@ -843,12 +843,7 @@ describe("the original of a file that was copied to another disk", () => {
 
   afterEach(() => fs.rm(dir, { recursive: true, force: true }));
 
-  const copied = async (): Promise<LeftOriginal> => ({
-    target,
-    source: (await fileStamp(from))!,
-    copy: (await fileStamp(target))!,
-    sha256: await hashFile(target),
-  });
+  const copied = async (): Promise<LeftOriginal> => ({ target, sha256: await hashFile(target) });
 
   it("is removed when the copy says the same", async () => {
     expect(await removeOriginal(from, await copied())).toBe("gone");
@@ -877,6 +872,25 @@ describe("the original of a file that was copied to another disk", () => {
     expect(await removeOriginal(from, left)).toBe("kept");
     expect(await fs.readFile(target, "utf8")).toBe("THE LEASE");
     expect(await fs.readFile(from, "utf8")).toBe("another lease altogether");
+  });
+
+  // What was copied could not be read back when the copy was made, so a
+  // copy that differs may have been saved since: its size and time do not say.
+  it("stays, and is not written over the copy, when what was copied is not known", async () => {
+    const left = { ...(await copied()), sha256: null };
+    const was = await fs.stat(target);
+    await fs.writeFile(target, "THE LEASE");
+    await fs.utimes(target, was.atime, was.mtime);
+
+    expect(await removeOriginal(from, left)).toBe("kept");
+    expect(await fs.readFile(target, "utf8")).toBe("THE LEASE");
+    expect(await fs.readFile(from, "utf8")).toBe("the lease");
+  });
+
+  // Nothing was saved since: the two say the same, and that is enough.
+  it("is removed when what was copied is not known and the copy says the same", async () => {
+    expect(await removeOriginal(from, { ...(await copied()), sha256: null })).toBe("gone");
+    expect(await fs.readFile(target, "utf8")).toBe("the lease");
   });
 
   it("is left for later while the copy cannot be read", async () => {

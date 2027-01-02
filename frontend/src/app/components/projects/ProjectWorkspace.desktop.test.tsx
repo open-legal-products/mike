@@ -198,6 +198,7 @@ describe("ProjectWorkspace in the desktop app", () => {
                 folderStatus({ missing: true }) as never,
             );
             vi.mocked(locateProjectFolder).mockResolvedValue({
+                ok: true,
                 folder: "/Volumes/Work/Lease",
             });
             vi.mocked(chooseDesktopFolder).mockResolvedValue(

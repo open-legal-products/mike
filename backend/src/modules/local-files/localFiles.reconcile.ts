@@ -121,10 +121,10 @@ const sameStamp = (a: Stamp | null, b: Stamp | null) =>
   Boolean(a && b) && a!.size === b!.size && a!.mtimeMs === b!.mtimeMs;
 
 /**
- * The original of a copied file: the copy, what each was when last looked
- * at, and what was copied (null when that could not be read back).
+ * The original of a copied file: the copy, and what was copied (null when
+ * that could not be read back).
  */
-export type LeftOriginal = { target: string; source: Stamp; copy: Stamp; sha256: string | null };
+export type LeftOriginal = { target: string; sha256: string | null };
 
 /**
  * Remove the original of a file that was copied to another disk, once the
@@ -150,15 +150,15 @@ export async function removeOriginal(from: string, left: LeftOriginal): Promise<
   const copied = await hashFile(left.target).catch(() => null);
   if (!copied) return (await presence(left.target)) === "gone" ? "kept" : "left";
   if (copied !== says) {
-    const asCopied = left.sha256 ? copied === left.sha256 : sameStamp(await fileStamp(left.target), left.copy);
-    if (!asCopied) return "kept";
+    // Only a copy known by what it said when it was made is written over:
+    // one that could not be read then may have been saved since, whatever
+    // its size and time say.
+    if (!left.sha256 || copied !== left.sha256) return "kept";
     try {
       await fs.copyFile(from, left.target);
     } catch {
       return "left";
     }
-    left.source = seen;
-    left.copy = (await fileStamp(left.target)) ?? left.copy;
     left.sha256 = await hashFile(left.target).catch(() => null);
     // Saved again while it was being copied: looked at again next time.
     if (left.sha256 !== says) return "left";
@@ -525,12 +525,7 @@ export async function reconcileFolder(
       }
       document.localPath = target;
       if (copied && stamp) {
-        const left: LeftOriginal = {
-          target,
-          source,
-          copy: stamp,
-          sha256: await hashFile(target).catch(() => null),
-        };
+        const left: LeftOriginal = { target, sha256: await hashFile(target).catch(() => null) };
         const outcome = await removeOriginal(from, left);
         // Not removed now (open in another program): remembered, so that
         // the folder it is in does not take it for a new document, and

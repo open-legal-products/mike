@@ -161,10 +161,21 @@ describe("a project's folder", () => {
     });
 
     it("says where a moved folder is now", async () => {
-        fetchMock.mockImplementation(async () => json({ folder: "/Users/sam/Archive/Lease" }));
-        expect(await locateProjectFolder("p 1", "/Users/sam/Archive/Lease")).toEqual({ folder: "/Users/sam/Archive/Lease" });
+        fetchMock.mockImplementation(async () => json({ ok: true, folder: "/Users/sam/Archive/Lease" }));
+        expect(await locateProjectFolder("p 1", "/Users/sam/Archive/Lease")).toEqual({ ok: true, folder: "/Users/sam/Archive/Lease" });
         expect(requests()).toEqual(["POST /api/local-files/projects/p%201/locate"]);
         expect(body()).toEqual({ path: "/Users/sam/Archive/Lease" });
+    });
+
+    it("says a folder known only by names is the project's, with the person's word for it", async () => {
+        const unsure = { ok: false, folder: "/Users/sam/Archive/Lease", reason: "only_names" };
+        fetchMock.mockImplementation(async () => json(unsure));
+        expect(await locateProjectFolder("p1", "/Users/sam/Archive/Lease")).toEqual(unsure);
+        expect(body()).toEqual({ path: "/Users/sam/Archive/Lease" });
+
+        fetchMock.mockImplementation(async () => json({ ok: true, folder: "/Users/sam/Archive/Lease" }));
+        expect(await locateProjectFolder("p1", "/Users/sam/Archive/Lease", true)).toMatchObject({ ok: true });
+        expect(body()).toEqual({ path: "/Users/sam/Archive/Lease", confirmed: true });
     });
 
     it("keeps proposed edits as a copy beside the original", async () => {

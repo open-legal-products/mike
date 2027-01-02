@@ -585,8 +585,23 @@ try {
   const elsewhereUnchosen = await api("POST", `/local-files/projects/${initech.id}/locate`, { path: movedMatter });
   assert.equal(elsewhereUnchosen.status, 400, elsewhereUnchosen.text);
   assert.equal(elsewhereUnchosen.body.refusal?.reason, "not_found");
+  // Another matter's folder, with files of the same names: the person is
+  // asked whether it is the one, and until they say so it is not taken.
+  const lookalike = path.join(base, "home", "Documents", "Another matter");
+  for (const entry of fs.readdirSync(movedMatter, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const at = path.join(lookalike, path.relative(movedMatter, path.join(entry.parentPath, entry.name)));
+    fs.mkdirSync(path.dirname(at), { recursive: true });
+    fs.writeFileSync(at, "Another matter's file of the same name.");
+  }
+  const unsure = await api("POST", `/local-files/projects/${initech.id}/locate`, { path: picked(lookalike) });
+  assert.equal(unsure.status, 200, unsure.text);
+  assert.deepEqual(unsure.body, { ok: false, folder: lookalike, reason: "only_names" });
+  assert.equal((await api("GET", `/local-files/projects/${initech.id}`)).body?.missing, true);
+  fs.rmSync(lookalike, { recursive: true });
   const located = await api("POST", `/local-files/projects/${initech.id}/locate`, { path: picked(movedMatter) });
   assert.equal(located.status, 200, located.text);
+  assert.equal(located.body.ok, true, located.text);
   await shown(
     "folder found again",
     () => api("GET", `/local-files/projects/${initech.id}`),

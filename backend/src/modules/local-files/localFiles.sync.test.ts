@@ -541,6 +541,60 @@ describe("a project whose folder the person points out", () => {
     expect(await locate(db, to)).toEqual({ ok: true });
   });
 
+  // Matters share file names. A file of the same name that is not the
+  // document would be taken for it, changed, and the rest for deleted.
+  it("asks before taking a folder it knows only by the names in it", async () => {
+    const { to, tables } = await lostProject();
+    await fs.mkdir(path.join(to, "Leases"));
+    await fs.writeFile(path.join(to, "Leases", "Lease.pdf"), "another matter's lease");
+    const { db, writes } = tableDb(tables);
+
+    expect(await locate(db, to)).toEqual({ ok: false, reason: "only_names" });
+    expect(writes).toEqual([]);
+  });
+
+  // Moved and then edited: the person says it is the folder.
+  it("takes a folder known only by names once the person has said it is the one", async () => {
+    const { to, tables } = await lostProject();
+    await fs.mkdir(path.join(to, "Leases"));
+    await fs.writeFile(path.join(to, "Leases", "Lease.pdf"), "the lease, as amended");
+    const { db, writes } = tableDb(tables);
+
+    expect(await relocateProjectFolder(db, { userId: "u1", projectId: "p1", folder: to, confirmed: true })).toEqual({
+      ok: true,
+    });
+    expect(writes[0]).toEqual({ table: "projects", values: { local_folder: to, local_folder_kind: "existing" } });
+  });
+
+  it("does not take a folder with none of the documents, whatever the person says", async () => {
+    const { to, tables } = await lostProject();
+    await fs.writeFile(path.join(to, "Someone else's.pdf"), "another matter");
+    const { db, writes } = tableDb(tables);
+
+    expect(await relocateProjectFolder(db, { userId: "u1", projectId: "p1", folder: to, confirmed: true })).toEqual({
+      ok: false,
+      reason: "not_this_project",
+    });
+    expect(writes).toEqual([]);
+  });
+
+  // One document that is still what it was is enough to know the folder by.
+  it("does not ask when one document is as recorded, though others were edited", async () => {
+    const { from, to, tables } = await lostProject();
+    tables.documents.push({
+      id: "d2",
+      local_path: path.join(from, "Leases", "Schedule.docx"),
+      local_size: 4,
+      local_storage_key: null,
+    });
+    await fs.mkdir(path.join(to, "Leases"));
+    await fs.writeFile(path.join(to, "Leases", "Lease.pdf"), "the lease, as amended");
+    await fs.writeFile(path.join(to, "Leases", "Schedule.docx"), "rent");
+    const { db } = tableDb(tables);
+
+    expect(await locate(db, to)).toEqual({ ok: true });
+  });
+
   it("takes any folder for a project with no documents on record", async () => {
     const { to, tables } = await lostProject();
     const { db } = tableDb({ ...tables, documents: [] });

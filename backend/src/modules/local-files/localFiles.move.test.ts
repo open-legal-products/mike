@@ -102,6 +102,64 @@ describe("moving the Mike folder", () => {
   });
 });
 
+describe("moving the Mike folder while the folders are first being read", () => {
+  // Asked for before the pass under way has read which folders the projects
+  // are made from: nothing is known to be in the way yet.
+  it("does not go into a project's folder that the pass was still to read", async () => {
+    const from = path.join(base, "home", "Mike");
+    const matter = path.join(base, "Matters", "Acme");
+    await fs.mkdir(path.join(from, "Library"), { recursive: true });
+    await fs.mkdir(matter, { recursive: true });
+    vi.stubEnv("MIKE_LOCAL_FILES", "1");
+    vi.stubEnv("MIKE_FOLDER", from);
+    setMikeFolder(from);
+    // Who this computer's Mike belongs to is held back, and the pass with it.
+    let release = () => {};
+    const who = new Promise((resolve) => (release = () => resolve({ data: [{ user_id: "u1" }], error: null })));
+    const rows: Record<string, unknown[]> = {
+      projects: [{ id: "p1", name: "Acme", local_folder: matter, local_folder_kind: "existing" }],
+    };
+    /** Answers every question with the table's rows, and one row asked for with none. */
+    const table = (name: string) => {
+      let one = false;
+      const asked: object = new Proxy(
+        {},
+        {
+          get: (_target, step) => {
+            if (step === "then") {
+              const answer = name === "user_profiles" ? who : Promise.resolve({ data: one ? null : (rows[name] ?? []), error: null });
+              return answer.then.bind(answer);
+            }
+            return () => {
+              if (step === "maybeSingle" || step === "single") one = true;
+              return asked;
+            };
+          },
+        },
+      );
+      return asked;
+    };
+    const db = { from: table, rpc: () => table("rpc") };
+
+    try {
+      startLocalFiles(() => db as never);
+      const moving = moveMikeFolder(matter);
+      // The move has looked at where it is going and is waiting for the pass.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      release();
+
+      expect(await moving).toEqual({ ok: false, reason: "in_project" });
+      // Still where it was, and nothing of it in the project's folder.
+      expect(await fs.readdir(from)).toContain("Library");
+      expect(await fs.readdir(matter)).toEqual([]);
+      // And the next move asked for is not taken for one already under way.
+      expect(await moveMikeFolder(matter)).toEqual({ ok: false, reason: "in_project" });
+    } finally {
+      release();
+    }
+  });
+});
+
 describe("pointing a project at its folder while the Mike folder is moved", () => {
   // The move rewrites where every project's folder is recorded. Read before
   // the move had finished, a project's folder would be the one it had, and
