@@ -24,14 +24,18 @@ vi.mock("@/app/contexts/AuthContext", () => ({
     useAuth: () => ({ user: { id: "user-1" } }),
 }));
 
-const { deleteDocument, getDocumentUrl, showDocumentFile } = vi.hoisted(() => ({
-    deleteDocument: vi.fn(),
-    getDocumentUrl: vi.fn(),
-    showDocumentFile: vi.fn(),
-}));
+const { deleteDocument, downloadDocumentsZip, getDocumentUrl, showDocumentFile } = vi.hoisted(
+    () => ({
+        deleteDocument: vi.fn(),
+        downloadDocumentsZip: vi.fn(),
+        getDocumentUrl: vi.fn(),
+        showDocumentFile: vi.fn(),
+    }),
+);
 vi.mock("@/app/lib/mikeApi", async (importOriginal) => ({
     ...(await importOriginal<typeof import("@/app/lib/mikeApi")>()),
     deleteDocument,
+    downloadDocumentsZip,
     getDocumentUrl,
 }));
 vi.mock("@/app/lib/desktopFiles", async (importOriginal) => ({
@@ -230,6 +234,47 @@ describe("DocTable in the desktop app: Show in Finder", () => {
         await waitFor(() => expect(getDocumentUrl).toHaveBeenCalledWith("doc-1"));
     });
 
+    it("shows the one document that is selected", async () => {
+        const user = userEvent.setup();
+        showDocumentFile.mockResolvedValue(true);
+        render(
+            <Harness
+                initialDocuments={[document("doc-1", "One.pdf"), document("doc-2", "Two.pdf")]}
+            />,
+        );
+        await user.click(screen.getByLabelText("Select Two.pdf"));
+        await user.click(screen.getByRole("button", { name: "Actions" }));
+        await user.click(screen.getByRole("menuitem", { name: "Show in Finder" }));
+        await waitFor(() => expect(showDocumentFile).toHaveBeenCalledWith("doc-2"));
+        expect(downloadDocumentsZip).not.toHaveBeenCalled();
+    });
+
+    // Finder opening on the first of several files would answer for one of
+    // them and say so of all: several are downloaded together, as ever.
+    it("downloads several selected documents together instead of showing the first", async () => {
+        const user = userEvent.setup();
+        showDocumentFile.mockResolvedValue(true);
+        downloadDocumentsZip.mockResolvedValue(new Blob(["zip"]));
+        const made = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:documents");
+        const released = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+        render(
+            <Harness
+                initialDocuments={[document("doc-1", "One.pdf"), document("doc-2", "Two.pdf")]}
+            />,
+        );
+        await user.click(screen.getByLabelText("Select One.pdf"));
+        await user.click(screen.getByLabelText("Select Two.pdf"));
+        await user.click(screen.getByRole("button", { name: "Actions" }));
+        expect(screen.queryByRole("menuitem", { name: "Show in Finder" })).toBeNull();
+        await user.click(screen.getByRole("menuitem", { name: "Download" }));
+
+        await waitFor(() => expect(downloadDocumentsZip).toHaveBeenCalledTimes(1));
+        expect([...downloadDocumentsZip.mock.calls[0][0]].sort()).toEqual(["doc-1", "doc-2"]);
+        expect(showDocumentFile).not.toHaveBeenCalled();
+        made.mockRestore();
+        released.mockRestore();
+    });
+
     it("keeps Download for documents that are not files on disk", async () => {
         const user = userEvent.setup();
         getDocumentUrl.mockResolvedValue({ url: "blob:nda", filename: "NDA.pdf" });
@@ -285,13 +330,13 @@ describe("DocTable in the desktop app: Delete moves to the Trash", () => {
         const dialog = screen.getByRole("dialog", { name: "Move 2 documents to the Trash?" });
         expect(within(dialog).queryByText(/permanently/i)).toBeNull();
         // Neither has an earlier version, so there is nothing more to say.
-        expect(within(dialog).queryByText(/earlier versions/)).toBeNull();
+        expect(within(dialog).queryByText(/other versions/)).toBeNull();
         await user.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
         await waitFor(() => expect(deleteDocument).toHaveBeenCalledTimes(2));
         expect(deleteDocument.mock.calls.map(([id]) => id).sort()).toEqual(["doc-1", "doc-2"]);
     });
 
-    it("says that earlier versions are deleted when a selected document has some", async () => {
+    it("says that other versions are deleted when a selected document has some", async () => {
         const user = userEvent.setup();
         render(
             <Harness
@@ -307,7 +352,7 @@ describe("DocTable in the desktop app: Delete moves to the Trash", () => {
         await user.click(screen.getByRole("menuitem", { name: "Delete 2 items" }));
 
         const dialog = screen.getByRole("dialog", { name: "Move 2 documents to the Trash?" });
-        expect(within(dialog).getByText("Their earlier versions are deleted.")).toBeVisible();
+        expect(within(dialog).getByText("Their other versions are deleted.")).toBeVisible();
     });
 
     // An edit that was not finished leaves a later version behind the one
@@ -329,7 +374,7 @@ describe("DocTable in the desktop app: Delete moves to the Trash", () => {
         await user.click(screen.getByRole("menuitem", { name: "Delete" }));
 
         const dialog = screen.getByRole("dialog", { name: "Move Lease.pdf to the Trash?" });
-        expect(within(dialog).getByText("Its earlier versions are deleted.")).toBeVisible();
+        expect(within(dialog).getByText("Its other versions are deleted.")).toBeVisible();
     });
 
     // "Select all" reaches past the rows that are loaded. Nothing is known
@@ -350,7 +395,7 @@ describe("DocTable in the desktop app: Delete moves to the Trash", () => {
         await user.click(screen.getByRole("menuitem", { name: "Delete 3 items" }));
 
         const dialog = screen.getByRole("dialog", { name: "Move 3 documents to the Trash?" });
-        expect(within(dialog).getByText("Their earlier versions are deleted.")).toBeVisible();
+        expect(within(dialog).getByText("Their other versions are deleted.")).toBeVisible();
     });
 
     it("says a folder goes with the documents in it", async () => {
@@ -370,9 +415,9 @@ describe("DocTable in the desktop app: Delete moves to the Trash", () => {
         });
         expect(within(dialog).queryByText(/permanently/i)).toBeNull();
         // What is in a folder is not all loaded, so it is taken to hold
-        // documents with earlier versions, which the Trash does not keep.
+        // documents with other versions, which the Trash does not keep.
         expect(
-            within(dialog).getByText("Earlier versions of its documents are deleted."),
+            within(dialog).getByText("Other versions of its documents are deleted."),
         ).toBeVisible();
         expect(deleteFolder).not.toHaveBeenCalled();
         await user.click(within(dialog).getByRole("button", { name: "Move to Trash" }));

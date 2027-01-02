@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
@@ -163,5 +163,83 @@ describe("ProjectDocumentsView in the desktop app", () => {
         expect(setProject).not.toHaveBeenCalled();
         expect(screen.queryByRole("alert")).toBeNull();
         expect(screen.getByTestId("doc-table")).toBeVisible();
+    });
+
+    // The change was told once. If the reload for it fails and nothing else
+    // changes, nothing would ask again and the list would stay out of date.
+    describe("a reload that fails", () => {
+        const updated = { id: "p1", name: "Matter", documents: [{ id: "new" }], folders: [] };
+        const after = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+        beforeEach(() => {
+            vi.useFakeTimers();
+        });
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        it("is tried again, and the list is brought up to date when one works", async () => {
+            getProject.mockRejectedValueOnce(new Error("offline"));
+            getProject.mockRejectedValueOnce(new Error("offline"));
+            getProject.mockResolvedValue(updated);
+            render(<ProjectDocumentsView projectId="p1" />);
+            await act(async () => watch.changed());
+            expect(getProject).toHaveBeenCalledTimes(1);
+
+            await after(1_000);
+            expect(getProject).toHaveBeenCalledTimes(2);
+            expect(setProject).not.toHaveBeenCalled();
+            await after(3_000);
+            expect(getProject).toHaveBeenCalledTimes(3);
+            expect(setProject).toHaveBeenCalledWith(updated);
+
+            // It worked: nothing more is asked.
+            await after(60_000);
+            expect(getProject).toHaveBeenCalledTimes(3);
+        });
+
+        it("is given up on after a few tries, and says nothing", async () => {
+            getProject.mockRejectedValue(new Error("offline"));
+            render(<ProjectDocumentsView projectId="p1" />);
+            await act(async () => watch.changed());
+            await after(60_000);
+            expect(getProject).toHaveBeenCalledTimes(4);
+            expect(screen.queryByRole("alert")).toBeNull();
+        });
+
+        it("leaves the trying to a later change", async () => {
+            getProject.mockRejectedValue(new Error("offline"));
+            render(<ProjectDocumentsView projectId="p1" />);
+            await act(async () => watch.changed());
+            await after(500);
+            await act(async () => watch.changed());
+            expect(getProject).toHaveBeenCalledTimes(2);
+            // One run of tries, counted from the later change.
+            await after(999);
+            expect(getProject).toHaveBeenCalledTimes(2);
+            await after(1);
+            expect(getProject).toHaveBeenCalledTimes(3);
+        });
+
+        it("is not tried again once the page was left, whether waiting or still asking", async () => {
+            getProject.mockRejectedValue(new Error("offline"));
+            const first = render(<ProjectDocumentsView projectId="p1" />);
+            await act(async () => watch.changed());
+            first.unmount();
+            await after(60_000);
+            expect(getProject).toHaveBeenCalledTimes(1);
+
+            let fail: (reason: unknown) => void = () => {};
+            getProject.mockReturnValueOnce(
+                new Promise((_, reject) => {
+                    fail = reject;
+                }),
+            );
+            const second = render(<ProjectDocumentsView projectId="p1" />);
+            act(() => watch.changed());
+            second.unmount();
+            await act(async () => fail(new Error("offline")));
+            await after(60_000);
+            expect(getProject).toHaveBeenCalledTimes(2);
+        });
     });
 });

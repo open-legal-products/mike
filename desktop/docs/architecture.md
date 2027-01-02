@@ -101,6 +101,18 @@ the backend's `local-files` module keeps documents as files:
   The folder is renamed when the project is.
 - `<Mike folder>/Exports`: downloads.
 
+The backend can also record a folder elsewhere as a project's folder; it never
+renames or moves such a folder.
+
+The backend takes no folder on a request's word. When the person picks a
+folder in the system's folder picker, or drops one on the window, the app's
+main process tells the backend of it over the channel between the two
+processes (`noteChosenFolder` in `src/local/supervisor.js`, heard by
+`localFiles.chosen.ts`). A request that names a folder, to ask what is in it,
+to make a project of it, to say where a moved one is, or to move the Mike
+folder, is answered from those choices; a path that is not among them is
+answered as a folder that is not there.
+
 The module watches these folders and also re-reads them at least once a
 minute. The file decides what a document says and whether it exists; the app
 decides what it was just asked to do (add, rename, move). A file that

@@ -14,6 +14,17 @@ const storage = vi.hoisted(() => ({
 }));
 const indexing = vi.hoisted(() => ({ startDocumentTextWork: vi.fn() }));
 const logging = vi.hoisted(() => ({ logError: vi.fn() }));
+// Desktop: what the person's file said when a proposal was made of it.
+const localFile = vi.hoisted(() => ({
+  putBack: vi.fn(async () => {}),
+  noteProposalBaseAhead: vi.fn(),
+}));
+const sentry = vi.hoisted(() => ({ reportError: vi.fn() }));
+vi.mock("../documents.localFile", async (original) => ({
+  ...(await original<typeof import("../documents.localFile")>()),
+  noteProposalBaseAhead: localFile.noteProposalBaseAhead,
+}));
+vi.mock("../../../lib/observability/sentry", () => sentry);
 vi.mock("../../../lib/storage", () => storage);
 vi.mock("../documents.indexing", () => indexing);
 vi.mock("../../../lib/log", () => logging);
@@ -231,6 +242,14 @@ describe("prepareDocumentReviewEdits", () => {
     const ids = await extractTrackedChangeIds(Buffer.from(bytes));
     expect(ids.map(change => change.w_id).sort()).toEqual(result!.edits.flatMap(change => [change.del_w_id, change.ins_w_id]).filter(id => id !== null).sort());
     expect(storage.downloadFile).toHaveBeenCalledExactlyOnceWith("source.docx");
+    // Preparing is not publishing: a review that goes on to lose must not
+    // change what the document's open proposal is compared with. What the
+    // source said travels with the preparation instead.
+    expect(localFile.noteProposalBaseAhead).not.toHaveBeenCalled();
+    // The bytes that were read, not a document built again: a zip made a
+    // moment later carries another time and is other bytes.
+    const source = (await storage.downloadFile.mock.results[0].value) as ArrayBuffer;
+    expect(result!.sourceSha256).toBe(createHash("sha256").update(Buffer.from(source)).digest("hex"));
     expect(f.calls.every(call => call.method === "GET")).toBe(true);
     expect(f.calls.find(call => call.target === "document_versions" && call.params.has("id"))?.params.toString())
       .toContain("document_id=eq.doc-1");
@@ -519,6 +538,123 @@ describe("publishDocumentReview", () => {
     expect(indexing.startDocumentTextWork).toHaveBeenCalledExactlyOnceWith(f.db, ["saved-version"]);
     expect(storage.uploadFile).not.toHaveBeenCalled();
     noCleanup();
+  });
+
+  describe("what the person's file said when the edits were made of it (desktop)", () => {
+    const withSource = () => {
+      const input = publicationArgs();
+      return { ...input, prepared: { ...input.prepared, sourceSha256: "hash-of-the-source" } };
+    };
+    const base = { versionId: "version-1", storagePath: "source.docx", sha256: "hash-of-the-source" };
+
+    const recorded = () => {
+      localFile.putBack.mockReset().mockResolvedValue(undefined);
+      localFile.noteProposalBaseAhead.mockReset().mockResolvedValue(localFile.putBack);
+    };
+
+    // Before, not after: a proposal is never published without the record
+    // that says whether the file may be written when a change is accepted.
+    it("is recorded before the edits are published, and is not sent to the database with them", async () => {
+      recorded();
+      const f = database();
+      f.rpcResults.publish_playbook_review = { disposition: "published", run: completedRun() };
+      localFile.noteProposalBaseAhead.mockImplementation(async () => {
+        expect(f.calls).toHaveLength(0);
+        return localFile.putBack;
+      });
+      await publishDocumentReview(f.db, withSource());
+      expect(localFile.noteProposalBaseAhead).toHaveBeenCalledExactlyOnceWith(f.db, "doc-1", base);
+      expect(f.calls).toHaveLength(1);
+      expect(localFile.putBack).not.toHaveBeenCalled();
+      expect(JSON.stringify(f.calls[0].body)).not.toContain("hash-of-the-source");
+    });
+
+    it("keeps the edits unpublished when it cannot be recorded", async () => {
+      recorded();
+      const f = database();
+      f.rpcResults.publish_playbook_review = { disposition: "published", run: completedRun() };
+      const failure = new Error("local file: recording what the file said failed");
+      localFile.noteProposalBaseAhead.mockRejectedValue(failure);
+      const input = withSource();
+
+      await expect(publishDocumentReview(f.db, input)).rejects.toBe(failure);
+
+      // Nothing was published, so nothing can reference the upload.
+      expect(f.calls).toHaveLength(0);
+      cleanedUp(input.prepared.version.storage_path);
+    });
+
+    // The review that lost read the file after it was changed elsewhere.
+    // Keeping its reading would make the winner's edits look safe to
+    // write over that change.
+    it.each(["source_changed", "existing", "missing", "terminal"])("is put back as it was when publication ends %s", async (disposition) => {
+      recorded();
+      const f = database();
+      f.rpcResults.publish_playbook_review = { disposition };
+      await publishDocumentReview(f.db, withSource());
+      expect(localFile.putBack).toHaveBeenCalledTimes(1);
+    });
+
+    it("is put back when the database refused the publication outright", async () => {
+      recorded();
+      const f = database();
+      f.failures.push({ matches: (call) => call.target === "rpc/publish_playbook_review", code: "23505", message: "duplicate" });
+      await expect(publishDocumentReview(f.db, withSource())).rejects.toMatchObject({ code: "23505" });
+      expect(localFile.putBack).toHaveBeenCalledTimes(1);
+    });
+
+    it("is put back when the run turns out to hold another attempt's edits", async () => {
+      recorded();
+      const f = database();
+      f.rpcResults.publish_playbook_review = null;
+      f.rows.playbook_runs = [completedRun()];
+      await publishDocumentReview(f.db, withSource());
+      expect(localFile.putBack).toHaveBeenCalledTimes(1);
+    });
+
+    it("is kept when an unknown outcome turns out to be this attempt's own", async () => {
+      recorded();
+      const f = database();
+      f.rpcResults.publish_playbook_review = null;
+      const input = withSource();
+      f.rows.playbook_runs = [{ ...completedRun(), edited_version_id: input.prepared.version.id }];
+      await publishDocumentReview(f.db, input);
+      expect(localFile.noteProposalBaseAhead).toHaveBeenCalledExactlyOnceWith(f.db, "doc-1", base);
+      expect(localFile.putBack).not.toHaveBeenCalled();
+    });
+
+    // The outcome is not known, so the commit may have happened: the record stays.
+    it("is kept while the outcome is unknown", async () => {
+      recorded();
+      const f = database();
+      f.rpcResults.publish_playbook_review = null;
+      f.rows.playbook_runs = [{ ...completedRun(), status: "running" }];
+      await expect(publishDocumentReview(f.db, withSource())).rejects.toBeInstanceOf(DocumentReviewRetryableError);
+      expect(localFile.putBack).not.toHaveBeenCalled();
+    });
+
+    // Putting it back is not the publication's outcome: a failure is
+    // reported and the answer stands.
+    it("is tried again when it cannot be put back, and a lasting failure reported", async () => {
+      recorded();
+      const f = database();
+      f.rpcResults.publish_playbook_review = { disposition: "source_changed" };
+      localFile.putBack.mockRejectedValue(new Error("local file: putting back what the file said failed"));
+      expect(await publishDocumentReview(f.db, withSource())).toEqual({ disposition: "source_changed" });
+      expect(localFile.putBack).toHaveBeenCalledTimes(2);
+      expect(sentry.reportError).toHaveBeenCalledExactlyOnceWith(
+        expect.any(Error),
+        { tags: { component: "documents", operation: "documents.review_base" } },
+      );
+    });
+
+    it("is not asked about for edits that carry no reading of their source", async () => {
+      recorded();
+      const f = database();
+      f.rpcResults.publish_playbook_review = { disposition: "published", run: completedRun() };
+      await publishDocumentReview(f.db, publicationArgs());
+      expect(localFile.noteProposalBaseAhead).not.toHaveBeenCalled();
+    });
   });
 
   it("publishes text-only findings without inventing a version or edit mapping", async () => {

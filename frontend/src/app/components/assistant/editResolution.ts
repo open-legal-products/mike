@@ -1,6 +1,11 @@
 import { resolveDocumentEdit } from "@/app/lib/mikeApi";
 import type { EditAnnotation } from "../shared/types";
 import { docxEditElements } from "../shared/views/docxRevisionElements";
+import {
+    editConflictCode,
+    raiseEditConflict,
+    type EditConflictContext,
+} from "./editConflict";
 
 export interface EditResolutionHandlers {
     /**
@@ -26,6 +31,10 @@ export interface EditResolutionHandlers {
      * DOM mutation has already been reverted. Parent should surface a
      * warning (e.g. on the DocxView for this document + version) and
      * clear the per-edit in-flight state keyed on `editId`.
+     *
+     * An empty `message` is a failure the person has already been told
+     * about another way (see `reportEditConflict`): there is nothing more to
+     * show, only the in-flight state to clear.
      */
     onError?: (args: {
         editId: string;
@@ -36,13 +45,51 @@ export interface EditResolutionHandlers {
 }
 
 /**
+ * Desktop: an accept the server refused because of the document's own file,
+ * which was changed in another program or is open in one. The person is
+ * asked what to do instead (editConflict.ts) and the edit stays pending.
+ *
+ * Returns false for every other failure, and for any failed reject: the
+ * caller reports those as it always has. `pending` is the document's
+ * undecided changes the caller holds, this one included.
+ */
+export function reportEditConflict(
+    error: unknown,
+    verb: "accept" | "reject",
+    annotation: EditAnnotation,
+    { onResolved, onError }: EditResolutionHandlers,
+    context: EditConflictContext & { pending?: EditAnnotation[] } = {},
+): boolean {
+    const code = verb === "accept" ? editConflictCode(error) : null;
+    if (!code) return false;
+    onError?.({
+        editId: annotation.edit_id,
+        documentId: annotation.document_id,
+        versionId: annotation.version_id ?? null,
+        message: "",
+    });
+    void raiseEditConflict({
+        code,
+        documentId: annotation.document_id,
+        filename: context.filename,
+        onReview: context.onReview,
+        pending: context.pending ?? [annotation],
+        onResolved,
+    });
+    return true;
+}
+
+/**
  * Accepts or rejects one tracked change, wherever the reader asked for it.
  * Resolves to its new status, or null when the change could not be saved.
+ * `context` is what the caller knows that a refused accept can use: the
+ * document's name, and how to open it.
  */
 export async function resolveEdit(
     annotation: EditAnnotation,
     verb: "accept" | "reject",
     { onResolveStart, onResolved, onError }: EditResolutionHandlers,
+    context?: EditConflictContext,
 ): Promise<"accepted" | "rejected" | null> {
     const { edit_id: editId, document_id: documentId } = annotation;
     onResolveStart?.({ editId, documentId, verb });
@@ -65,12 +112,22 @@ export async function resolveEdit(
         });
         return status;
     } catch (e) {
-        console.error("[resolveEdit] resolve failed", e);
         try {
             revert?.();
         } catch (revertErr) {
             console.error("[resolveEdit] revert threw", revertErr);
         }
+        if (
+            reportEditConflict(
+                e,
+                verb,
+                annotation,
+                { onResolved, onError },
+                context,
+            )
+        )
+            return null;
+        console.error("[resolveEdit] resolve failed", e);
         onError?.({
             editId,
             documentId,

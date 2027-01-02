@@ -1,18 +1,23 @@
 /**
  * What the app and the desktop shell ask about the folders: where they are,
- * where one document's file is, and how far a project's reading has got.
+ * where one document's file is, how far a project's reading has got, and
+ * whether a folder can become a project.
  */
 
+import fs from "node:fs/promises";
+import path from "node:path";
 import { type Db } from "../../lib/supabase";
 import { ok, failure, type ServiceResult } from "../../lib/serviceResult";
 import {
   exportsRoot,
+  folderRefusal,
   libraryRoot,
   mikeFolder,
   projectsRoot,
+  type FolderRefusal,
 } from "./localFiles.paths";
-import { isDirectory } from "./localFiles.scan";
-import { projectFolderMissing } from "./localFiles.sync";
+import { isDirectory, scanFolder } from "./localFiles.scan";
+import { homeFolder, projectFolderMissing } from "./localFiles.sync";
 
 export type LocalFolders = { folder: string; library: string; projects: string; exports: string };
 
@@ -144,4 +149,88 @@ export async function getProjectFolder(
     read,
     unreadable,
   });
+}
+
+export type FolderSummary =
+  | {
+      ok: true;
+      folder: string;
+      name: string;
+      documents: number;
+      folders: number;
+      otherFiles: number;
+      /**
+       * Folders in it that were not looked in: no permission, a disk that
+       * answered with an error, or nested deeper than Mike reads. The counts
+       * say nothing of what those hold.
+       */
+      unread: number;
+    }
+  | { ok: false; folder: string; refusal: FolderRefusal | { reason: "not_found" } };
+
+/**
+ * A folder's path with every link in it followed. Of a folder that is not
+ * there (a project's, while its disk is away), the nearest folder above it
+ * that is there is followed, and the rest of the path is put back on: a
+ * folder reached through a link is known for the same place whether or not
+ * it is there just now.
+ */
+export async function onDisk(folder: string): Promise<string> {
+  const whole = path.resolve(folder);
+  const rest: string[] = [];
+  for (let at = whole; ; ) {
+    const real = await fs.realpath(at).catch(() => null);
+    if (real) return path.join(real, ...rest);
+    const above = path.dirname(at);
+    if (above === at) return whole; // Nothing of it is there, not even its disk.
+    rest.unshift(path.basename(at));
+    at = above;
+  }
+}
+
+/** What making a project from `folder` would take in, or why it cannot be one. */
+export async function summarizeFolder(
+  db: Db,
+  args: { userId: string; folder: string; exceptProjectId?: string },
+): Promise<FolderSummary> {
+  const folder = path.resolve(args.folder);
+  if (!path.isAbsolute(args.folder) || !(await isDirectory(folder))) {
+    return { ok: false, folder, refusal: { reason: "not_found" } };
+  }
+  const { data, error } = await db
+    .from("projects")
+    .select("id, name, local_folder")
+    .eq("user_id", args.userId);
+  // Not knowing the other projects is not the same as there being none: a
+  // folder is not passed as free of them on a list that could not be read.
+  if (error) throw new Error("local files: list projects failed", { cause: error });
+  const projects = ((data ?? []) as { id: string; name: string; local_folder: string | null }[])
+    .filter((project) => project.local_folder && project.id !== args.exceptProjectId)
+    .map((project) => ({ id: project.id, name: project.name, folder: project.local_folder! }));
+  const context = { home: homeFolder(), mikeFolder: mikeFolder(), projects };
+  const refusal =
+    folderRefusal(folder, context) ??
+    // And once more by the names the disk itself gives, with every rule: a
+    // link to a project's folder, to the Mike folder or to a system folder
+    // is that folder.
+    folderRefusal(await onDisk(folder), {
+      home: await onDisk(context.home),
+      mikeFolder: context.mikeFolder ? await onDisk(context.mikeFolder) : null,
+      projects: await Promise.all(
+        projects.map(async (project) => ({ ...project, folder: await onDisk(project.folder) })),
+      ),
+    });
+  if (refusal) return { ok: false, folder, refusal };
+  const scan = await scanFolder(folder);
+  // "In 18 folders" counts the folders that hold a document, the chosen one included.
+  const holding = new Set(scan.files.map((file) => file.dir));
+  return {
+    ok: true,
+    folder,
+    name: path.basename(folder),
+    documents: scan.files.length,
+    folders: holding.size,
+    otherFiles: scan.otherFiles,
+    unread: scan.unread.length,
+  };
 }

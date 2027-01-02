@@ -77,6 +77,124 @@ export function documentTypeOf(name: string): string | null {
 
 /** True when `child` is `parent` or inside it. */
 export function isInside(child: string, parent: string): boolean {
-  const relative = path.relative(parent, child);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  return staysInside(path.relative(parent, child), path);
+}
+
+/**
+ * Whether a path relative to a folder stays in that folder. It leaves only
+ * by a ".." of its own: a name that begins with two dots ("..notes") is a
+ * name like any other.
+ */
+function staysInside(relative: string, pathFor: { sep: string; isAbsolute(value: string): boolean }): boolean {
+  if (relative === "..") return false;
+  return !relative.startsWith(`..${pathFor.sep}`) && !pathFor.isAbsolute(relative);
+}
+
+export type FolderRefusal =
+  | { reason: "home" }
+  | { reason: "disk" }
+  | { reason: "system" }
+  | { reason: "mike_folder" }
+  | { reason: "inside_project"; projectId: string; projectName: string }
+  | { reason: "contains_project"; projectId: string; projectName: string };
+
+const SYSTEM_FOLDERS_MAC = ["/Applications", "/System", "/Library", "/usr", "/bin", "/sbin", "/private", "/Volumes"];
+const SYSTEM_FOLDERS_WINDOWS = ["Windows", "Program Files", "Program Files (x86)", "ProgramData"];
+
+/**
+ * Why a folder cannot become a project, or null when it can. A folder that
+ * is too much (the home folder, a whole disk), not the person's (a system
+ * folder), Mike's own, or already part of another project.
+ */
+export function folderRefusal(
+  folder: string,
+  context: {
+    home: string;
+    mikeFolder: string | null;
+    projects: { id: string; name: string; folder: string }[];
+    platform?: NodeJS.Platform;
+  },
+): FolderRefusal | null {
+  const platform = context.platform ?? process.platform;
+  const { pathFor, same, inside } = comparing(platform);
+  const target = pathFor.resolve(folder);
+
+  if (pathFor.parse(target).root === target) return { reason: "disk" };
+  if (platform !== "win32" && /^\/Volumes\/[^/]+$/.test(target)) return { reason: "disk" };
+  if (same(target, pathFor.resolve(context.home))) return { reason: "home" };
+  // A folder that holds the home folder holds everyone's.
+  if (inside(pathFor.resolve(context.home), target)) return { reason: "home" };
+
+  if (platform === "win32") {
+    const root = pathFor.parse(target).root;
+    if (SYSTEM_FOLDERS_WINDOWS.some((name) => inside(target, pathFor.join(root, name)))) {
+      return { reason: "system" };
+    }
+  } else {
+    // On a Mac "/var", "/tmp" and "/etc" are links into "/private", and the
+    // disk names a folder under them by the longer path. It is one folder
+    // under either name, and is judged as one: by the usual name.
+    const usual = target.replace(/^\/private\/(var|tmp|etc)(?=\/|$)/, "/$1");
+    if (
+      SYSTEM_FOLDERS_MAC.some((system) =>
+        system === "/Volumes" ? same(usual, system) : inside(usual, system),
+      )
+    ) {
+      return { reason: "system" };
+    }
+  }
+
+  return folderOverlap(folder, context);
+}
+
+/** How two paths are compared on a system: its separators, and its capitals. */
+function comparing(platform: NodeJS.Platform) {
+  const pathFor = platform === "win32" ? path.win32 : path.posix;
+  const folded = (value: string) => (platform === "linux" ? value : value.toLowerCase());
+  return {
+    pathFor,
+    same: (a: string, b: string) => folded(a) === folded(b),
+    inside: (child: string, parent: string) =>
+      staysInside(pathFor.relative(folded(parent), folded(child)), pathFor),
+  };
+}
+
+/**
+ * The part of `folderRefusal` that is about other folders: the home folder,
+ * the Mike folder and other projects'. (`folderRefusal` as a whole is asked
+ * twice, the second time with every path as the disk itself names it, links
+ * followed: see `summarizeFolder`.)
+ */
+function folderOverlap(
+  folder: string,
+  context: {
+    home?: string;
+    mikeFolder: string | null;
+    projects: { id: string; name: string; folder: string }[];
+    platform?: NodeJS.Platform;
+  },
+): FolderRefusal | null {
+  const { pathFor, same, inside } = comparing(context.platform ?? process.platform);
+  const target = pathFor.resolve(folder);
+
+  if (context.home) {
+    const home = pathFor.resolve(context.home);
+    if (same(target, home) || inside(home, target)) return { reason: "home" };
+  }
+
+  if (context.mikeFolder) {
+    const mike = pathFor.resolve(context.mikeFolder);
+    if (inside(target, mike) || inside(mike, target)) return { reason: "mike_folder" };
+  }
+
+  for (const project of context.projects) {
+    const other = pathFor.resolve(project.folder);
+    if (inside(target, other)) {
+      return { reason: "inside_project", projectId: project.id, projectName: project.name };
+    }
+    if (inside(other, target)) {
+      return { reason: "contains_project", projectId: project.id, projectName: project.name };
+    }
+  }
+  return null;
 }

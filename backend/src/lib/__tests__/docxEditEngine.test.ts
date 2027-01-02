@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import JSZip from "jszip";
 import {
     AlignmentType,
@@ -695,6 +695,29 @@ describe("resolveDocxRevisions", () => {
         expect(rejected.found).toBe(true);
         await expect(extractDocxBodyText(rejected.bytes)).resolves.toBe(await extractDocxBodyText(source));
         expect(await bodyXml(rejected.bytes)).not.toContain("<w:ins ");
+    });
+
+    // The same decision on the same document gives the same file, whenever
+    // it is made: an accept that was not recorded is known by its bytes.
+    it("gives the same bytes whenever it is asked", async () => {
+        const source = await agreement();
+        const edited = await applyDocxEdits(source, [{
+            find: "England", replace: "Scotland", context_before: "law is ", context_after: ".",
+        }], { author: AUTHOR });
+        const [change] = edited.changes;
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            for (const mode of ["accept", "reject"] as const) {
+                vi.setSystemTime(new Date("2026-03-01T09:00:00Z"));
+                const first = await resolveDocxRevisions(edited.bytes, [change.delId!, change.insId!], mode);
+                vi.setSystemTime(new Date("2026-03-02T17:30:00Z"));
+                const second = await resolveDocxRevisions(edited.bytes, [change.delId!, change.insId!], mode);
+                expect(first.found).toBe(true);
+                expect(second.bytes.equals(first.bytes)).toBe(true);
+            }
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("resolves both halves of a substitution", async () => {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import JSZip from "jszip";
 import {
     applyTrackedEdits,
@@ -276,6 +276,22 @@ describe("resolveTrackedChange", () => {
         const { delId, insId } = applied.changes[0];
         return { bytes: applied.bytes, delId: delId!, insId: insId! };
     }
+
+    // An accept that wrote a file and was not recorded is known again by
+    // what it wrote: asked a day later it must write the very same bytes.
+    it.each(["accept", "reject"] as const)("gives the same bytes whenever it is asked: %s", async (mode) => {
+        const { bytes, delId, insId } = await trackedFixture();
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            vi.setSystemTime(new Date("2026-03-01T09:00:00Z"));
+            const first = await resolveTrackedChange(bytes, [delId, insId], mode);
+            vi.setSystemTime(new Date("2026-03-02T17:30:00Z"));
+            const second = await resolveTrackedChange(bytes, [delId, insId], mode);
+            expect(second.bytes.equals(first.bytes)).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 
     it("accept collapses the change to the new text", async () => {
         const { bytes, delId, insId } = await trackedFixture();

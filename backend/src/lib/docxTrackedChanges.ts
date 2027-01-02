@@ -38,15 +38,16 @@ function setZipEntry(
     zip: JSZip,
     pathSlash: string,
     content: string | Buffer,
+    options?: { date: Date },
 ): void {
     const backslash = pathSlash.replace(/\//g, "\\");
     // If the archive already stores the entry under backslashes, keep it
     // there so we don't emit both variants side by side.
     if (!zip.file(pathSlash) && zip.file(backslash)) {
-        zip.file(backslash, content);
+        zip.file(backslash, content, options);
         return;
     }
-    zip.file(pathSlash, content);
+    zip.file(pathSlash, content, options);
 }
 
 // ---------------------------------------------------------------------------
@@ -1180,7 +1181,10 @@ export async function resolveTrackedChange(
 
     const builder = createBuilder();
     const rebuilt = ensureXmlDeclaration(builder.build(tree));
-    setZipEntry(zip, "word/document.xml", rebuilt);
+    // The entry keeps the time it had. Written with the time of day, the
+    // same decision on the same document would give other bytes each time
+    // it is made, and a decision made twice is known by its bytes.
+    setZipEntry(zip, "word/document.xml", rebuilt, { date: docXmlFile.date });
     const out = await zip.generateAsync({
         type: "nodebuffer",
         compression: "DEFLATE",

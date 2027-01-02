@@ -107,3 +107,70 @@ test("a save that could not be written is tried again without being asked", (t) 
   assert.equal(settings.waiting("mikeFolder"), false);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { mikeFolder: "/Volumes/Work/Mike" });
 });
+
+// The file is there and holds everything, but cannot be read just now (held
+// by another program, or its disk is slow to answer), and cannot be written
+// either. When it can be again, what is written is all of it with the new
+// setting, not the new setting alone.
+test("a file that cannot be read is not replaced by the one setting that was being saved", (t) => {
+  const file = inTemp(t);
+  createSettings(() => file).save({ mikeFolder: "/Volumes/Work/Mike", dark: true });
+  let away = true;
+  const refused = () => Object.assign(new Error("resource busy"), { code: "EBUSY" });
+  const files = {
+    ...fs,
+    readFileSync: (...args) => {
+      if (away) throw refused();
+      return fs.readFileSync(...args);
+    },
+    writeFileSync: (...args) => {
+      if (away) throw refused();
+      return fs.writeFileSync(...args);
+    },
+  };
+  let again = null;
+  const settings = createSettings(() => file, {
+    files,
+    log: () => {},
+    retry: (run) => {
+      again = run;
+      return () => {};
+    },
+  });
+
+  settings.save({ width: 900 });
+  assert.equal(settings.waiting("width"), true);
+  assert.equal(settings.load().width, 900);
+
+  away = false;
+  again();
+
+  assert.equal(settings.waiting("width"), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), {
+    mikeFolder: "/Volumes/Work/Mike",
+    dark: true,
+    width: 900,
+  });
+});
+
+// It could be read but not written: nothing is written over it with less
+// than it holds, even though reading it has failed too by the next try.
+test("a file that can no longer be read is written from what was last read of it", (t) => {
+  const file = inTemp(t);
+  createSettings(() => file).save({ mikeFolder: "/Volumes/Work/Mike" });
+  let unreadable = false;
+  const files = {
+    ...fs,
+    readFileSync: (...args) => {
+      if (unreadable) throw Object.assign(new Error("resource busy"), { code: "EBUSY" });
+      return fs.readFileSync(...args);
+    },
+  };
+  const settings = createSettings(() => file, { files, log: () => {}, retry: () => () => {} });
+  assert.equal(settings.load().mikeFolder, "/Volumes/Work/Mike");
+
+  unreadable = true;
+  settings.save({ dark: true });
+
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { mikeFolder: "/Volumes/Work/Mike", dark: true });
+});

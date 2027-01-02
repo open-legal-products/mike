@@ -1,7 +1,7 @@
 /**
  * The desktop app keeps every document as a file in the person's own folders.
- * A page asks the app's window to show one, move one to the Trash or open a
- * folder. It names the document or project and is never given,
+ * A page asks the app's window to show one, move one to the Trash, open a
+ * folder or pick one. It names the document or project and is never given,
  * and never sends, a path of its own choosing. In a browser none of this
  * exists and every function here answers as if nothing was done.
  */
@@ -74,4 +74,26 @@ export type DesktopFolderTarget = "mike" | "library" | "exports" | { project: st
 /** Open one of Mike's folders, or a project's, in Finder or File Explorer. */
 export async function openDesktopFolder(target: DesktopFolderTarget): Promise<boolean> {
     return (await desktopBridge()?.files?.open(target)) ?? false;
+}
+
+/** Ask the person to pick a folder. Null if they picked none. */
+export async function chooseDesktopFolder(): Promise<string | null> {
+    return (await desktopBridge()?.files?.chooseFolder()) ?? null;
+}
+
+/**
+ * The folder among what was dropped on the page, if exactly one thing was
+ * dropped and it is a folder. A page uses this to offer a project made from
+ * that folder.
+ */
+export function droppedFolderPath(transfer: DataTransfer | null): string | null {
+    const files = desktopBridge()?.files;
+    if (!files || !transfer || transfer.items.length !== 1) return null;
+    const item = transfer.items[0];
+    if (item.kind !== "file") return null;
+    const entry = item.webkitGetAsEntry?.();
+    if (!entry?.isDirectory) return null;
+    const file = item.getAsFile();
+    if (!file) return null;
+    return files.pathFor(file) || null;
 }

@@ -1,37 +1,37 @@
 {
   "generatedBy": "backend/tools/db-surface-inventory.mjs",
   "handleMembers": {
-    "from": 694,
-    "rpc": 207
+    "from": 719,
+    "rpc": 208
   },
   "builderMethods": {
     "verbs": {
       "delete": 83,
       "insert": 41,
-      "select": 506,
-      "update": 136,
+      "select": 523,
+      "update": 145,
       "upsert": 12
     },
     "filters": {
-      "eq": 873,
+      "eq": 907,
       "filter": 10,
       "gt": 8,
       "gte": 3,
       "ilike": 1,
-      "in": 161,
-      "is": 79,
+      "in": 163,
+      "is": 84,
       "lt": 20,
       "lte": 7,
       "neq": 12,
-      "not": 21,
+      "not": 23,
       "or": 16
     },
     "modifiers": {
-      "limit": 37,
-      "maybeSingle": 144,
+      "limit": 41,
+      "maybeSingle": 149,
       "order": 68,
       "range": 12,
-      "single": 80,
+      "single": 81,
       "throwOnError": 1
     }
   },
@@ -69,15 +69,15 @@
     "chat_access_grants": 8,
     "chat_messages": 17,
     "chat_subagent_runs": 4,
-    "chats": 23,
+    "chats": 24,
     "courtlistener_citation_index": 2,
     "courtlistener_opinion_cluster_index": 2,
     "db_jobs": 26,
     "default_skill_installations": 4,
-    "document_edits": 9,
+    "document_edits": 12,
     "document_version_texts": 3,
-    "document_versions": 33,
-    "documents": 95,
+    "document_versions": 37,
+    "documents": 106,
     "hidden_skills": 2,
     "library_folders": 22,
     "memory_consolidation_results": 3,
@@ -103,7 +103,7 @@
     "project_access_grants": 9,
     "project_org_access_overrides": 8,
     "project_subfolders": 25,
-    "projects": 31,
+    "projects": 36,
     "quick_actions": 6,
     "skill_open_source_submissions": 3,
     "skill_org_access_overrides": 5,
@@ -115,7 +115,7 @@
     "tabular_review_chats": 20,
     "tabular_review_row_sources": 4,
     "tabular_review_rows": 8,
-    "tabular_reviews": 36,
+    "tabular_reviews": 37,
     "upload_processing_jobs": 8,
     "upload_session_files": 18,
     "upload_sessions": 13,
@@ -135,7 +135,7 @@
     "word_documents": 4
   },
   "selects": {
-    "distinct": 265,
+    "distinct": 272,
     "withoutColumns": 0,
     "star": 94,
     "embedded": {
@@ -271,6 +271,7 @@
       "document_edits: id,change_id,del_w_id,ins_w_id,deleted_text,inserted_text,context_before,context_after",
       "document_edits: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
       "document_edits: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "document_edits: id,del_w_id,ins_w_id",
       "document_edits: id,document_id,change_id,del_w_id,ins_w_id,status",
       "document_edits: id,document_id,version_id,change_id,status,created_at,resolved_at",
       "document_edits: id,document_id,version_number,source,filename,file_type,size_bytes,content_sha256,deleted_at,created_at",
@@ -295,6 +296,7 @@
       "document_versions: id,document_id,version_number",
       "document_versions: id,document_id,version_number,source,filename,file_type,size_bytes,content_sha256,deleted_at,created_at",
       "document_versions: id,file_type,deleted_at",
+      "document_versions: id,filename,version_number",
       "document_versions: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
       "document_versions: id,storage_path",
       "document_versions: id,storage_path,file_type,filename,content_sha256,text_revision,size_bytes,created_at",
@@ -306,6 +308,7 @@
       "document_versions: id,version_number",
       "document_versions: id,version_number,source,created_at,filename,file_type,size_bytes,page_count,textless_page_count",
       "document_versions: id,version_number,source,created_at,filename,file_type,size_bytes,page_count,textless_page_count,deleted_at,deleted_by",
+      "document_versions: storage_path",
       "document_versions: storage_path,pdf_storage_path",
       "document_versions: storage_path,pdf_storage_path,content_sha256",
       "document_versions: storage_path,pdf_storage_path,version_number,filename,source,file_type,size_bytes,page_count,textless_page_count",
@@ -351,6 +354,9 @@
       "documents: id,user_id,project_id,org_id,skill_id",
       "documents: id,user_id,project_id,org_id,skill_id,current_version_id",
       "documents: id,user_id,project_id,skill_id,org_id",
+      "documents: local_path,local_size",
+      "documents: local_storage_key,local_path,local_edit_base_sha256,current_version_id",
+      "documents: project_id,local_path",
       "hidden_skills: *",
       "hidden_skills: id",
       "hidden_skills: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
@@ -581,6 +587,7 @@
       "projects: id,local_folder,local_folder_kind",
       "projects: id,name",
       "projects: id,name,cm_number,created_at",
+      "projects: id,name,local_folder",
       "projects: id,name,local_folder,local_folder_kind",
       "projects: id,name,org_id",
       "projects: id,org_id",
@@ -1413,7 +1420,7 @@
       ]
     },
     "delete_document_version": {
-      "calls": 1,
+      "calls": 2,
       "args": [
         "p_actor_id",
         "p_document_id",
@@ -2761,8 +2768,8 @@
   },
   "responseFields": {
     "count": 3,
-    "data": 535,
-    "error": 693,
+    "data": 551,
+    "error": 726,
     "status": 6
   },
   "errorFields": {
@@ -3051,17 +3058,17 @@
   "unresolved": [
     {
       "kind": "builder method on an untraced receiver",
-      "at": "src/modules/documents/documents.reviewPublication.ts:62",
+      "at": "src/modules/documents/documents.reviewPublication.ts:70",
       "detail": ".throwOnError() on select(...args)"
     },
     {
       "kind": "builder method referenced without a call",
-      "at": "src/modules/documents/documents.reviewPublication.ts:61",
+      "at": "src/modules/documents/documents.reviewPublication.ts:69",
       "detail": "query.select.bind"
     },
     {
       "kind": "builder method replaced",
-      "at": "src/modules/documents/documents.reviewPublication.ts:62",
+      "at": "src/modules/documents/documents.reviewPublication.ts:70",
       "detail": "query.select = (...args) => select(...args).throwOnError() as ReadBuilder"
     },
     {
@@ -3111,12 +3118,12 @@
     },
     {
       "kind": "rpc name",
-      "at": "src/modules/documents/documents.reviewPublication.ts:65",
+      "at": "src/modules/documents/documents.reviewPublication.ts:73",
       "detail": "...args"
     },
     {
       "kind": "table",
-      "at": "src/modules/documents/documents.reviewPublication.ts:60",
+      "at": "src/modules/documents/documents.reviewPublication.ts:68",
       "detail": "table"
     }
   ]

@@ -215,6 +215,9 @@ export const CODE_KINDS: Readonly<Record<string, UserErrorKind>> = {
     upload_target_busy: "conflict",
     access_inherited: "conflict",
     setup_complete: "conflict",
+    file_changed_on_disk: "conflict",
+    file_in_use: "conflict",
+    folder_refused: "validation",
     signup_email_not_configured: "forbidden",
     email_links_unavailable: "forbidden",
     // A sign-in step the deployment's API was set up without; retrying changes nothing.

@@ -1,7 +1,11 @@
 import {
   completeInlineDocumentCleanup,
   createDocumentVersion,
+  isHeldFileError,
+  isLocalFileVersion,
+  localFileInUse,
   updateDocumentVersion,
+  withLocalDocumentLock,
 } from "../documents/documents.service";
 // Background processing for sealed upload-session files.
 //
@@ -160,6 +164,18 @@ class DeletedDocumentError extends AppError {
 class ChangedDocumentError extends AppError {
   constructor(readonly orphanedKeys: string[] = []) {
     super("upload.document_changed", "document_changed");
+  }
+}
+
+/**
+ * Desktop: the person's file is open in another program that will not let it
+ * be replaced (Word on Windows), or is read-only. Nothing is wrong with the
+ * save and nothing was written; trying the same job again would only find the
+ * file still held, so the editor is told and the person saves again.
+ */
+class LocalFileHeldError extends AppError {
+  constructor(options?: { cause?: unknown }) {
+    super("upload.local_file_held", "local_file_held", options);
   }
 }
 
@@ -390,6 +406,13 @@ async function buildPdfRendition(args: {
   }
 }
 
+/** What the stored object says now, read through. */
+async function storedSha256(key: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of await createFileReadStream(key)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
 /** All three writes finish slow file processing before the final permission
  * check. Standalone uploads need no extra DB reads. */
 async function prepareVersionFiles(
@@ -400,16 +423,49 @@ async function prepareVersionFiles(
     artifact: SealedFileArtifact;
     documentId: string;
     skillId?: string | null;
+    /**
+     * Desktop: the version is the person's own file. The save replaces that
+     * file, under the key it already has, instead of going to a new object.
+     * The key is never among the returned `keys`: those are deleted when the
+     * save loses, and deleting this one would remove the document's file.
+     *
+     * `sha256` is what the file said when it was found safe to replace. It
+     * is read again here, after every wait on the database and immediately
+     * before the write: a save in another program meanwhile is not replaced.
+     */
+    inPlace?: { key: string; sha256: string };
   },
 ) {
   const { session, file, artifact, documentId, skillId } = args;
+  const inPlaceKey = args.inPlace?.key;
   const versionSlug = session.purpose === "document_create"
     ? undefined
     : file.resource_id.replace(/-/g, "");
-  const sourcePath = versionSlug
+  const sourcePath = inPlaceKey ?? (versionSlug
     ? versionStorageKey(session.user_id, documentId, versionSlug, file.filename)
-    : storageKey(session.user_id, documentId, file.filename);
-  await copyFile(file.sealed_storage_path, sourcePath);
+    : storageKey(session.user_id, documentId, file.filename));
+  if (inPlaceKey) {
+    // Nothing written here can be taken back, so the last permission check
+    // comes before the write as well as after the slow work below.
+    if (skillId) {
+      const access = await validateSkillAssetAccess(skillId, session.user_id, session.user_email ?? undefined, db);
+      if (!access.ok) throw new UploadDestinationChangedError();
+    }
+    if ((await storedSha256(inPlaceKey)) !== args.inPlace!.sha256) throw new ChangedDocumentError();
+    try {
+      await copyFile(file.sealed_storage_path, inPlaceKey);
+    } catch (error) {
+      // Storage wraps what the disk said; the code is on its cause. The
+      // disk's own error is kept as the cause here, not the wrapper: this is
+      // a held file and is named as one, not as a storage failure.
+      if (isHeldFileError(error)) {
+        throw new LocalFileHeldError({ cause: error instanceof StorageOperationError ? error.cause : error });
+      }
+      throw error;
+    }
+  } else {
+    await copyFile(file.sealed_storage_path, sourcePath);
+  }
   // Editor saves may skip conversion. An uploaded PDF is its own rendition.
   const skipPdf = session.purpose === "document_version_replace" &&
     session.destination.generate_pdf === false && file.file_type !== "pdf";
@@ -428,7 +484,9 @@ async function prepareVersionFiles(
     file.file_type === "pdf"
       ? await countTextlessPdfPages(artifact.filePath)
       : null;
-  const keys = pdfPath && pdfPath !== sourcePath ? [sourcePath, pdfPath] : [sourcePath];
+  const keys = [sourcePath, pdfPath].filter(
+    (key, index, all): key is string => Boolean(key) && key !== inPlaceKey && all.indexOf(key) === index,
+  );
   if (skillId) {
     const access = await validateSkillAssetAccess(skillId, session.user_id, session.user_email ?? undefined, db);
     if (!access.ok) throw new UploadDestinationChangedError(keys);
@@ -769,6 +827,15 @@ async function processReplacementDocumentVersion(
     throw currentError ?? new Error("version_not_found");
   }
 
+  // Desktop: a save to the version that is the person's own file goes into
+  // that file. A save to an assistant's proposal is not that version, and
+  // stays out of the file until its changes are accepted.
+  if (await isLocalFileVersion(db, documentId, current.storage_path)) {
+    return withLocalDocumentLock(documentId, () =>
+      replaceLocalFile(db, { session, file, artifact, documentId, versionId }),
+    );
+  }
+
   const expectedHash = session.destination.expected_content_sha256 as string | undefined;
   if (expectedHash) {
     // A worker retry after committing the replacement must be idempotent.
@@ -817,6 +884,93 @@ async function processReplacementDocumentVersion(
     throw error ?? new Error("version_update_returned_no_data");
 
   return updated;
+}
+
+const LOCAL_VERSION_COLUMNS =
+  "id, storage_path, pdf_storage_path, version_number, source, created_at, filename, file_type, size_bytes, page_count, content_sha256";
+
+/**
+ * Desktop: replace the person's file with a saved version of it, and record
+ * what the file now says. Runs one at a time for a document.
+ *
+ * What is compared with the hash the editor loaded is the file itself, read
+ * here, not the row: another program may have saved since the folder was last
+ * read. It is read twice: here, to decide what kind of save this is, and
+ * again once the save has been authorized, immediately before the write
+ * (prepareVersionFiles). A read and the replacement cannot be made one step,
+ * so a save in another program that lands between that second read and the
+ * write (the time the write takes) is still replaced.
+ */
+async function replaceLocalFile(
+  db: Db,
+  args: {
+    session: UploadSessionRow;
+    file: UploadFileRow;
+    artifact: SealedFileArtifact;
+    documentId: string;
+    versionId: string;
+  },
+) {
+  const { session, file, artifact, documentId, versionId } = args;
+  const readVersion = async () => {
+    const { data, error } = await db
+      .from("document_versions")
+      .select(LOCAL_VERSION_COLUMNS)
+      .eq("id", versionId)
+      .eq("document_id", documentId)
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (error) throw error;
+    return data;
+  };
+  // Read again now that nothing else is deciding on this document.
+  const current = await readVersion();
+  if (!current || !(await isLocalFileVersion(db, documentId, current.storage_path))) {
+    throw new ChangedDocumentError();
+  }
+  const key = current.storage_path as string;
+
+  const onDisk = await storedSha256(key);
+  const expectedHash = session.destination.expected_content_sha256 as string | undefined;
+  // Already there: this job ran before and stopped after writing the file.
+  const written = onDisk === artifact.sha256;
+  if (!written && expectedHash && onDisk !== expectedHash) throw new ChangedDocumentError();
+  if (!written && (await localFileInUse(db, documentId))) throw new LocalFileHeldError();
+
+  if (written && current.content_sha256 === artifact.sha256) return current;
+  const access = await recheckDestination(db, session, file);
+  const { metadata, keys } = written
+    ? {
+        // What was made to show the old file is not shown for the new one.
+        // A PDF is shown as it is: that path is the file's own.
+        metadata: file.file_type === "pdf"
+          ? { size_bytes: artifact.size }
+          : { size_bytes: artifact.size, pdf_storage_path: null },
+        keys: [] as string[],
+      }
+    : await prepareVersionFiles(db, {
+        session, file, artifact, documentId, skillId: access.skillId, inPlace: { key, sha256: onDisk },
+      });
+
+  // The name stays the file's own: the save replaced its contents, not its name.
+  const patch = { ...metadata, content_sha256: artifact.sha256, created_at: new Date().toISOString() };
+  const first = await updateDocumentVersion(db, documentId, versionId, patch, {
+    expectedStoragePath: key,
+    expectedContentSha256: current.content_sha256 ?? null,
+  });
+  if (first.error) throw first.error;
+  if (first.data) return first.data;
+  // The folder was read between the write and this record, and the new
+  // contents recorded first. Anything else means the version is no longer
+  // this file; the file keeps what was saved and the folder's next reading
+  // records it.
+  const second = await updateDocumentVersion(db, documentId, versionId, patch, {
+    expectedStoragePath: key,
+    expectedContentSha256: artifact.sha256,
+  });
+  if (second.error) throw second.error;
+  if (second.data) return second.data;
+  throw new ChangedDocumentError(keys);
 }
 
 /** The document an upload session file lands in, including legacy references. */
@@ -1102,11 +1256,15 @@ export async function processUploadJob(
         terminalProcessingFailure =
           error instanceof DeletedDocumentError ||
           error instanceof ChangedDocumentError ||
+          error instanceof LocalFileHeldError ||
           error instanceof UploadDestinationChangedError ||
           error instanceof InvalidPdfFileError ||
           (error instanceof DocxValidationError && error.code !== "processing_failed");
         if (
           !(error instanceof ChangedDocumentError) &&
+          // Handled where it is shown: the editor keeps the edits open and
+          // says the save did not go through.
+          !(error instanceof LocalFileHeldError) &&
           !(error instanceof UploadDestinationChangedError) &&
           !(error instanceof InvalidPdfFileError) &&
           !(error instanceof DocxValidationError && error.code === "invalid_docx_package")

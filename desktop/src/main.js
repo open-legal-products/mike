@@ -16,8 +16,9 @@ const {
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const { mikeFolderPath, ensureMikeFolder, exportsDir } = require("./local/mike-folder");
+const { mikeFolderPath, ensureMikeFolder, exportsDir, leftBehindNotice } = require("./local/mike-folder");
 const { moveToTrash } = require("./local/trash");
+const { readAnswer, placeIn } = require("./local/files-answer");
 
 const LOCAL_FRONTEND_URL = require("./local/config").FRONTEND_URL;
 const SHELL_PAGE = path.join(__dirname, "pages", "shell.html");
@@ -921,8 +922,8 @@ async function filesRequest(pathname, init = {}) {
       ...init.headers,
     },
   });
-  const body = await response.json().catch(() => null);
-  return { ok: response.ok, status: response.status, body };
+  // A success that could not be read whole is not an answer (files-answer.js).
+  return readAnswer(response);
 }
 
 // A document of the person's own: `known` once the backend has answered for
@@ -933,15 +934,18 @@ async function documentFile(documentId) {
   if (typeof documentId !== "string" || !/^[0-9a-f-]{36}$/i.test(documentId)) {
     return { known: false, file: null, current: false };
   }
-  const { ok, body } = await filesRequest(`/documents/${documentId}`);
-  const file = ok && typeof body?.path === "string" ? body.path : null;
-  return { known: ok, file, current: !!file && body.current === true };
+  const answer = await filesRequest(`/documents/${documentId}`);
+  const { known, at: file } = placeIn(answer, "path");
+  return { known, file, current: !!file && answer.body.current === true };
 }
 
+// A project's folder and whose it is, or null when the backend did not say.
 async function projectFolder(projectId) {
   if (typeof projectId !== "string" || !/^[0-9a-f-]{36}$/i.test(projectId)) return null;
-  const { ok, body } = await filesRequest(`/projects/${projectId}`);
-  return ok && body ? body : null;
+  const answer = await filesRequest(`/projects/${projectId}`);
+  // Both, or it is not the answer: a folder is put in the Trash going by whose it is.
+  if (!placeIn(answer, "folder").known || !Object.hasOwn(answer.body, "kind")) return null;
+  return answer.body;
 }
 
 // Show in Finder / Show in Explorer. This stands where the web app downloads
@@ -971,9 +975,8 @@ ipcMain.handle("mike:files-trash-folder", async (event, scope, folderId) => {
   if (!fromTab(event)) return false;
   if (scope !== "library" && scope !== "project") return false;
   if (typeof folderId !== "string" || !/^[0-9a-f-]{36}$/i.test(folderId)) return false;
-  const { ok, body } = await filesRequest(`/folders/${scope}/${folderId}`);
-  if (!ok) return false;
-  const dir = typeof body?.path === "string" ? body.path : null;
+  const { known, at: dir } = placeIn(await filesRequest(`/folders/${scope}/${folderId}`), "path");
+  if (!known) return false;
   if (!dir) return true;
   return moveToTrash(dir, { trash: (target) => shell.trashItem(target), what: "a folder" });
 });
@@ -995,6 +998,25 @@ ipcMain.handle("mike:files-open", async (event, target) => {
   else if (target && typeof target.project === "string") dir = (await projectFolder(target.project))?.folder;
   if (!dir || !fs.existsSync(dir)) return false;
   return (await shell.openPath(dir)) === "";
+});
+// The folder picker for a project made from a folder the person has.
+ipcMain.handle("mike:files-choose-folder", async (event) => {
+  if (!fromTab(event) || !win) return null;
+  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    title: "Choose a folder",
+    buttonLabel: "Choose",
+    properties: ["openDirectory"],
+  });
+  if (canceled || !filePaths[0]) return null;
+  // The backend reads only folders it was told of this way.
+  require("./local/supervisor").noteChosenFolder(filePaths[0]);
+  return filePaths[0];
+});
+// A folder dropped on the window is chosen too. The path is the one the
+// system gave for the dropped item (preload.js), not one a page wrote.
+ipcMain.on("mike:files-dropped", (event, dropped) => {
+  if (!fromTab(event) || typeof dropped !== "string" || !path.isAbsolute(dropped)) return;
+  require("./local/supervisor").noteChosenFolder(dropped);
 });
 
 async function moveMikeFolder() {
@@ -1034,6 +1056,10 @@ async function moveMikeFolder() {
         detail: `It is now at ${result.body.folder}. Mike will keep trying to save that while it is open. If it cannot, it will look in the old place the next time it starts.`,
       });
     }
+    // Files that were in use while the old folder was cleared are still in
+    // it, and may say more there than their copies in the new one.
+    const stayed = leftBehindNotice(result.body.left, from);
+    if (stayed) dialog.showMessageBox(win, { type: "warning", message: stayed });
     return;
   }
   const reason = result.body?.reason;
@@ -1046,7 +1072,9 @@ async function moveMikeFolder() {
         ? "There is already a Mike folder there with files in it. Choose another place."
         : reason === "inside"
           ? "Choose a place outside the Mike folder."
-          : "Your documents are where they were. Try again, or choose another place.",
+          : reason === "in_project"
+            ? "Choose a place outside your project folders."
+            : "Your documents are where they were. Try again, or choose another place.",
   });
 }
 

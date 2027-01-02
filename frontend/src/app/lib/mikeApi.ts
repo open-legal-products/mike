@@ -35,6 +35,7 @@ import type { RouterProfileLists } from "@mike/client";
 import { reportedUpstreamMessage, workspaceOrgId } from "@mike/client";
 import { announceChange, topicsOfApiPath } from "./crossTab";
 import { trashDocumentFile, trashFolder, trashName, trashProjectFolder } from "./desktopFiles";
+import { DESKTOP } from "./target";
 import { addWording } from "./documentWording";
 import { UserVisibleError } from "@mike/client";
 import {
@@ -179,6 +180,12 @@ export class MikeApiError extends Error {
     code: string | null;
     requestId: string | null;
     reportingOwner?: typeof BACKEND_REPORTING_OWNER;
+    /**
+     * Why a folder was refused, as a `folder_refused` answer gives it: a
+     * reason from a fixed list and, for two of them, the project in the way.
+     * Read it with `folderRefusalOf`, which checks its shape.
+     */
+    refusal?: unknown;
 
     constructor(args: {
         message: string;
@@ -186,6 +193,7 @@ export class MikeApiError extends Error {
         code?: string | null;
         requestId?: string | null;
         reportingOwner?: typeof BACKEND_REPORTING_OWNER;
+        refusal?: unknown;
     }) {
         super(args.message);
         this.name = "MikeApiError";
@@ -193,6 +201,7 @@ export class MikeApiError extends Error {
         this.code = args.code ?? null;
         this.requestId = args.requestId ?? null;
         this.reportingOwner = args.reportingOwner;
+        if (args.refusal !== undefined) this.refusal = args.refusal;
     }
 }
 
@@ -316,6 +325,7 @@ async function toApiError(
             detail?: unknown;
             code?: unknown;
             request_id?: unknown;
+            refusal?: unknown;
         };
         const requestId =
             typeof parsed.request_id === "string"
@@ -337,6 +347,7 @@ async function toApiError(
             code,
             requestId,
             ...(parsed.reporting_owner === BACKEND_REPORTING_OWNER ? { reportingOwner: BACKEND_REPORTING_OWNER } : {}),
+            ...(code === "folder_refused" && parsed.refusal ? { refusal: parsed.refusal } : {}),
             // A 4xx whose body carries no usable `detail` is a malformed
             // error response, and it is treated as one. `API error: 409` used
             // to be produced here instead — and because a 4xx message is the
@@ -605,6 +616,8 @@ export async function createProject(
     org_id?: string,
     memory_enabled?: boolean,
     visibility?: ContentVisibility,
+    /** Desktop: a folder the person already has, to make the project from. */
+    folder?: string,
 ): Promise<Project> {
     const project = await apiRequest<Project>("projects.manage", "/projects", {
         method: "POST",
@@ -616,6 +629,7 @@ export async function createProject(
             org_id,
             memory_enabled,
             visibility,
+            folder,
         }),
     });
     notifyProjectsChanged();
@@ -1799,7 +1813,8 @@ export async function updateProject(
 }
 
 export async function deleteProject(projectId: string): Promise<void> {
-    // Desktop: the folder Mike made for the project goes to the Trash first.
+    // Desktop: a folder Mike made for the project goes to the Trash first.
+    // A folder the person already had is not touched.
     if (!(await trashProjectFolder(projectId))) {
         throw new UserVisibleError(
             `The project's folder could not be moved to the ${trashName()}, so the project was not deleted.`,
@@ -2485,9 +2500,7 @@ export async function deleteProjectFolder(
     folderId: string,
 ): Promise<void> {
     await trashFolderFirst("project", folderId);
-    await apiRequest("documents.directory", `/projects/${projectId}/folders/${folderId}`, {
-        method: "DELETE",
-    });
+    await forgetTrashedFolder(`/projects/${projectId}/folders/${folderId}`);
 }
 
 export async function moveSubfolderToFolder(
@@ -2783,9 +2796,7 @@ export async function deleteLibraryFolder(
 ): Promise<void> {
     // Templates are Mike's own and have no folder on disk; the window answers so.
     await trashFolderFirst("library", folderId);
-    await apiRequest("documents.directory", libraryUrl(kind, `/folders/${folderId}`), {
-        method: "DELETE",
-    });
+    await forgetTrashedFolder(libraryUrl(kind, `/folders/${folderId}`));
 }
 
 export async function moveLibraryFolder(
@@ -3067,6 +3078,22 @@ async function trashFolderFirst(scope: "library" | "project", folderId: string):
     );
 }
 
+/**
+ * Deletes the record of a folder that `trashFolderFirst` has dealt with.
+ *
+ * Desktop: once the folder is in the Trash, Mike's own look at the disk may
+ * take it off its lists before this asks. "No such folder" is then what was
+ * asked for, and not a failure to tell the person of.
+ */
+async function forgetTrashedFolder(path: string): Promise<void> {
+    try {
+        await apiRequest("documents.directory", path, { method: "DELETE" });
+    } catch (error) {
+        if (DESKTOP && error instanceof MikeApiError && error.status === 404) return;
+        throw error;
+    }
+}
+
 export async function deleteDocument(documentId: string): Promise<void> {
     // Desktop: the document is a file of the person's, and Delete moves it
     // to the Trash. It is never erased outright.
@@ -3106,6 +3133,140 @@ export interface LocalFilesRevisions {
 
 export async function getLocalFilesRevisions(signal?: AbortSignal): Promise<LocalFilesRevisions> {
     return apiRequest<LocalFilesRevisions>("documents.directory", "/local-files/revisions", { signal });
+}
+
+/** A project's folder, and how far reading its documents has got. */
+export interface ProjectFolderStatus {
+    folder: string | null;
+    /** `new`: Mike made the folder. `existing`: the person already had it. */
+    kind: "new" | "existing" | null;
+    /** The folder was moved, renamed or is on a drive that is not connected. */
+    missing: boolean;
+    documents: number;
+    read: number;
+    unreadable: number;
+}
+
+export async function getProjectFolderStatus(projectId: string): Promise<ProjectFolderStatus> {
+    return apiRequest<ProjectFolderStatus>(
+        "documents.directory",
+        `/local-files/projects/${encodeURIComponent(projectId)}`,
+    );
+}
+
+/** Why a folder cannot be a project. */
+export type FolderRefusal =
+    | { reason: PlainFolderRefusalReason }
+    | { reason: "inside_project" | "contains_project"; projectId: string; projectName: string };
+
+/**
+ * `not_this_project` is said only of a folder a project is pointed at after
+ * it moved (Locate folder): it holds none of that project's documents.
+ */
+type PlainFolderRefusalReason =
+    | "home"
+    | "disk"
+    | "system"
+    | "mike_folder"
+    | "not_found"
+    | "not_this_project";
+
+const FOLDER_REFUSAL_REASONS: readonly string[] = [
+    "home",
+    "disk",
+    "system",
+    "mike_folder",
+    "not_found",
+    "not_this_project",
+] satisfies PlainFolderRefusalReason[];
+
+/** The refusal a `folder_refused` error carries, or null when it carries none. */
+export function folderRefusalOf(error: unknown): FolderRefusal | null {
+    if (!(error instanceof MikeApiError) || error.code !== "folder_refused") return null;
+    const refusal = error.refusal as { reason?: unknown; projectId?: unknown; projectName?: unknown } | undefined;
+    if (!refusal || typeof refusal.reason !== "string") return null;
+    if (FOLDER_REFUSAL_REASONS.includes(refusal.reason)) {
+        return { reason: refusal.reason as PlainFolderRefusalReason };
+    }
+    if (
+        (refusal.reason === "inside_project" || refusal.reason === "contains_project") &&
+        typeof refusal.projectId === "string" &&
+        typeof refusal.projectName === "string"
+    ) {
+        return { reason: refusal.reason, projectId: refusal.projectId, projectName: refusal.projectName };
+    }
+    return null;
+}
+
+/** What a folder holds, counted before a project is made from it. */
+export type FolderSummary =
+    | {
+          ok: true;
+          folder: string;
+          name: string;
+          documents: number;
+          folders: number;
+          otherFiles: number;
+          /**
+           * Folders in it that were not looked in: no permission, a disk
+           * that answered with an error, or nested deeper than Mike reads.
+           * The counts say nothing of what those hold.
+           */
+          unread: number;
+      }
+    | { ok: false; folder: string; refusal: FolderRefusal };
+
+export async function summarizeLocalFolder(path: string): Promise<FolderSummary> {
+    return apiRequest<FolderSummary>("projects.manage", "/local-files/folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path }),
+    });
+}
+
+/** Tell Mike where a project's folder is now, after it was moved. */
+export async function locateProjectFolder(projectId: string, path: string): Promise<{ folder: string }> {
+    return apiRequest("projects.manage", `/local-files/projects/${encodeURIComponent(projectId)}/locate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path }),
+    });
+}
+
+/**
+ * Keep the assistant's proposed edits as a new file beside the original,
+ * which is left as it is on disk.
+ */
+export async function saveDocumentEditsAsCopy(documentId: string): Promise<{
+    filename: string;
+    /**
+     * The proposed edits that are in the copy, and so are decided. One
+     * proposed while the copy was being written is not among them.
+     */
+    accepted_edit_ids: string[];
+    /**
+     * The version the document shows now, and where to download it. With
+     * every edit decided the proposal is gone, so what named it names this
+     * instead. Null when the server could not say.
+     */
+    version_id: string | null;
+    download_url: string | null;
+}> {
+    const saved = await apiRequest<{
+        filename: string;
+        accepted_edit_ids: string[];
+        version_id?: string | null;
+        download_url?: string | null;
+    }>(
+        "documents.directory",
+        `/single-documents/${encodeURIComponent(documentId)}/edits/save-copy`,
+        { method: "POST" },
+    );
+    return {
+        ...saved,
+        version_id: saved.version_id ?? null,
+        download_url: saved.download_url ?? null,
+    };
 }
 
 interface DocumentEditResolution {

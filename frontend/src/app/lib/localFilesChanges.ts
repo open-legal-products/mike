@@ -16,14 +16,20 @@ import { DESKTOP } from "./target";
 export type LocalFilesScope = "library" | { project: string };
 
 const POLL_MS = 2_000;
+/** How long one answer is waited for before the next tick may ask again. */
+const ANSWER_WITHIN_MS = 10_000;
 
 type Listener = () => void;
 const listeners = new Map<string, Set<Listener>>();
 let seen: LocalFilesRevisions | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
-let asking = false;
-// An answer was asked for and did not come, before any had. Whatever
-// changed on disk since then was never told to anyone.
+// The request under way, if any. Only its answer is taken: one that comes
+// after it was given up on, or after the listening stopped, is nobody's.
+let asking: AbortController | null = null;
+// There is nothing yet to compare an answer with, and the lists on screen
+// are older than the first answer will be: one was asked for and did not
+// come, or the page was not in view to ask. Whatever changed on disk since
+// the lists were loaded was never told to anyone.
 let missed = false;
 
 const keyOf = (scope: LocalFilesScope) => (scope === "library" ? "library" : `project:${scope.project}`);
@@ -33,10 +39,23 @@ function revisionOf(revisions: LocalFilesRevisions, key: string): string | undef
 }
 
 async function check() {
-    if (asking || typeof document === "undefined" || document.visibilityState === "hidden") return;
-    asking = true;
+    if (asking || typeof document === "undefined") return;
+    if (document.visibilityState === "hidden") {
+        if (!seen) missed = true;
+        return;
+    }
+    const request = new AbortController();
+    asking = request;
+    // An answer that never comes must not be the last thing asked.
+    const deadline = setTimeout(() => {
+        request.abort();
+        if (asking !== request) return;
+        asking = null;
+        if (!seen) missed = true;
+    }, ANSWER_WITHIN_MS);
     try {
-        const now = await getLocalFilesRevisions();
+        const now = await getLocalFilesRevisions(request.signal);
+        if (asking !== request) return;
         const before = seen;
         seen = now;
         // The first answer is only where things stand; lists were just
@@ -52,9 +71,10 @@ async function check() {
     } catch {
         // Nobody asked for this check and nothing the person did fails with
         // it: the next tick asks again.
-        if (!seen) missed = true;
+        if (asking === request && !seen) missed = true;
     } finally {
-        asking = false;
+        clearTimeout(deadline);
+        if (asking === request) asking = null;
     }
 }
 
@@ -70,6 +90,10 @@ function stop() {
     clearInterval(timer);
     timer = null;
     seen = null;
+    missed = false;
+    // Whoever listens next asks for themselves.
+    asking?.abort();
+    asking = null;
     document.removeEventListener("visibilitychange", onVisible);
 }
 

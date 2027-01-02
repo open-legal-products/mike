@@ -16,6 +16,7 @@ import { EXTRACTION_OPS } from "../../../lib/extraction/ops";
 import { ExtractionBusyError, ExtractionLimitError, withExtractionRequest, withExtractionSlot } from "../../../lib/extraction/isolated";
 import { Document, Packer, Paragraph } from "docx";
 import { diagnosticErrorTags } from "../../../lib/observability/sentryPrivacy";
+import { StorageOperationError } from "../../../lib/storage";
 
 const mocks = vi.hoisted(() => ({
   maxUploadBytes: 100 * 1024 * 1024,
@@ -1524,6 +1525,217 @@ describe("upload processing", () => {
     expect(mocks.createFileReadStream).toHaveBeenCalledWith("old/key");
   });
 
+  // Desktop: a document is a file in the person's folder, and the version
+  // that is that file is stored under a key that stands for it. An editor
+  // save to that version has to go into the file.
+  describe("an editor save to a document that is a file in a folder", () => {
+    const KEY = "documents/user/doc/source.pdf";
+    const onDisk = Buffer.from("what the file said when the editor opened it");
+    const hashOf = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+    const local = { data: { local_storage_key: KEY, local_path: null, local_edit_base_sha256: null, current_version_id: "v" } };
+    const fileVersion = (contentSha256 = hashOf(onDisk)) =>
+      ({ data: { id: "v", storage_path: KEY, content_sha256: contentSha256, filename: "Lease.pdf" } });
+    const save = (db: unknown, expected = hashOf(onDisk)) => processUploadFile(db as never, {
+      ...baseSession, purpose: "document_version_replace",
+      destination: { document_id: "doc", version_id: "v", expected_content_sha256: expected, generate_pdf: false },
+    }, baseFile);
+    /** The file holds `bytes`; everything else read is the sealed upload. */
+    const fileSays = (bytes: Buffer) => mocks.createFileReadStream.mockImplementation(
+      (key: string) => Readable.from([key === KEY ? bytes : pdfBytes]),
+    );
+
+    beforeEach(() => { vi.stubEnv("MIKE_LOCAL_FILES", "1"); });
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it("replaces the file, under the key it already has", async () => {
+      fileSays(onDisk);
+      const db = fakeDb({
+        documents: [local, local, local, ownDocument],
+        document_versions: [fileVersion(), fileVersion(), { data: currentVersion }, { data: { id: "v" } }],
+      });
+
+      expect(await save(db)).toEqual({ id: "v" });
+
+      // Through the key: the storage layer replaces the real file in one step.
+      expect(mocks.copyFile.mock.calls).toEqual([[baseFile.sealed_storage_path, KEY]]);
+      const patch = db.calls.find((call) => call.operation === "update")?.payload as Record<string, unknown>;
+      // Pointing the version at a new object would leave the file saying the
+      // old thing, with no version being the file any more.
+      expect(patch).toMatchObject({ storage_path: KEY, content_sha256: hashOf(pdfBytes) });
+      // The file keeps its own name.
+      expect(patch).not.toHaveProperty("filename");
+    });
+
+    // The row still says what the editor loaded; the file was saved in
+    // another program since the folder was last read.
+    it("does not replace a file that was changed in another program, whatever the row says", async () => {
+      fileSays(Buffer.from("saved in Word a moment ago"));
+      const db = fakeDb({
+        documents: [local, local],
+        document_versions: [fileVersion(), fileVersion()],
+      });
+
+      const thrown = await save(db).catch((error: unknown) => error);
+
+      expect(thrown).toMatchObject({ message: "document_changed", orphanedKeys: [] });
+      expect(mocks.copyFile).not.toHaveBeenCalled();
+      expect(db.calls.some((call) => call.operation === "update")).toBe(false);
+    });
+
+    it("only records the save when an earlier try already wrote the file", async () => {
+      fileSays(pdfBytes);
+      const db = fakeDb({
+        documents: [local, local, ownDocument],
+        document_versions: [fileVersion(), fileVersion(), { data: currentVersion }, { data: { id: "v" } }],
+      });
+
+      expect(await save(db)).toEqual({ id: "v" });
+
+      expect(mocks.copyFile).not.toHaveBeenCalled();
+      const patch = db.calls.find((call) => call.operation === "update")?.payload as Record<string, unknown>;
+      expect(patch).toMatchObject({ content_sha256: hashOf(pdfBytes) });
+      // A PDF is shown as it is: what shows it is the file itself.
+      expect(patch).not.toHaveProperty("pdf_storage_path");
+    });
+
+    // What was made to show the old file (a .doc shown as a PDF) is not
+    // what shows the new one: it is made again from the file when asked for.
+    it("drops what showed the old file when only the record was missing", async () => {
+      fileSays(pdfBytes);
+      const db = fakeDb({
+        documents: [local, local, ownDocument],
+        document_versions: [fileVersion(), fileVersion(), { data: { ...currentVersion, file_type: "doc" } }, { data: { id: "v" } }],
+      });
+
+      expect(await processUploadFile(db as never, {
+        ...baseSession, purpose: "document_version_replace",
+        destination: { document_id: "doc", version_id: "v", expected_content_sha256: hashOf(onDisk), generate_pdf: false },
+      }, { ...baseFile, file_type: "doc", filename: "contract.doc" })).toEqual({ id: "v" });
+
+      expect(mocks.copyFile).not.toHaveBeenCalled();
+      expect(db.calls.find((call) => call.operation === "update")?.payload)
+        .toMatchObject({ content_sha256: hashOf(pdfBytes), pdf_storage_path: null });
+    });
+
+    it("answers a retry of a finished save without touching the file", async () => {
+      fileSays(pdfBytes);
+      const db = fakeDb({
+        documents: [local, local],
+        document_versions: [fileVersion(hashOf(pdfBytes)), fileVersion(hashOf(pdfBytes))],
+      });
+
+      expect(await save(db)).toMatchObject({ id: "v", storage_path: KEY });
+      expect(mocks.copyFile).not.toHaveBeenCalled();
+      expect(db.calls.some((call) => call.operation === "update")).toBe(false);
+    });
+
+    // The folder was read between the write and the record, and recorded the
+    // new contents first. That is this save, not a conflict.
+    it("is not a conflict when the folder's reading recorded the new contents first", async () => {
+      fileSays(onDisk);
+      const db = fakeDb({
+        documents: [local, local, local, ownDocument],
+        document_versions: [fileVersion(), fileVersion(), { data: currentVersion }, { data: null }, { data: { id: "v" } }],
+      });
+
+      expect(await save(db)).toEqual({ id: "v" });
+    });
+
+    // What a lost save lists is deleted. The key is the person's file.
+    it("never lists the file for deletion when the save loses", async () => {
+      fileSays(onDisk);
+      const db = fakeDb({
+        documents: [local, local, local, ownDocument],
+        document_versions: [fileVersion(), fileVersion(), { data: currentVersion }, { data: null }, { data: null }],
+      });
+
+      const thrown = await save(db).catch((error: unknown) => error);
+
+      expect(thrown).toMatchObject({ message: "document_changed", orphanedKeys: [] });
+    });
+
+    // The re-read is the last thing before the write: after every wait on
+    // the database, which is when a save in another program can land.
+    it("does not replace a file that was saved in another program while the save was being authorized", async () => {
+      let reads = 0;
+      mocks.createFileReadStream.mockImplementation((key: string) => {
+        if (key !== KEY) return Readable.from([pdfBytes]);
+        // First read: as the editor loaded it. Second, just before the write: saved elsewhere.
+        return Readable.from([reads++ === 0 ? onDisk : Buffer.from("saved in Word meanwhile")]);
+      });
+      const db = fakeDb({
+        documents: [local, local, local, ownDocument],
+        document_versions: [fileVersion(), fileVersion(), { data: currentVersion }],
+      });
+
+      const thrown = await save(db).catch((error: unknown) => error);
+
+      expect(thrown).toMatchObject({ message: "document_changed", orphanedKeys: [] });
+      expect(reads).toBe(2);
+      expect(mocks.copyFile).not.toHaveBeenCalled();
+      expect(db.calls.some((call) => call.operation === "update")).toBe(false);
+    });
+
+    it("reads the file again only once the save has been authorized", async () => {
+      const seen: Array<[string, number]> = [];
+      const answers = {
+        documents: [local, local, local, ownDocument],
+        document_versions: [fileVersion(), fileVersion(), { data: currentVersion }, { data: { id: "v" } }],
+      };
+      // How many of the database's answers are still to be asked for.
+      const unasked = () => answers.documents.length + answers.document_versions.length;
+      const db = fakeDb(answers);
+      mocks.createFileReadStream.mockImplementation((key: string) => {
+        if (key === KEY) seen.push(["file read", unasked()]);
+        return Readable.from([key === KEY ? onDisk : pdfBytes]);
+      });
+      mocks.copyFile.mockImplementation(async () => void seen.push(["file replaced", unasked()]));
+
+      expect(await save(db)).toEqual({ id: "v" });
+
+      expect(seen.map(([what]) => what)).toEqual(["file read", "file read", "file replaced"]);
+      // The database was asked things after the first read, and nothing
+      // between the second and the write. Only recording the save is left.
+      expect(seen[1][1]).toBeLessThan(seen[0][1]);
+      expect(seen[2][1]).toBe(seen[1][1]);
+      expect(seen[2][1]).toBe(1);
+    });
+
+    // Storage wraps what the disk said: the code is on the cause, not the error.
+    it("says the file is held when another program will not let it be replaced", async () => {
+      fileSays(onDisk);
+      mocks.copyFile.mockRejectedValue(new StorageOperationError("copy", {
+        cause: Object.assign(new Error("resource busy or locked"), { code: "EBUSY" }),
+      }));
+      const db = fakeDb({
+        documents: [local, local, local, ownDocument],
+        document_versions: [fileVersion(), fileVersion(), { data: currentVersion }],
+      });
+
+      const thrown = await save(db).catch((error: unknown) => error);
+
+      expect(diagnosticErrorTags(thrown)).toEqual({ error_kind: "upload.local_file_held" });
+      expect(db.calls.some((call) => call.operation === "update")).toBe(false);
+    });
+
+    // A save to an assistant's proposal is not the file: it stays out of the
+    // file until its changes are accepted.
+    it("leaves the file alone when the version saved is a proposal", async () => {
+      fileSays(onDisk);
+      const proposal = { data: { id: "v", storage_path: "documents/user/doc/edits/p.pdf", content_sha256: hashOf(pdfBytes.subarray(0, 4)) } };
+      const db = fakeDb({
+        documents: [local, ownDocument],
+        document_versions: [proposal, { data: currentVersion }, { data: { id: "v" } }],
+      });
+
+      await save(db, proposal.data.content_sha256);
+
+      expect(mocks.copyFile.mock.calls[0][1]).not.toBe(KEY);
+      expect((db.calls.find((call) => call.operation === "update")?.payload as { storage_path: string }).storage_path)
+        .toMatch(/\/versions\//);
+    });
+  });
+
   // The upsert that makes a retry idempotent is also what brings a document
   // the user deleted mid-processing back from the dead. Only a row this
   // upload already wrote (marker set) can have been deleted.
@@ -1845,6 +2057,48 @@ describe("upload processing", () => {
     await processUploadJob(db as never, "job-1", "worker-1");
     expect(db.calls).toContainEqual(expect.objectContaining({ table: "upload_session_files", operation: "update", payload: expect.objectContaining({ error_code: "document_changed" }) }));
     expect(db.calls.some((call) => call.table === "upload_processing_jobs" && (call.payload as { status?: string })?.status === "queued")).toBe(false);
+    expect(db.remaining).toHaveLength(0);
+  });
+
+  // Desktop: Word on Windows holds a document it has open. Nothing is wrong
+  // with the save; trying the same job again would find the file still held.
+  it("ends a save to a file another program holds without retrying it or reporting a fault", async () => {
+    vi.stubEnv("MIKE_LOCAL_FILES", "1");
+    const KEY = "documents/user/doc/source.pdf";
+    const onDisk = Buffer.from("what the file said");
+    const expected = createHash("sha256").update(onDisk).digest("hex");
+    mocks.createFileReadStream.mockImplementation((key: string) => Readable.from([key === KEY ? onDisk : pdfBytes]));
+    mocks.copyFile.mockRejectedValue(new StorageOperationError("copy", {
+      cause: Object.assign(new Error("resource busy or locked"), { code: "EBUSY" }),
+    }));
+    const local = { data: { local_storage_key: KEY, local_path: null, local_edit_base_sha256: null, current_version_id: "v" } };
+    const version = { data: { id: "v", storage_path: KEY, content_sha256: expected } };
+    const db = scriptedDb([
+      { data: { id: "job-1", session_id: baseSession.id, file_id: baseFile.id, attempts: 1, locked_by: "worker-1" } },
+      { data: { ...baseSession, purpose: "document_version_replace", destination: { document_id: "doc", version_id: "v", expected_content_sha256: expected } } },
+      { data: baseFile },
+      { data: { id: "job-1" } },
+      { error: null },
+      version, local, version, local, local,
+      { data: { id: "doc", user_id: baseSession.user_id } },
+      { data: { id: "v", storage_path: KEY, file_type: "pdf" } },
+      { data: { id: "job-1" } },
+      { error: null },
+      { data: { id: "job-1" } },
+      { data: [] },
+      { data: { id: "job-1" } },
+    ]);
+    try {
+      await processUploadJob(db as never, "job-1", "worker-1");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(db.calls).toContainEqual(expect.objectContaining({ table: "upload_session_files", operation: "update", payload: expect.objectContaining({ status: "error", error_code: "processing_failed" }) }));
+    expect(db.calls.some((call) => call.table === "upload_processing_jobs" && (call.payload as { status?: string })?.status === "queued")).toBe(false);
+    expect(mocks.reportError).not.toHaveBeenCalled();
+    // The file is never among what a failed save cleans up.
+    expect(mocks.enqueueStorageCleanup).not.toHaveBeenCalled();
+    expect(mocks.deleteFile).not.toHaveBeenCalledWith(KEY);
     expect(db.remaining).toHaveLength(0);
   });
 

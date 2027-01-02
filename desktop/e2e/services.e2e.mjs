@@ -7,7 +7,7 @@
 // Runs the app from source by default. MIKE_E2E_BINARY runs the packaged app
 // at that path, and MIKE_E2E_PACKAGED=1 the one `npm run dist:local` built.
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -100,7 +100,10 @@ try {
   // The Mike folder was made without asking, the project has a folder in
   // it, and the page can ask for a document to be shown but is given no path
   // to anything.
-  assert.deepEqual((await readdir(mikeFolder)).sort(), ["Exports", "Library", "Projects"]);
+  // (The shell makes Projects and Exports; the backend makes the Library on
+  // its first look, once it knows that nothing is recorded in one.)
+  await until("the Mike folder's three parts", async () =>
+    (await readdir(mikeFolder)).sort().join() === "Exports,Library,Projects", 15_000);
   await until("the project's folder", async () =>
     (await readdir(path.join(mikeFolder, "Projects"))).includes("Lease review"), 15_000);
   const bridge = await page.evaluate(() => Object.fromEntries(
@@ -108,12 +111,35 @@ try {
   ));
   assert.deepEqual(bridge, {
     show: "function", trash: "function", trashFolder: "function", trashProjectFolder: "function",
-    open: "function",
+    open: "function", chooseFolder: "function", pathFor: "function",
   });
   assert.equal(await page.evaluate(() => window.mikeDesktop.files.show("00000000-0000-4000-8000-000000000000")), false);
   assert.equal(await page.evaluate(() => window.mikeDesktop.files.trash("../../etc/passwd")), false);
   assert.equal(await page.evaluate(() => window.mikeDesktop.files.trashFolder("project", "../../etc")), false);
   assert.equal(await page.evaluate(() => window.mikeDesktop.files.trashFolder("anything", "00000000-0000-4000-8000-000000000000")), false);
+
+  // A page can point the backend only at a folder the person chose in the
+  // system's folder picker: any other path is answered as not there.
+  const ownFolder = path.join(root, "Lease papers");
+  await mkdir(ownFolder);
+  const asked = (folder) => page.evaluate(async (at) => {
+    const response = await fetch("/api/local-files/folder", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: at }),
+    });
+    return response.json();
+  }, folder);
+  assert.deepEqual(await asked(ownFolder), { ok: false, refusal: { reason: "not_found" } });
+  await app.evaluate(({ dialog }, folder) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
+  }, ownFolder);
+  assert.equal(await page.evaluate(() => window.mikeDesktop.files.chooseFolder()), ownFolder);
+  const chosen = await asked(ownFolder);
+  assert.equal(chosen.ok, true, JSON.stringify(chosen));
+  assert.equal(chosen.name, "Lease papers");
+  assert.deepEqual(await asked(root), { ok: false, refusal: { reason: "not_found" } }, "its parent was not chosen");
 
   // 3. A page that heads for a sign-in page is signed in again and carries on.
   await page.evaluate(() => { window.location.href = "/login?next=%2Fprojects"; });

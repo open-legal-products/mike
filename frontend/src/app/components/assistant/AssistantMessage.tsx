@@ -40,7 +40,10 @@ import { useSmoothedReveal } from "./message/useSmoothedReveal";
 import { MarkdownContent } from "./message/MarkdownContent";
 import { currentCitationSteps } from "@/app/lib/citationsRecorded";
 import { CitationsBlock, buildCitationAppendix } from "./message/CitationSources";
-import { EditCardsSection } from "./message/EditCardsSection";
+import {
+    EditCardsSection,
+    EditsSavedAsCopyListener,
+} from "./message/EditCardsSection";
 import {
     AskInputsBlock,
     CourtListenerBlock,
@@ -163,9 +166,10 @@ function AssistantMessageImpl({
     const contentDivRef = useRef<HTMLDivElement | null>(null);
     const [isCopied, setIsCopied] = useState(false);
     // Per-document override of the download URL, set as Accept/Reject resolves
-    // each tracked change and produces a new version.
+    // each tracked change and produces a new version. The version goes with
+    // it: the one the answer named may be gone once its changes are decided.
     const [resolvedOverrides, setResolvedOverrides] = useState<
-        Record<string, string>
+        Record<string, { url: string; versionId: string | null }>
     >({});
 
     const handleEditResolved = (args: {
@@ -175,10 +179,11 @@ function AssistantMessageImpl({
         versionId: string | null;
         downloadUrl: string | null;
     }) => {
-        if (args.downloadUrl) {
+        const { downloadUrl, versionId } = args;
+        if (downloadUrl) {
             setResolvedOverrides((prev) => ({
                 ...prev,
-                [args.documentId]: args.downloadUrl as string,
+                [args.documentId]: { url: downloadUrl, versionId },
             }));
         }
         onEditResolved?.(args);
@@ -1149,7 +1154,15 @@ function AssistantMessageImpl({
                                 // render the bare EditCard — no value in
                                 // bulk controls for a single item.
                                 if (cards.length <= 1) {
-                                    return cards;
+                                    return (
+                                        <>
+                                            <EditsSavedAsCopyListener
+                                                pending={pending}
+                                                onResolved={handleEditResolved}
+                                            />
+                                            {cards}
+                                        </>
+                                    );
                                 }
                                 return (
                                     <EditCardsSection
@@ -1157,6 +1170,13 @@ function AssistantMessageImpl({
                                         filenameByDocId={filenameByDocId}
                                         cards={cards}
                                         resolvedCount={resolvedCount}
+                                        onViewClick={(annotation, filename) =>
+                                            onEditViewClick?.(
+                                                annotation,
+                                                filename,
+                                                editTargets,
+                                            )
+                                        }
                                         onResolveStart={onEditResolveStart}
                                         onResolved={handleEditResolved}
                                         onError={onEditError}
@@ -1194,7 +1214,9 @@ function AssistantMessageImpl({
                         >();
                         for (const e of edited)
                             latestByDoc.set(e.document_id, e);
-                        return Array.from(latestByDoc.values()).map((e) => (
+                        return Array.from(latestByDoc.values()).map((e) => {
+                            const resolved = resolvedOverrides[e.document_id];
+                            return (
                             <div
                                 key={`edited-download-${e.document_id}`}
                                 className="flex flex-col gap-2 mt-2 mb-3"
@@ -1202,12 +1224,18 @@ function AssistantMessageImpl({
                                 <DocDownloadBlock
                                     filename={e.filename}
                                     download_url={
-                                        resolvedOverrides[e.document_id] ??
-                                        e.download_url
+                                        resolved?.url ?? e.download_url
                                     }
                                     versionNumber={e.version_number ?? null}
                                     documentId={e.document_id}
-                                    versionId={e.version_id ?? null}
+                                    // The version that deciding the
+                                    // changes left, where it said: the one
+                                    // the answer named may be gone by then.
+                                    versionId={
+                                        resolved?.versionId ??
+                                        e.version_id ??
+                                        null
+                                    }
                                     onOpen={
                                         onOpenDocument
                                             ? () =>
@@ -1235,7 +1263,8 @@ function AssistantMessageImpl({
                                     }
                                 />
                             </div>
-                        ));
+                            );
+                        });
                     })()}
 
                 {/* Download cards for created docs — generated docs now

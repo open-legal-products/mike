@@ -106,11 +106,44 @@ function tempBeside(target: string): string {
   return path.join(path.dirname(target), `.${randomUUID()}.mike-tmp`);
 }
 
-/** Put `write`'s output where `target` is, whole or not at all. */
+/** Only the person themselves: what a file being written has until it is whole. */
+const PRIVATE_MODE = 0o600;
+
+/**
+ * Give the file about to replace `target` the permissions `target` has, so
+ * that a document the person keeps to themselves is not opened to everyone
+ * who can reach the folder by being edited. (Its group too, where this user
+ * may give it; a rename would otherwise make it this user's own group's.
+ * Where the group cannot be given, the group's permissions are dropped.)
+ * With nothing there to take after, it stays the person's own.
+ */
+async function takeAccessOf(target: string, temp: string): Promise<void> {
+  const existing = await fs.stat(target).catch(() => null);
+  if (!existing) return;
+  let mode = existing.mode & 0o7777;
+  if (process.platform !== "win32" && typeof process.getuid === "function") {
+    await fs.chown(temp, process.getuid(), existing.gid).catch(() => {});
+    // Where the group could not be given, what the old group could do must
+    // not pass to this user's own group: nobody gains access by an edit.
+    const made = await fs.stat(temp);
+    if (made.gid !== existing.gid) mode &= ~0o2070;
+  }
+  await fs.chmod(temp, mode);
+}
+
+/**
+ * Put `write`'s output where `target` is, whole or not at all. What is
+ * written beside it meanwhile can be read by nobody else, and what replaces
+ * it can be read by whoever could read it before.
+ */
 async function replaceFile(target: string, write: (temp: string) => Promise<void>): Promise<void> {
   const temp = tempBeside(target);
   try {
+    await (await fs.open(temp, "wx", PRIVATE_MODE)).close();
     await write(temp);
+    // A copy can bring its source's permissions with it.
+    await fs.chmod(temp, PRIVATE_MODE);
+    await takeAccessOf(target, temp);
     await fs.rename(temp, target);
   } catch (error) {
     await fs.rm(temp, { force: true }).catch(() => {});
@@ -207,7 +240,10 @@ export function createFilesystemStorageAdapter(): StorageAdapter {
     const temp = target === stored
       ? `${target}.${randomUUID()}.part`
       : tempBeside(target);
-    const handle = await fs.open(temp, "wx");
+    // A file of the person's own is replaced under the permissions it has;
+    // a blob in the store is made as the store makes its files.
+    const linked = target !== stored;
+    const handle = linked ? await fs.open(temp, "wx", PRIVATE_MODE) : await fs.open(temp, "wx");
     let committed = false;
     let written = 0;
     const bounded = new Transform({
@@ -235,6 +271,7 @@ export function createFilesystemStorageAdapter(): StorageAdapter {
       body.pipe(bounded);
       await completed;
       if (written !== maxBytes) throw new BlobUploadSizeError();
+      if (linked) await takeAccessOf(target, temp);
       await fs.rename(temp, target);
       committed = true;
     } finally {
@@ -379,8 +416,27 @@ export function createFilesystemStorageAdapter(): StorageAdapter {
         await fs.mkdir(path.dirname(target), { recursive: true });
         // Refuses a name that is taken. The bytes are at both places until
         // the link is written, so a reader never finds neither.
-        await fs.copyFile(stored, target, fs.constants.COPYFILE_EXCL);
-        const made = await fs.stat(target).catch(() => null);
+        //
+        // Made and filled through one open file, which is then asked what it
+        // is: that answer is about the copy made here and nothing else. Asked
+        // of the name afterwards, it could be about a file that had already
+        // taken the copy's place, and that file would be removed below as if
+        // it were the copy.
+        const copy = await fs.open(target, "wx");
+        let made: Awaited<ReturnType<typeof copy.stat>> | null = null;
+        try {
+          await copy.writeFile(createReadStream(stored));
+          made = await copy.stat();
+        } catch (error) {
+          const own = await copy.stat().catch(() => null);
+          await copy.close().catch(() => {});
+          const there = await fs.stat(target).catch(() => null);
+          if (own && there && there.dev === own.dev && there.ino === own.ino) {
+            await fs.rm(target, { force: true }).catch(() => {});
+          }
+          throw error;
+        }
+        await copy.close();
         try {
           await this.link(key, target);
         } catch (error) {
@@ -398,7 +454,6 @@ export function createFilesystemStorageAdapter(): StorageAdapter {
           // it meanwhile is someone's own, and stays.
           const there = await fs.stat(target).catch(() => null);
           const ours =
-            !!made &&
             !!there &&
             there.dev === made.dev &&
             there.ino === made.ino &&

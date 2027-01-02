@@ -6,10 +6,12 @@ import { AppError } from "../../lib/appError";
 import { applyDocxEdits } from "../../lib/docxEditEngine";
 import type { EditInput } from "../../lib/docxTrackedChanges";
 import { contentSha256 } from "../../lib/documentVersions";
+import { reportError } from "../../lib/observability/sentry";
 import { deleteFileBestEffort, downloadFile, uploadFile } from "../../lib/storage";
 import type { Db } from "../../lib/supabase";
 import { profileAttributionName } from "../../lib/userLookup";
 import { startDocumentTextWork } from "./documents.indexing";
+import { noteProposalBaseAhead, withLocalDocumentLock } from "./documents.localFile";
 
 /**
  * The publication RPC was called and its commit outcome is unknown. Nothing
@@ -29,6 +31,12 @@ const UNPUBLISHED_UPLOAD = "playbook-review-unpublished";
 export type PreparedReviewEdits = {
   documentId: string;
   expectedVersion: { id: string; storagePath: string };
+  /**
+   * What the source said when these edits were made of it. Desktop: recorded
+   * for the document only when this preparation is the one published, so a
+   * review that loses cannot change what the winner's edits are compared to.
+   */
+  sourceSha256?: string;
   version: {
     id: string; storage_path: string; source: "assistant_edit";
     filename: string; file_type: "docx"; size_bytes: number;
@@ -123,6 +131,7 @@ export async function prepareDocumentReviewEdits(db: Db, args: {
   }
   return {
     documentId: args.documentId, expectedVersion: args.expectedVersion,
+    sourceSha256: contentSha256(raw),
     version: {
       id, storage_path: path, source: "assistant_edit", filename: previous?.filename?.trim() || "Untitled document",
       file_type: "docx", size_bytes: edited.bytes.byteLength, page_count: null,
@@ -165,7 +174,59 @@ export function discardUnpublishedReviewUpload(
  * in flight. Document deletion only removes objects a version references, so
  * an upload leaked here would keep the contract text after the document.
  */
-export async function publishDocumentReview(db: Db, args: {
+export function publishDocumentReview(db: Db, args: {
+  runId: string; userId: string; summary: string;
+  findings: readonly Record<string, unknown>[];
+  prepared: PreparedReviewEdits | null;
+}): Promise<ReviewPublication> {
+  // Desktop: what the proposal's file said is recorded and the proposal
+  // published with nothing deciding on the document in between.
+  return args.prepared
+    ? withLocalDocumentLock(args.prepared.documentId, () => publishDocumentReviewInTurn(db, args))
+    : publishDocumentReviewInTurn(db, args);
+}
+
+/**
+ * Desktop: once published these edits are the document's proposal, and what
+ * their source said is what an accepted change is compared with. That is
+ * recorded before publication, inside the document's turn, so a proposal is
+ * never published without it: if it cannot be recorded, nothing is published
+ * and the review fails like any other that could not be prepared.
+ *
+ * Returns how to put the earlier record back. Only the preparation that is
+ * published keeps its record; one that turns out not to be (another review
+ * won, the source changed) puts back what was there.
+ */
+async function recordBaseAhead(db: Db, prepared: PreparedReviewEdits): Promise<(() => Promise<void>) | null> {
+  if (!prepared.sourceSha256) return null;
+  return noteProposalBaseAhead(db, prepared.documentId, {
+    versionId: prepared.expectedVersion.id,
+    storagePath: prepared.expectedVersion.storagePath,
+    sha256: prepared.sourceSha256,
+  });
+}
+
+/**
+ * This preparation was not published, so the record made for it is taken
+ * back. The publication's own outcome stands whatever happens here: a failure
+ * is reported, not thrown. The record then names this preparation's source,
+ * which a later accept compares the file with; if they differ the accept is
+ * refused, and the proposal can still be kept as a copy.
+ */
+async function putBaseBack(putBack: (() => Promise<void>) | null): Promise<void> {
+  if (!putBack) return;
+  try {
+    await putBack();
+  } catch {
+    try {
+      await putBack();
+    } catch (error) {
+      reportError(error, { tags: { component: "documents", operation: "documents.review_base" } });
+    }
+  }
+}
+
+async function publishDocumentReviewInTurn(db: Db, args: {
   runId: string; userId: string; summary: string;
   findings: readonly Record<string, unknown>[];
   prepared: PreparedReviewEdits | null;
@@ -174,6 +235,16 @@ export async function publishDocumentReview(db: Db, args: {
   const discardUpload = async () => {
     if (prepared) await discardUnpublishedReviewUpload(prepared);
   };
+  let putBack: (() => Promise<void>) | null = null;
+  if (prepared) {
+    try {
+      putBack = await recordBaseAhead(db, prepared);
+    } catch (error) {
+      // The publication RPC has not been called: nothing can reference the upload.
+      await discardUpload();
+      throw error;
+    }
+  }
   let result: ReviewPublication;
   let reconciled = false;
   try {
@@ -194,6 +265,7 @@ export async function publishDocumentReview(db: Db, args: {
     const code = (error as { code?: unknown } | null)?.code;
     if (typeof code === "string" && (/^(22|23)/.test(code) || code === "P0002")) {
       await discardUpload();
+      await putBaseBack(putBack);
       throw error;
     }
     let run: Record<string, unknown> | null = null;
@@ -211,6 +283,14 @@ export async function publishDocumentReview(db: Db, args: {
   // Answered by the RPC: `existing` and `source_changed` completed the run
   // without this upload, and `missing`/`terminal` wrote nothing.
   if (!reconciled && result.disposition !== "published") await discardUpload();
+  // `reconciled` can be this call's own commit; the run then names its version.
+  // An unknown outcome (thrown above) keeps the record: the commit may have
+  // happened, and a record with no proposal behind it is cleared when the
+  // next proposal is made or closed.
+  const published = prepared && (reconciled
+    ? result.run?.edited_version_id === prepared.version.id
+    : result.disposition === "published");
+  if (!published) await putBaseBack(putBack);
   if (result.run?.status === "completed" && typeof result.run.edited_version_id === "string") {
     // The SQL transaction queues extraction. An indexing fault cannot undo a
     // saved review: this never throws.

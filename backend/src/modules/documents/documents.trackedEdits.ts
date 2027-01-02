@@ -17,6 +17,7 @@ import {
   createDocumentVersion,
   updateDocumentVersion,
 } from "./documents.lifecycle";
+import { noteProposalBase, withLocalDocumentLock } from "./documents.localFile";
 
 /**
  * Resolve the current .docx bytes for a document, preferring the active
@@ -34,7 +35,17 @@ export async function loadCurrentVersionBytes(
   return { bytes: Buffer.from(raw), storage_path: active.storage_path };
 }
 
-export async function applyTrackedEditsToDocument(params: {
+/**
+ * In the desktop app a proposal is made one at a time for a document, and
+ * never while one is being decided or closed (see documents.localFile.ts).
+ */
+export function applyTrackedEditsToDocument(
+  params: Parameters<typeof applyTrackedEditsInTurn>[0],
+): ReturnType<typeof applyTrackedEditsInTurn> {
+  return withLocalDocumentLock(params.documentId, () => applyTrackedEditsInTurn(params));
+}
+
+async function applyTrackedEditsInTurn(params: {
   documentId: string;
   userId: string;
   /**
@@ -167,6 +178,19 @@ export async function applyTrackedEditsToDocument(params: {
 
   if (params.signal?.aborted) {
     return { ok: false, error: "The turn was stopped before the edit was saved." };
+  }
+
+  // Desktop: remember what the person's file said when this was proposed,
+  // before anything is written. A proposal that could not record it is not
+  // made: accepting it later could not tell a file changed elsewhere.
+  try {
+    await noteProposalBase(db, documentId, {
+      storagePath: current.storage_path,
+      sha256: contentSha256(current.bytes),
+    });
+  } catch (error) {
+    reportError(error, { tags: { component: "documents", operation: "documents.edit" } });
+    return { ok: false, error: "Failed to record document version." };
   }
 
   let versionRowId: string;

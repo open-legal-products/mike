@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("./target", () => ({ DESKTOP: true }));
 
 import {
+    chooseDesktopFolder,
+    droppedFolderPath,
     fileManagerName,
     hasDesktopFiles,
     openDesktopFolder,
@@ -90,5 +92,48 @@ describe("the person's folders", () => {
         expect(await openDesktopFolder({ project: "p-1" })).toBe(true);
         expect(show).toHaveBeenCalledWith("doc-1");
         expect(open).toHaveBeenCalledWith({ project: "p-1" });
+    });
+});
+
+describe("a folder the person picks or drops", () => {
+    it("asks the window for the system's folder picker", async () => {
+        expect(await chooseDesktopFolder()).toBeNull();
+        const chooseFolder = vi.fn().mockResolvedValueOnce("/Users/sam/Documents/Lease").mockResolvedValueOnce(null);
+        bridge("darwin", { chooseFolder });
+        expect(await chooseDesktopFolder()).toBe("/Users/sam/Documents/Lease");
+        // Cancelled.
+        expect(await chooseDesktopFolder()).toBeNull();
+    });
+
+    const dropped = (items: unknown[]) => ({ items }) as unknown as DataTransfer;
+    const item = (over: Record<string, unknown> = {}) => ({
+        kind: "file",
+        webkitGetAsEntry: () => ({ isDirectory: true }),
+        getAsFile: () => new File([], "Lease"),
+        ...over,
+    });
+
+    it("takes the path of one dropped folder", () => {
+        const pathFor = vi.fn().mockReturnValue("/Users/sam/Documents/Lease");
+        bridge("darwin", { pathFor });
+        expect(droppedFolderPath(dropped([item()]))).toBe("/Users/sam/Documents/Lease");
+        expect(pathFor).toHaveBeenCalledTimes(1);
+    });
+
+    it("takes nothing else that can be dropped", () => {
+        const pathFor = vi.fn().mockReturnValue("");
+        // No window to ask.
+        expect(droppedFolderPath(dropped([item()]))).toBeNull();
+        bridge("darwin", { pathFor });
+        expect(droppedFolderPath(null)).toBeNull();
+        // Two things, text, a file, an entry the browser cannot name.
+        expect(droppedFolderPath(dropped([item(), item()]))).toBeNull();
+        expect(droppedFolderPath(dropped([item({ kind: "string" })]))).toBeNull();
+        expect(droppedFolderPath(dropped([item({ webkitGetAsEntry: () => ({ isDirectory: false }) })]))).toBeNull();
+        expect(droppedFolderPath(dropped([item({ webkitGetAsEntry: undefined })]))).toBeNull();
+        expect(droppedFolderPath(dropped([item({ getAsFile: () => null })]))).toBeNull();
+        expect(pathFor).not.toHaveBeenCalled();
+        // A folder the window has no path for.
+        expect(droppedFolderPath(dropped([item()]))).toBeNull();
     });
 });

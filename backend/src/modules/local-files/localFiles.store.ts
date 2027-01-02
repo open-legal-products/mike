@@ -18,6 +18,7 @@ import {
   updateDocumentVersion,
 } from "../documents/documents.service";
 import type { DocumentRow, FilePlace, FolderRow, Store } from "./localFiles.reconcile";
+import { documentTypeOf } from "./localFiles.paths";
 import { fileStamp } from "./localFiles.scan";
 
 export type FolderScope =
@@ -311,14 +312,56 @@ export function createFolderStore(db: Db, scope: FolderScope): Store {
       if (place.filename !== document.filename) await rename(document, place.filename);
     },
 
+    async fileStayed(document) {
+      const info = held.get(document.id);
+      try {
+        if (info?.fileKey && document.localPath) await linkLocalFile(info.fileKey, document.localPath);
+      } finally {
+        check(
+          "put document back",
+          await db
+            .from("documents")
+            .update({
+              local_path: document.localPath,
+              local_size: document.size,
+              local_mtime_ms: document.mtimeMs,
+            })
+            .eq("id", document.id),
+        );
+      }
+    },
+
     async contentsChanged(document, place) {
       const info = held.get(document.id);
       if (info?.fileVersionId) {
+        // A PDF made of the file for showing it (kept for .doc and .ppt)
+        // was made of what the file said before: without it the preview is
+        // made again of what the file says now. A PDF is its own.
+        const ownPdf = documentTypeOf(place.localPath) === "pdf";
         const { error } = await updateDocumentVersion(db, document.id, info.fileVersionId, {
           content_sha256: place.sha256,
           size_bytes: place.size <= 2_147_483_647 ? place.size : null,
+          ...(ownPdf ? {} : { pdf_storage_path: null }),
         });
         if (error) throw new StoreError("record new contents", error);
+      } else if (info?.fileKey && linkedFile(info.fileKey)) {
+        // No version is the file any more (the one that was has been removed
+        // or pointed elsewhere). The file is still the document: it becomes
+        // a version again, and the one shown, with what it says now. What
+        // was shown before stays in the document's history.
+        const type = documentTypeOf(place.localPath);
+        const { error } = await createDocumentVersion(db, {
+          document_id: document.id,
+          storage_path: info.fileKey,
+          pdf_storage_path: type === "pdf" ? info.fileKey : null,
+          source: "upload",
+          filename: document.filename,
+          file_type: type,
+          size_bytes: place.size <= 2_147_483_647 ? place.size : null,
+          page_count: null,
+          content_sha256: place.sha256,
+        });
+        if (error) throw new StoreError("record the file as a version", error);
       }
       check(
         "record new contents",
