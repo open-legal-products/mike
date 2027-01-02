@@ -3,6 +3,7 @@ export const CONNECTOR_PRESETS: ReadonlyArray<{
     serverUrl: string;
 }> = [
     { name: "Slack", serverUrl: "https://mcp.slack.com/mcp" },
+    { name: "Atomic Mail", serverUrl: "https://mcp.atomicmail.ai/mcp" },
     { name: "Notion", serverUrl: "https://mcp.notion.com/mcp" },
     { name: "Airtable", serverUrl: "https://mcp.airtable.com/mcp" },
     { name: "Linear", serverUrl: "https://mcp.linear.app/mcp" },

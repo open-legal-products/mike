@@ -569,6 +569,38 @@ describe("ConnectorsPage suggested connectors", () => {
         cleanup();
     });
 
+    it("adds Atomic Mail through Discover and the existing OAuth flow", async () => {
+        const connector = makeSummary({
+            id: "atomic-mail-1",
+            name: "Atomic Mail",
+            serverUrl: "https://mcp.atomicmail.ai/mcp",
+            authType: "oauth",
+        });
+        vi.mocked(createMcpConnector).mockResolvedValue({ connector, oauthRequired: true });
+        vi.mocked(refreshMcpConnectorTools).mockResolvedValue({ ...connector, oauthConnected: true });
+        vi.mocked(getMcpConnector).mockResolvedValue({ ...connector, oauthConnected: true });
+
+        render(<ConnectorsPage />);
+        await act(async () => { await flushMicrotasks(); });
+        await act(async () => {
+            fireEvent.click(screen.getByRole("button", { name: "Add Atomic Mail connector" }));
+            await flushMicrotasks();
+        });
+
+        expect(createMcpConnector).toHaveBeenCalledWith(
+            {
+                name: "Atomic Mail",
+                serverUrl: "https://mcp.atomicmail.ai/mcp",
+                bearerToken: null,
+            },
+            "personal",
+        );
+        expect(startMcpConnectorOAuth).toHaveBeenCalledWith("atomic-mail-1");
+        expect(refreshMcpConnectorTools).toHaveBeenCalledWith("atomic-mail-1");
+        expect(screen.queryByRole("button", { name: "Add Atomic Mail connector" })).toBeNull();
+        expect(screen.getByRole("switch", { name: "Atomic Mail connector" })).toBeInTheDocument();
+    });
+
     it("adds Legal Data Hunter through Discover and the existing OAuth flow", async () => {
         const connector = makeSummary({
             id: "ldh-1",
