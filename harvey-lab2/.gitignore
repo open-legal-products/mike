@@ -1,0 +1,6 @@
+docs/
+data/
+results/
+staged/
+tasks/
+.cache/
