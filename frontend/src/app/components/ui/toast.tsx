@@ -23,16 +23,11 @@ export {
     clearToasts,
     dismissToast,
     showToast,
-    useToasts,
-    type ToastAction,
-    type ToastInput,
-    type ToastRecord,
-    type ToastTone,
 } from "@mike/ui";
 
-export const OFFLINE_TOAST_KEY = "connectivity";
+const OFFLINE_TOAST_KEY = "connectivity";
 
-export function useOfflineNotice() {
+function useOfflineNotice() {
     useEffect(() => {
         let offlineToastId: string | null = null;
 

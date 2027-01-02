@@ -34,7 +34,7 @@ import { LIQUID_GLASS_HOVER_CLASS } from "@/app/components/ui/liquid-surface";
 import { showInFileManagerLabel } from "@/app/lib/desktopFiles";
 import { ADD_WORD } from "@/app/lib/documentWording";
 
-export { CLOSE_ROW_ACTIONS_EVENT, closeRowActionMenus };
+export { closeRowActionMenus };
 
 export type RowAddStatus = "idle" | "pending" | "complete";
 

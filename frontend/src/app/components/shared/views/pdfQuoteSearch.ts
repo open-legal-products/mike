@@ -1,5 +1,5 @@
 export const normalizePdfQuoteText = (text: string) => text.replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
-export const pdfQuoteKeys = (quote: string) => quote.split(/\.{3}|…/).map(normalizePdfQuoteText).filter(Boolean).map(part => part.slice(0, 30));
+const pdfQuoteKeys = (quote: string) => quote.split(/\.{3}|…/).map(normalizePdfQuoteText).filter(Boolean).map(part => part.slice(0, 30));
 
 /** Match a batch of quote prefixes in one pass over each page (Aho–Corasick). */
 export function createPdfQuoteMatcher(quotes: readonly string[]) {
