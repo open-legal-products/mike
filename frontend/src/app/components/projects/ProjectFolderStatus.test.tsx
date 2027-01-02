@@ -42,7 +42,7 @@ describe("ProjectFolderStatus", () => {
         vi.clearAllMocks();
         clearToasts();
         vi.mocked(chooseDesktopFolder).mockResolvedValue(NOW);
-        vi.mocked(locateProjectFolder).mockResolvedValue({ folder: NOW });
+        vi.mocked(locateProjectFolder).mockResolvedValue({ ok: true, folder: NOW });
     });
     afterEach(() => {
         clearToasts();
@@ -203,7 +203,7 @@ describe("ProjectFolderStatus", () => {
         expect(summarizeLocalFolder).toHaveBeenCalledWith(NOW);
         expect(onChanged).not.toHaveBeenCalled();
         // Another folder can be tried, and the refusal goes when one works.
-        vi.mocked(locateProjectFolder).mockResolvedValue({ folder: NOW });
+        vi.mocked(locateProjectFolder).mockResolvedValue({ ok: true, folder: NOW });
         await user.click(locateButton());
         await waitFor(() => expect(onChanged).toHaveBeenCalled());
         expect(screen.queryByRole("alert")).toBeNull();
@@ -333,6 +333,123 @@ describe("ProjectFolderStatus", () => {
         expect(summarizeLocalFolder).not.toHaveBeenCalled();
         expect(onChanged).not.toHaveBeenCalled();
         expect(locateButton()).toBeEnabled();
+    });
+
+    // Matters share file names: a folder known only by names may be another
+    // matter's. The person is asked, and nothing is changed until they say.
+    describe("a folder known only by the names in it", () => {
+        const unsure = () =>
+            vi
+                .mocked(locateProjectFolder)
+                .mockResolvedValueOnce({ ok: false, folder: NOW, reason: "only_names" });
+        const shown = (onChanged: () => Promise<void> | void) =>
+            render(
+                <ProjectFolderStatus
+                    projectId="p1"
+                    status={status({ missing: true })}
+                    onChanged={onChanged}
+                />,
+            );
+
+        it("is taken once the person says it is the project's", async () => {
+            unsure();
+            const user = userEvent.setup();
+            const onChanged = vi.fn(async () => {});
+            shown(onChanged);
+
+            await user.click(locateButton());
+
+            const dialog = await screen.findByRole("dialog", {
+                name: "Is this the project's folder?",
+            });
+            expect(dialog).toHaveTextContent("none could be matched");
+            expect(onChanged).not.toHaveBeenCalled();
+
+            await user.click(
+                within(dialog).getByRole("button", { name: "Use this folder" }),
+            );
+
+            await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+            // The folder already picked, and this time with their word for it.
+            expect(chooseDesktopFolder).toHaveBeenCalledTimes(1);
+            expect(vi.mocked(locateProjectFolder).mock.calls).toEqual([
+                ["p1", NOW],
+                ["p1", NOW, true],
+            ]);
+            expect(screen.queryByRole("dialog")).toBeNull();
+        });
+
+        it("is left alone when the person says it is not", async () => {
+            unsure();
+            const user = userEvent.setup();
+            const onChanged = vi.fn();
+            shown(onChanged);
+
+            await user.click(locateButton());
+            const dialog = await screen.findByRole("dialog");
+            await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+            expect(screen.queryByRole("dialog")).toBeNull();
+            expect(locateProjectFolder).toHaveBeenCalledTimes(1);
+            expect(onChanged).not.toHaveBeenCalled();
+            expect(locateButton()).toBeEnabled();
+        });
+
+        // Found and lost again while the question was up: it was asked of
+        // another time, and is not put to the person now.
+        it("is not asked about once the folder has been found since", async () => {
+            unsure();
+            const user = userEvent.setup();
+            const view = shown(vi.fn());
+
+            await user.click(locateButton());
+            await screen.findByRole("dialog");
+
+            for (const missing of [false, true]) {
+                view.rerender(
+                    <ProjectFolderStatus
+                        projectId="p1"
+                        status={status({ missing })}
+                        onChanged={vi.fn()}
+                    />,
+                );
+            }
+
+            expect(screen.queryByRole("dialog")).toBeNull();
+        });
+
+        it("reports a failure after their answer, and retries with that answer", async () => {
+            unsure();
+            vi.mocked(locateProjectFolder).mockRejectedValueOnce(
+                new MikeApiError({ status: 500, message: "boom" }),
+            );
+            const user = userEvent.setup();
+            const onChanged = vi.fn(async () => {});
+            render(
+                <>
+                    <ProjectFolderStatus
+                        projectId="p1"
+                        status={status({ missing: true })}
+                        onChanged={onChanged}
+                    />
+                    <AppToasts />
+                </>,
+            );
+
+            await user.click(locateButton());
+            await user.click(
+                await screen.findByRole("button", { name: "Use this folder" }),
+            );
+            const alert = await screen.findByRole("alert");
+            await user.click(within(alert).getByRole("button", { name: "Retry" }));
+
+            await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+            expect(vi.mocked(locateProjectFolder).mock.calls).toEqual([
+                ["p1", NOW],
+                ["p1", NOW, true],
+                ["p1", NOW, true],
+            ]);
+        });
     });
 
     it("reports any other failure, and retries with the same folder", async () => {

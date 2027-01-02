@@ -13,6 +13,7 @@ import {
     type ShownFolderRefusal,
 } from "@/app/lib/projectFolders";
 import { notifyError } from "@/app/lib/userFacingError";
+import { ConfirmPopup } from "@/app/components/popups/ConfirmPopup";
 import { ProjectFolderRefusal } from "./ProjectFolderRefusal";
 
 /**
@@ -46,19 +47,29 @@ export function ProjectFolderStatus({
         refusal: ShownFolderRefusal;
     } | null>(null);
     const refusal = refused?.during === time.count ? refused.refusal : null;
+    // A folder known only by the names in it: the person is asked.
+    const [asked, setAsked] = useState<{
+        during: number;
+        folder: string;
+    } | null>(null);
+    const unsure = asked?.during === time.count ? asked.folder : null;
 
     if (!status) return null;
     // A folder that cannot be found is not being read.
     const reading = status.missing ? null : readingProgressText(status);
     if (!status.missing && !reading) return null;
 
-    async function locateAt(folder: string) {
+    async function locateAt(folder: string, confirmed = false) {
         const during = time.count;
         setLocating(true);
         setRefused(null);
+        setAsked(null);
         try {
-            await locateProjectFolder(projectId, folder);
-            await onChanged();
+            const located = confirmed
+                ? await locateProjectFolder(projectId, folder, true)
+                : await locateProjectFolder(projectId, folder);
+            if (located.ok) await onChanged();
+            else setAsked({ during, folder });
         } catch (error) {
             const refusal = await folderRefusalAfter(error, folder, projectId);
             if (refusal) setRefused({ during, refusal });
@@ -66,7 +77,7 @@ export function ProjectFolderStatus({
                 notifyError(error, {
                     action: "locate this project's folder",
                     dedupeKey: `project-folder-locate:${projectId}`,
-                    onRetry: () => void locateAt(folder),
+                    onRetry: () => void locateAt(folder, confirmed),
                 });
         } finally {
             setLocating(false);
@@ -108,6 +119,16 @@ export function ProjectFolderStatus({
             ) : (
                 <p className="text-xs text-gray-500">{reading}</p>
             )}
+            <ConfirmPopup
+                open={status.missing && unsure !== null}
+                title="Is this the project's folder?"
+                message="Its files have the same names as this project's documents, but none could be matched to them."
+                confirmLabel="Use this folder"
+                onConfirm={() => {
+                    if (unsure) void locateAt(unsure, true);
+                }}
+                onCancel={() => setAsked(null)}
+            />
         </div>
     );
 }

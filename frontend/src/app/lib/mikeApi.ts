@@ -3224,12 +3224,25 @@ export async function summarizeLocalFolder(path: string): Promise<FolderSummary>
     });
 }
 
+/**
+ * What Locate folder answers. `only_names`: files in the folder are named as
+ * the project's documents are, and none is known to be one of them. It is
+ * taken only once the person says it is the folder (`confirmed`).
+ */
+export type LocatedFolder =
+    | { ok: true; folder: string }
+    | { ok: false; folder: string; reason: "only_names" };
+
 /** Tell Mike where a project's folder is now, after it was moved. */
-export async function locateProjectFolder(projectId: string, path: string): Promise<{ folder: string }> {
+export async function locateProjectFolder(
+    projectId: string,
+    path: string,
+    confirmed?: true,
+): Promise<LocatedFolder> {
     return apiRequest("projects.manage", `/local-files/projects/${encodeURIComponent(projectId)}/locate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path }),
+        body: JSON.stringify(confirmed ? { path, confirmed } : { path }),
     });
 }
 

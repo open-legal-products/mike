@@ -723,6 +723,13 @@ async function moveNow(current: State, from: string, to: string): Promise<MoveRe
   current.moving = true;
   while (current.running) await current.running.catch(() => {});
   if (state !== current) return { ok: false, reason: "not_running" };
+  // Asked again now that the pass is over: it may have begun reading a
+  // project's folder that was not yet read when the move was asked for.
+  const read = [...current.roots.values()].map((root) => root.dir);
+  if (await inAProjectFolder(read, from, to)) {
+    current.moving = false;
+    return { ok: false, reason: "in_project" };
+  }
   const timer = current.timer;
   if (timer) clearInterval(timer);
   current.timer = null;
@@ -914,8 +921,13 @@ function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
 
 export type RelocateResult =
   | { ok: true }
-  /** `not_found`: no such project of theirs, or it has no folder. `not_this_project`: the folder holds none of its documents. */
-  | { ok: false; reason: "not_found" | "not_this_project" };
+  /**
+   * `not_found`: no such project of theirs, or it has no folder.
+   * `not_this_project`: the folder holds none of its documents.
+   * `only_names`: files in it are named as the project's documents are, and
+   * none is one of them; the person has not yet said it is the folder.
+   */
+  | { ok: false; reason: "not_found" | "not_this_project" | "only_names" };
 
 /**
  * A project's folder was moved or renamed outside Mike and the person has
@@ -925,10 +937,14 @@ export type RelocateResult =
  * (an empty folder, or another matter's) is refused. Every recorded path
  * would otherwise be moved to where no file is, and the next look at the
  * folder would take the documents for deleted.
+ *
+ * A name is not enough to know it by: matters share file names, and the
+ * records would follow another matter's files. A folder known only by names
+ * is taken when the person has said it is the one (`confirmed`).
  */
 export async function relocateProjectFolder(
   db: Db,
-  args: { userId: string; projectId: string; folder: string },
+  args: { userId: string; projectId: string; folder: string; confirmed?: boolean },
 ): Promise<RelocateResult> {
   return oneAtATime(async () => {
     // Read here, not before the wait above: a move of the Mike folder that
@@ -945,7 +961,9 @@ export async function relocateProjectFolder(
     if (!from) return { ok: false, reason: "not_found" };
     const to = path.resolve(args.folder);
     await state?.running?.catch(() => {});
-    if (!(await holdsProject(db, args.projectId, from, to))) return { ok: false, reason: "not_this_project" };
+    const known = await holdsProject(db, args.projectId, from, to);
+    if (known === "no") return { ok: false, reason: "not_this_project" };
+    if (known === "by_name" && !args.confirmed) return { ok: false, reason: "only_names" };
     // The project first, and checked: if it cannot be told, nothing else is
     // moved, and the records still agree with each other. An existing-folder
     // project from now on, wherever it was made.
@@ -974,12 +992,14 @@ export async function relocateProjectFolder(
 }
 
 /**
- * Whether `to` is the folder of the project recorded at `from`: it has a
- * file where one of the project's documents is recorded (by its place in the
- * folder), or one of the same name and size somewhere in it. A project with
- * no documents on record has nothing to be known by, and nothing to lose.
+ * Whether `to` is the folder of the project recorded at `from`. `yes`: it
+ * has a file of the same name and size as one of the project's documents,
+ * where that document is recorded or anywhere else in it. `by_name`: it has
+ * a file where a document is recorded, and none that is one of them by its
+ * size too (edited since, or another matter's of the same name). A project
+ * with no documents on record has nothing to be known by, and nothing to lose.
  */
-async function holdsProject(db: Db, projectId: string, from: string, to: string): Promise<boolean> {
+async function holdsProject(db: Db, projectId: string, from: string, to: string): Promise<"yes" | "by_name" | "no"> {
   const { data, error } = await db
     .from("documents")
     .select("local_path, local_size")
@@ -989,15 +1009,14 @@ async function holdsProject(db: Db, projectId: string, from: string, to: string)
   const recorded = ((data ?? []) as { local_path: string; local_size: number | string | null }[]).filter((row) =>
     isInside(row.local_path, from),
   );
-  if (recorded.length === 0) return true;
+  if (recorded.length === 0) return "yes";
   const scan = await scanFolder(to);
-  const places = new Set(scan.files.map((file) => nameKey(path.relative(to, file.path))));
   const alike = new Set(scan.files.map((file) => `${nameKey(file.name)}:${file.size}`));
-  return recorded.some(
-    (row) =>
-      places.has(nameKey(path.relative(from, row.local_path))) ||
-      (row.local_size !== null && alike.has(`${nameKey(path.basename(row.local_path))}:${Number(row.local_size)}`)),
-  );
+  const same = (row: (typeof recorded)[number]) =>
+    row.local_size !== null && alike.has(`${nameKey(path.basename(row.local_path))}:${Number(row.local_size)}`);
+  if (recorded.some(same)) return "yes";
+  const places = new Set(scan.files.map((file) => nameKey(path.relative(to, file.path))));
+  return recorded.some((row) => places.has(nameKey(path.relative(from, row.local_path)))) ? "by_name" : "no";
 }
 
 /** The home folder, for the rules about which folders a project can be made from. */

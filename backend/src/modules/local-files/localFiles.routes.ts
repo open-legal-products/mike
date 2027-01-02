@@ -107,13 +107,21 @@ localFilesRouter.post("/projects/:projectId/locate", asyncRoute(async (req, res)
       ? await summarizeFolder(db, { userId, folder, exceptProjectId: projectId })
       : NOT_CHOSEN;
     if (!summary.ok) return { refusal: summary.refusal };
-    const moved = await relocateProjectFolder(db, { userId, projectId, folder: summary.folder });
+    const moved = await relocateProjectFolder(db, {
+      userId,
+      projectId,
+      folder: summary.folder,
+      confirmed: req.body?.confirmed === true,
+    });
     if (moved.ok) return { folder: summary.folder };
     // None of the project's documents are in it: not its folder.
     if (moved.reason === "not_this_project") return { refusal: { reason: "not_this_project" as const } };
+    // It may be: the person is asked, and says so with the same request.
+    if (moved.reason === "only_names") return { unsure: summary.folder };
     return { missing: true as const };
   });
   if ("folder" in outcome) return res.json({ ok: true, folder: outcome.folder });
+  if ("unsure" in outcome) return res.json({ ok: false, folder: outcome.unsure, reason: "only_names" });
   if ("missing" in outcome) return res.status(404).json({ detail: "Project not found" });
   return res.status(400).json({
     code: "folder_refused",
