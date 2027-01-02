@@ -5,7 +5,7 @@
  */
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 
 const listChats = vi.fn();
 const createChat = vi.fn();
@@ -57,7 +57,9 @@ let latest: ReturnType<typeof useChatHistoryContext>;
 let loadMoreChats: ReturnType<typeof useChatHistoryContext>["loadMoreChats"];
 function Probe() {
     const context = useChatHistoryContext();
-    useEffect(() => {
+    // Before paint: a passive effect can run after findBy* sees the new text,
+    // leaving a test holding the previous render's callbacks.
+    useLayoutEffect(() => {
         saveChat = context.saveChat;
         latest = context;
         loadMoreChats = context.loadMoreChats;
@@ -80,6 +82,8 @@ const tree = () => (
 
 beforeEach(() => {
     vi.clearAllMocks();
+    // Clearing keeps queued mock*Once answers, which would leak into the next test.
+    listChats.mockReset();
     workspace.current = "personal";
     auth.user = STABLE_USER;
 });
