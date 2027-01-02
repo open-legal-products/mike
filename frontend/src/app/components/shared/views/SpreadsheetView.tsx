@@ -9,6 +9,12 @@ import "./fortuneSheet.css";
 import { useFetchDocxBytes } from "@/app/hooks/useFetchDocxBytes";
 import { normalizeSpreadsheetImages } from "@/app/lib/spreadsheetImages";
 import {
+    applyNumberFormats,
+    findFormattedNumbers,
+    readUses1904Dates,
+    type ParsedCell,
+} from "@/app/lib/spreadsheetNumberFormats";
+import {
     SpreadsheetWorkbook,
     type SpreadsheetSession,
 } from "./SpreadsheetWorkbook";
@@ -242,6 +248,15 @@ function applyExcelTextOverflow(sheets: LuckyExcelSheet[]): void {
     }
 }
 
+async function formatNumbers(bytes: ArrayBuffer, cells: ParsedCell[]) {
+    // Without the formatter, cells still show their stored numbers.
+    const [formatter, uses1904] = await Promise.all([
+        import("@fortune-sheet/core").catch(() => null),
+        readUses1904Dates(bytes),
+    ]);
+    if (formatter) applyNumberFormats(cells, formatter, uses1904);
+}
+
 /**
  * Tint a row/column header cell gray via Fortune-sheet's own header render
  * hooks. Fortune-sheet paints the header labels (A/B/C, 1/2/3) onto the grid
@@ -408,10 +423,16 @@ function SpreadsheetSourceView({
                     for (const sheet of exportJson.sheets) {
                         sheet.images = normalizeSpreadsheetImages(sheet.images);
                     }
-                    settled = true;
-                    window.clearTimeout(timer);
-                    setSheets(exportJson.sheets as unknown as Sheet[]);
-                    setWorkbookGeneration((generation) => generation + 1);
+                    const finish = () => {
+                        if (cancelled || settled) return;
+                        settled = true;
+                        window.clearTimeout(timer);
+                        setSheets(exportJson.sheets as unknown as Sheet[]);
+                        setWorkbookGeneration((generation) => generation + 1);
+                    };
+                    const cells = findFormattedNumbers(exportJson.sheets);
+                    if (!cells.length) finish();
+                    else formatNumbers(bytes, cells).then(finish).catch(fail);
                 } catch {
                     fail();
                 }
