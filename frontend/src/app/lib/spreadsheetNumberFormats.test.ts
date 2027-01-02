@@ -39,12 +39,15 @@ it.each([
     expect(cell.m).toBe(expected);
 });
 
-it("shortens an unformatted billing total but leaves short values alone", () => {
+it("shortens unformatted long decimals but leaves short values alone", () => {
     const total: { v: string; m?: string } = { v: "0.30000000000000004" };
+    const rate: { v: string; m?: string } = { v: "2.5000000000000001E-2" };
     const section = { v: "1.10" };
-    const sheets = [{ name: "Sheet1", celldata: [{ v: total }, { v: section }] }];
+    const celldata = [{ v: total }, { v: rate }, { v: section }];
+    const sheets = [{ name: "Sheet1", celldata }];
     applyNumberFormats(findFormattedNumbers(sheets), formatter, false);
     expect(total.m).toBe("0.3");
+    expect(rate.m).toBe("0.025");
     expect(section).toEqual({ v: "1.10" });
 });
 

@@ -44,7 +44,7 @@ export function findFormattedNumbers(sheets: LuckyExcelSheet[]): ParsedCell[] {
             const value = String(cell.v ?? "").trim();
             // LuckyExcel does not mark unformatted text such as "1.10" as text, so
             // only long decimals such as 0.30000000000000004 are safe to shorten.
-            if (fa === "General" && !/\.\d{10,}$/.test(value)) return false;
+            if (fa === "General" && !/\.\d{10,}(E-\d+)?$/.test(value)) return false;
             return t === "n" && value !== "" && Number.isFinite(Number(value));
         });
 }
