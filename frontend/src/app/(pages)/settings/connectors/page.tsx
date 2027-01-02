@@ -317,6 +317,29 @@ function ConnectorBrandIcon({ name }: { name: string }) {
     );
   }
 
+  if (name === "LibreJustice") {
+    return (
+      <svg viewBox="0 0 32 32" className="h-5 w-5" aria-hidden="true">
+        <rect width="32" height="32" rx="6" fill="#892122" />
+        <g fill="#FCF8F0">
+          <rect x="5" y="10.5" width="22" height="2" rx="1" />
+          <rect x="15" y="12.5" width="2" height="11" rx="0.7" />
+          <rect x="10" y="23" width="12" height="2" rx="1" />
+          <circle cx="16" cy="11.5" r="2.4" />
+          <rect x="5.5" y="12.5" width="1.2" height="3.5" />
+          <rect x="25.3" y="12.5" width="1.2" height="3.5" />
+        </g>
+        <path
+          d="M3 16q3.1 4 6.2 0M22.8 16q3.1 4 6.2 0"
+          fill="none"
+          stroke="#FCF8F0"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+
   if (name === "Midpage") {
     return (
       <svg
