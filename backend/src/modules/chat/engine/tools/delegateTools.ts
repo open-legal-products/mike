@@ -229,6 +229,7 @@ type SubagentSpawn = {
 
 type SubagentResult = {
     fullText: string;
+    stoppedEarly?: boolean;
     events: AssistantEvent[];
     citations: unknown[];
 };
@@ -515,7 +516,7 @@ function delegationResultText(
     ].join("\n");
     const outcome =
         status === "incomplete"
-            ? "stopped at its time or token budget, so its brief is partial"
+            ? "stopped early, so its brief is partial"
             : "completed";
     return `Delegated task "${title}" ${outcome} (${provenance}).\n${untrusted(body, nonce)}${changesMade}\n${CITE_INSTRUCTION}`;
 }
@@ -692,7 +693,7 @@ export async function runDelegateCall(
         });
         // A subagent cannot ask the user questions, so its only ask_inputs are approvals.
         const paused = question || outcome.events.some((e) => e.type === "ask_inputs");
-        status = paused ? "needs_input" : "completed";
+        status = paused ? "needs_input" : outcome.stoppedEarly ? "incomplete" : "completed";
     } catch (error) {
         outcome = partialRun(error);
         const reason = stopper.reason();

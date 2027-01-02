@@ -425,6 +425,7 @@ export async function runLLMStream(params: {
   };
 }): Promise<{
   fullText: string;
+  stoppedEarly?: boolean;
   events: AssistantEvent[];
   citations: unknown[];
 }> {
@@ -605,6 +606,7 @@ export async function runLLMStream(params: {
   let answerModel: string | null = null;
   let answerUsage: NonNullable<import("@mike/contracts").ResponseDetailsEvent["usage"]> | null = null;
   let fullText = "";
+  let stoppedEarly = false;
   let iterText = "";
   let iterReasoning = "";
   // Every citations frame carries the whole list so far, and the client
@@ -991,6 +993,8 @@ export async function runLLMStream(params: {
           streamVisibleContent(delta);
         },
         onStopNotice: (notice) => {
+          // Providers can omit usage, so the delegation cannot infer this from token counts.
+          stoppedEarly = true;
           // The server's incomplete-answer warning is its own part of the
           // visible and persisted answer, apart from the model's prose.
           flushText();
@@ -1369,6 +1373,7 @@ export async function runLLMStream(params: {
 
   return {
     fullText,
+    ...(subagentRun && stoppedEarly ? { stoppedEarly: true } : {}),
     events: events.map(sanitizeAssistantEvent),
     citations,
   };

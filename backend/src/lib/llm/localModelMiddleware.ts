@@ -36,6 +36,7 @@ type GenerateResult = Awaited<
 /** Recovered calls change why the step ended; the provider's raw reason is
  * preserved for telemetry. */
 function toolCallsFinishReason(original: FinishReason): FinishReason {
+  if (original.unified === "length") return original;
   return { unified: "tool-calls", raw: original.raw };
 }
 
@@ -60,9 +61,12 @@ function toToolCallParts(calls: NormalizedToolCall[]): StreamPart[] {
  * case; parse failures on text that *does* look like a tool call are
  * surfaced, because silently dropping one strands the request.
  */
-function toolCallsFromText(text: string): NormalizedToolCall[] | null {
+function toolCallsFromText(
+  text: string,
+  finishReason: FinishReason | undefined,
+): NormalizedToolCall[] | null {
   try {
-    const calls = parseTextToolCalls(text, 0);
+    const calls = parseTextToolCalls(text, 0, finishReason?.unified);
     return calls.length ? calls : null;
   } catch (error) {
     throw error instanceof Error ? error : new Error(String(error));
@@ -120,7 +124,7 @@ function replayAsStream(generated: GenerateResult): ReadableStream<StreamPart> {
       let toolCalls: NormalizedToolCall[] | null = null;
       if (!providerToolCalls.length) {
         try {
-          toolCalls = toolCallsFromText(visibleRaw);
+          toolCalls = toolCallsFromText(visibleRaw, generated.finishReason);
         } catch (error) {
           controller.enqueue({ type: "error", error } as StreamPart);
           controller.close();
@@ -257,7 +261,7 @@ function tolerantTransform(): TransformStream<StreamPart, StreamPart> {
       let recovered: StreamPart[] = [];
       if (!sawProviderToolCall && rawText) {
         try {
-          const calls = toolCallsFromText(rawText);
+          const calls = toolCallsFromText(rawText, deferredFinish?.finishReason);
           recovered = calls ? toToolCallParts(calls) : [];
         } catch (error) {
           controller.enqueue({ type: "error", error } as StreamPart);
@@ -314,7 +318,9 @@ export function localModelToleranceMiddleware(): LanguageModelMiddleware {
         reasoning + [...fed.reasoning, ...flushed.reasoning].join("");
       const visibleRaw = [...fed.content, ...flushed.content].join("");
 
-      const calls = hasProviderToolCall ? null : toolCallsFromText(visibleRaw);
+      const calls = hasProviderToolCall
+        ? null
+        : toolCallsFromText(visibleRaw, generated.finishReason);
       const markup = new TextToolMarkupFilter();
       const visible = markup.feed(visibleRaw) + markup.flush();
 
