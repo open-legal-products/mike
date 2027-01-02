@@ -1592,8 +1592,29 @@ describe("upload processing", () => {
       expect(await save(db)).toEqual({ id: "v" });
 
       expect(mocks.copyFile).not.toHaveBeenCalled();
+      const patch = db.calls.find((call) => call.operation === "update")?.payload as Record<string, unknown>;
+      expect(patch).toMatchObject({ content_sha256: hashOf(pdfBytes) });
+      // A PDF is shown as it is: what shows it is the file itself.
+      expect(patch).not.toHaveProperty("pdf_storage_path");
+    });
+
+    // What was made to show the old file (a .doc shown as a PDF) is not
+    // what shows the new one: it is made again from the file when asked for.
+    it("drops what showed the old file when only the record was missing", async () => {
+      fileSays(pdfBytes);
+      const db = fakeDb({
+        documents: [local, local, ownDocument],
+        document_versions: [fileVersion(), fileVersion(), { data: { ...currentVersion, file_type: "doc" } }, { data: { id: "v" } }],
+      });
+
+      expect(await processUploadFile(db as never, {
+        ...baseSession, purpose: "document_version_replace",
+        destination: { document_id: "doc", version_id: "v", expected_content_sha256: hashOf(onDisk), generate_pdf: false },
+      }, { ...baseFile, file_type: "doc", filename: "contract.doc" })).toEqual({ id: "v" });
+
+      expect(mocks.copyFile).not.toHaveBeenCalled();
       expect(db.calls.find((call) => call.operation === "update")?.payload)
-        .toMatchObject({ content_sha256: hashOf(pdfBytes) });
+        .toMatchObject({ content_sha256: hashOf(pdfBytes), pdf_storage_path: null });
     });
 
     it("answers a retry of a finished save without touching the file", async () => {

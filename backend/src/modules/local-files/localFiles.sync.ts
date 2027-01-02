@@ -668,7 +668,23 @@ export type MoveResult =
    * when the old folder could not be cleared and what is left is not known.
    */
   | { ok: true; folder: string; left: number | null }
-  | { ok: false; reason: "not_running" | "same" | "inside" | "not_empty" | "failed" };
+  | { ok: false; reason: "not_running" | "same" | "inside" | "in_project" | "not_empty" | "failed" };
+
+/**
+ * Whether `to` is in a folder of the person's own that a project is made
+ * from: of the folders read (`dirs`), every one that is not in the Mike
+ * folder (`from`) is such a folder. By the names given and by the names the
+ * disk gives, so that a link to such a folder is that folder.
+ */
+export async function inAProjectFolder(dirs: string[], from: string, to: string): Promise<boolean> {
+  const real = (folder: string) => fs.realpath(folder).catch(() => path.resolve(folder));
+  const target = path.join(await real(path.dirname(to)), path.basename(to));
+  for (const dir of dirs) {
+    if (nameKey(dir) === nameKey(from) || isInside(dir, from)) continue;
+    if (isInside(to, dir) || isInside(target, await real(dir))) return true;
+  }
+  return false;
+}
 
 /**
  * Move the Mike folder, documents and all, to `parent/Mike`. Nothing is
@@ -683,6 +699,10 @@ export async function moveMikeFolder(parent: string): Promise<MoveResult> {
   const to = path.join(path.resolve(parent), path.basename(from));
   if (nameKey(to) === nameKey(from)) return { ok: false, reason: "same" };
   if (isInside(to, from)) return { ok: false, reason: "inside" };
+  // Nor into a folder that is a project: everything in the Mike folder would
+  // be read as that project's too.
+  const read = [...current.roots.values()].map((root) => root.dir);
+  if (await inAProjectFolder(read, from, to)) return { ok: false, reason: "in_project" };
   // Something is there already: only an empty folder gives way to the move.
   const there = await fs.lstat(to).catch(() => null);
   if (there && !there.isDirectory()) return { ok: false, reason: "not_empty" };

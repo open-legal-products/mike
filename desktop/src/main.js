@@ -1072,7 +1072,9 @@ async function moveMikeFolder() {
         ? "There is already a Mike folder there with files in it. Choose another place."
         : reason === "inside"
           ? "Choose a place outside the Mike folder."
-          : "Your documents are where they were. Try again, or choose another place.",
+          : reason === "in_project"
+            ? "Choose a place outside your project folders."
+            : "Your documents are where they were. Try again, or choose another place.",
   });
 }
 

@@ -359,6 +359,15 @@ async function resolveEditOnce(
         // database error the commit outcome may be unknown, so retain it.
         // The person's own file is never one of these.
         if (!versionErr && !inPlace) await deleteFileBestEffort(nextPath, "edit-resolution-conflict");
+        if (versionErr && mode === "accept" && carried === "written") {
+            // The swap may have been made and only not answered. The proposal
+            // then holds the change as decided, and a rejection could no
+            // longer tell what to take out of the file: it waits for the
+            // accept to be recorded. Not when the swap is known not to have
+            // been made: the change can then still be rejected out of the file.
+            const stored = await loadActiveVersion(documentId, db).catch(() => null);
+            if (!stored || stored.storage_path === nextPath) unrecordedAccept.note(editId);
+        }
         return versionErr
             ? { ok: false, detail: "Failed to resolve edit", error: versionErr }
             : "retry";

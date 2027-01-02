@@ -6,9 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   moveFile,
   reconcileFolder,
+  removeOriginal,
   type DocumentRow,
   type FilePlace,
   type FolderRow,
+  type LeftOriginal,
   type Store,
 } from "./localFiles.reconcile";
 import { fileStamp, foldsCase, hashFile } from "./localFiles.scan";
@@ -820,5 +822,68 @@ describe("a document that was moved to another folder in the app", () => {
       expect(libraryStore.documentRows).toEqual([]);
       expect(await fs.readFile(path.join(root, "Lease.pdf"), "utf8")).toBe("the lease");
     });
+  });
+});
+
+// The original of a file fetched from another disk goes only when the copy
+// says what it says. The copy is read for that, not judged by size and time.
+describe("the original of a file that was copied to another disk", () => {
+  let dir: string;
+  let from: string;
+  let target: string;
+
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), "mike-original-"));
+    from = path.join(dir, "Lease.pdf");
+    target = path.join(dir, "copy", "Lease.pdf");
+    await fs.mkdir(path.dirname(target));
+    await fs.writeFile(from, "the lease");
+    await fs.copyFile(from, target);
+  });
+
+  afterEach(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const copied = async (): Promise<LeftOriginal> => ({
+    target,
+    source: (await fileStamp(from))!,
+    copy: (await fileStamp(target))!,
+    sha256: await hashFile(target),
+  });
+
+  it("is removed when the copy says the same", async () => {
+    expect(await removeOriginal(from, await copied())).toBe("gone");
+    expect(await fs.readdir(dir)).toEqual(["copy"]);
+    expect(await fs.readFile(target, "utf8")).toBe("the lease");
+  });
+
+  // Deleted since (by a program that syncs the folder, say): the original is
+  // then the only one there is.
+  it("stays when the copy is no longer there", async () => {
+    const left = await copied();
+    await fs.rm(target);
+    expect(await removeOriginal(from, left)).toBe("kept");
+    expect(await fs.readFile(from, "utf8")).toBe("the lease");
+  });
+
+  // Both saved since, the copy to the same length and the same time: what
+  // the copy now says is not written over with what the original says.
+  it("stays, and is not written over the copy, when both were saved since", async () => {
+    const left = await copied();
+    const was = await fs.stat(target);
+    await fs.writeFile(target, "THE LEASE");
+    await fs.utimes(target, was.atime, was.mtime);
+    await fs.writeFile(from, "another lease altogether");
+
+    expect(await removeOriginal(from, left)).toBe("kept");
+    expect(await fs.readFile(target, "utf8")).toBe("THE LEASE");
+    expect(await fs.readFile(from, "utf8")).toBe("another lease altogether");
+  });
+
+  it("is left for later while the copy cannot be read", async () => {
+    const left = await copied();
+    await fs.rm(target);
+    await fs.mkdir(target);
+    expect(await removeOriginal(from, left)).toBe("left");
+    expect(await fs.readFile(from, "utf8")).toBe("the lease");
   });
 });

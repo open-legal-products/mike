@@ -91,9 +91,8 @@ describe("a long project name", () => {
         expect(projectFolderName(`x.${"a".repeat(260)}`)).toBe(`x.${"a".repeat(238)}`);
         // What a cut leaves at the end is not a dot or a space.
         expect(projectFolderName(`${"a".repeat(239)}. b c`)).toBe("a".repeat(239));
-        const dots = projectFolderName(`.${" .".repeat(200)} x y`);
-        expect(dots).not.toBe("");
-        expect(bytes(dots)).toBeLessThanOrEqual(240);
+        // And when nothing else is left, a name that can be a folder's.
+        expect(projectFolderName(`.${" .".repeat(200)} x y`)).toBe("Untitled project");
     });
 });
 

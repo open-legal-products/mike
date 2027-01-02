@@ -1,19 +1,19 @@
 {
   "generatedBy": "backend/tools/db-surface-inventory.mjs",
   "handleMembers": {
-    "from": 716,
+    "from": 719,
     "rpc": 208
   },
   "builderMethods": {
     "verbs": {
       "delete": 83,
       "insert": 41,
-      "select": 520,
+      "select": 523,
       "update": 145,
       "upsert": 12
     },
     "filters": {
-      "eq": 904,
+      "eq": 907,
       "filter": 10,
       "gt": 8,
       "gte": 3,
@@ -27,7 +27,7 @@
       "or": 16
     },
     "modifiers": {
-      "limit": 38,
+      "limit": 41,
       "maybeSingle": 149,
       "order": 68,
       "range": 12,
@@ -69,7 +69,7 @@
     "chat_access_grants": 8,
     "chat_messages": 17,
     "chat_subagent_runs": 4,
-    "chats": 23,
+    "chats": 24,
     "courtlistener_citation_index": 2,
     "courtlistener_opinion_cluster_index": 2,
     "db_jobs": 26,
@@ -77,7 +77,7 @@
     "document_edits": 12,
     "document_version_texts": 3,
     "document_versions": 37,
-    "documents": 105,
+    "documents": 106,
     "hidden_skills": 2,
     "library_folders": 22,
     "memory_consolidation_results": 3,
@@ -115,7 +115,7 @@
     "tabular_review_chats": 20,
     "tabular_review_row_sources": 4,
     "tabular_review_rows": 8,
-    "tabular_reviews": 36,
+    "tabular_reviews": 37,
     "upload_processing_jobs": 8,
     "upload_session_files": 18,
     "upload_sessions": 13,
@@ -2768,8 +2768,8 @@
   },
   "responseFields": {
     "count": 3,
-    "data": 550,
-    "error": 725,
+    "data": 551,
+    "error": 726,
     "status": 6
   },
   "errorFields": {

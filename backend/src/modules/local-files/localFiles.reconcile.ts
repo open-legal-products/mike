@@ -144,8 +144,14 @@ export async function removeOriginal(from: string, left: LeftOriginal): Promise<
   // they were (the same length, on a disk that keeps time to two seconds).
   const says = await hashFile(from).catch(() => null);
   if (!says) return "left";
-  if (says !== left.sha256) {
-    if (!sameStamp(await fileStamp(left.target), left.copy)) return "kept";
+  // The copy is what the person has once the original is gone: it is read
+  // too. Gone, the original is all there is and stays. Saved since it was
+  // made, it is no longer a copy, and nothing is written over it.
+  const copied = await hashFile(left.target).catch(() => null);
+  if (!copied) return (await presence(left.target)) === "gone" ? "kept" : "left";
+  if (copied !== says) {
+    const asCopied = left.sha256 ? copied === left.sha256 : sameStamp(await fileStamp(left.target), left.copy);
+    if (!asCopied) return "kept";
     try {
       await fs.copyFile(from, left.target);
     } catch {

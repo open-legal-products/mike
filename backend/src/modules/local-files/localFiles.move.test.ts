@@ -7,6 +7,7 @@ import {
   moveMikeFolder,
   relocateProjectFolder,
   removeCopied,
+  inAProjectFolder,
   startLocalFiles,
   stopLocalFiles,
   syncLocalFiles,
@@ -31,6 +32,29 @@ afterEach(async () => {
   await stopLocalFiles();
   vi.unstubAllEnvs();
   await fs.rm(base, { recursive: true, force: true });
+});
+
+// A project made from a folder of the person's own reads everything under
+// that folder. The Mike folder put in it would be read as that project's.
+describe("a place for the Mike folder", () => {
+  it("is not in a folder that a project is made from, by a link to it either", async () => {
+    const from = path.join(base, "home", "Mike");
+    const matter = path.join(base, "Matters", "Acme");
+    await fs.mkdir(path.join(from, "Projects", "Globex"), { recursive: true });
+    await fs.mkdir(path.join(matter, "Leases"), { recursive: true });
+    await fs.mkdir(path.join(base, "disk"));
+    await fs.symlink(matter, path.join(base, "shortcut"));
+    const read = [path.join(from, "Library"), path.join(from, "Projects", "Globex"), matter];
+    const at = (parent: string) => inAProjectFolder(read, from, path.join(parent, "Mike"));
+
+    expect(await at(matter)).toBe(true);
+    expect(await at(path.join(matter, "Leases"))).toBe(true);
+    expect(await at(path.join(base, "shortcut"))).toBe(true);
+    // Beside the project, on another disk, and where Mike's own folders are read.
+    expect(await at(path.join(base, "Matters"))).toBe(false);
+    expect(await at(path.join(base, "disk"))).toBe(false);
+    expect(await inAProjectFolder(read, from, path.join(from, "Projects", "Globex", "Mike"))).toBe(false);
+  });
 });
 
 describe("moving the Mike folder", () => {

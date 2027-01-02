@@ -36,6 +36,14 @@ describe("names", () => {
     expect(name.endsWith(".docx")).toBe(true);
   });
 
+  // Shortened to nothing but dots and spaces, which no name on Windows can
+  // end in: it is called what a name with nothing in it is called.
+  it("does not shorten a name to dots and spaces", () => {
+    const dots = `.${" .".repeat(200)} x y`;
+    expect(safeName(dots)).toBe("Untitled");
+    expect(safeName(dots, "Untitled project")).toBe("Untitled project");
+  });
+
   // Half an emoji is not a character: the disk writes something else in its
   // place, and the file would not have the name it was given.
   it("shortens a long name by whole characters", () => {

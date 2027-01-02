@@ -940,7 +940,14 @@ async function replaceLocalFile(
   if (written && current.content_sha256 === artifact.sha256) return current;
   const access = await recheckDestination(db, session, file);
   const { metadata, keys } = written
-    ? { metadata: { size_bytes: artifact.size }, keys: [] as string[] }
+    ? {
+        // What was made to show the old file is not shown for the new one.
+        // A PDF is shown as it is: that path is the file's own.
+        metadata: file.file_type === "pdf"
+          ? { size_bytes: artifact.size }
+          : { size_bytes: artifact.size, pdf_storage_path: null },
+        keys: [] as string[],
+      }
     : await prepareVersionFiles(db, {
         session, file, artifact, documentId, skillId: access.skillId, inPlace: { key, sha256: onDisk },
       });

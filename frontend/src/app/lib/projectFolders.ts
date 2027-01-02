@@ -71,7 +71,8 @@ export function projectFolderName(name: string): string {
         base = withoutLastCharacter(base);
     }
     if (extension) return base + extension;
-    return base.replace(/[. ]+$/, "") || base;
+    // Nothing but dots and spaces was left: no folder can be called that.
+    return base.replace(/[. ]+$/, "") || "Untitled project";
 }
 
 /**

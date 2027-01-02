@@ -403,12 +403,30 @@ export type CreateProjectResult =
  */
 const leftBehind = new Map<string, string>();
 
-/** Take back what could not be taken back before. The failure, if it still cannot be. */
+/**
+ * Whether anything was put in a project since it was made. It is there to
+ * be opened all the while, and what the person put in it is theirs.
+ */
+async function hasWorkIn(db: Db, projectId: string): Promise<boolean> {
+  const found = [
+    await db.from("documents").select("id").eq("project_id", projectId).limit(1),
+    await db.from("chats").select("id").eq("project_id", projectId).limit(1),
+    await db.from("tabular_reviews").select("id").eq("project_id", projectId).limit(1),
+  ];
+  for (const { error } of found) if (error) throw error;
+  return found.some(({ data }) => (data ?? []).length > 0);
+}
+
+/**
+ * Take back what could not be taken back before. The failure, if it still
+ * cannot be. One that has been used since is not taken back: it stays, a
+ * project like any other, and is given a folder in the Mike folder.
+ */
 async function takeBackLeftBehind(db: Db, userId: string): Promise<unknown | null> {
   for (const [id, owner] of leftBehind) {
     if (owner !== userId) continue;
     try {
-      await deleteProjectsByIds(db, [id]);
+      if (!(await hasWorkIn(db, id))) await deleteProjectsByIds(db, [id]);
     } catch (cause) {
       return cause ?? new Error("projects: take back a project without its folder failed");
     }

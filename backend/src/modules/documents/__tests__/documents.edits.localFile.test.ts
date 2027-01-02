@@ -341,6 +341,44 @@ describe("an accept that reached the file and was not finished", () => {
     fake.done();
   });
 
+  // The file was written, and storing the proposal was answered with an
+  // error. Whether it was stored all the same is read back: if it was, the
+  // proposal no longer shows the change, and a rejection could not tell what
+  // to take out of the file.
+  it.each([
+    ["was stored all the same", { ...PROPOSAL, storage_path: "stored" }, true],
+    ["cannot be read back", null, true],
+    ["was not stored", PROPOSAL, false],
+  ] as const)("waits for the accept when the proposal %s", async (_name, readBack, waits) => {
+    arrange();
+    let nextPath = "";
+    lifecycle.updateDocumentVersion.mockImplementation(async (_db, _doc, _version, patch: { storage_path: string }) => {
+      nextPath = patch.storage_path;
+      return { data: null, error: FAILED };
+    });
+    vi.mocked(loadActiveVersion)
+      .mockResolvedValueOnce(PROPOSAL as never)
+      .mockImplementationOnce(async () =>
+        (readBack && readBack.storage_path === "stored" ? { ...readBack, storage_path: nextPath } : readBack) as never,
+      );
+    const failing = scriptedDb([
+      { table: "document_edits", data: EDIT },
+      { table: "documents", data: DOC },
+    ]);
+    expect(await accept(failing.db)).toMatchObject({ ok: false, error: FAILED });
+    failing.done();
+
+    expect(unrecorded.has("edit-1")).toBe(waits);
+    const asked = scriptedDb([
+      { table: "document_edits", data: EDIT },
+      { table: "documents", data: DOC },
+    ]);
+    if (waits) {
+      expect(await reject(asked.db)).toMatchObject({ ok: false, status: 409 });
+      asked.done();
+    }
+  });
+
   // The file and the proposal both hold the change now; only the record is
   // missing. Nothing can take it back out, so it is not recorded as rejected.
   it.each([

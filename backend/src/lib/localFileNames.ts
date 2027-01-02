@@ -38,7 +38,7 @@ export function safeName(name: string, fallback = "Untitled"): string {
   if (RESERVED.test(stem)) cleaned = `_${cleaned}`;
   // 255 bytes is the limit of a name on both; leave room for " (2)".
   if (Buffer.byteLength(cleaned) > ROOMY_NAME_BYTES) {
-    cleaned = fitted(...splitName(cleaned), ROOMY_NAME_BYTES);
+    cleaned = fitted(...splitName(cleaned), ROOMY_NAME_BYTES, fallback);
   }
   return cleaned;
 }
@@ -49,21 +49,21 @@ export function safeName(name: string, fallback = "Untitled"): string {
  * disk as a different character, and the name on disk would not be the name
  * given here.
  */
-function fitted(base: string, end: string, limit: number): string {
+function fitted(base: string, end: string, limit: number, fallback = "Untitled"): string {
   if (Buffer.byteLength(base + end) <= limit) return base + end;
   const characters = Array.from(base);
   let bytes = Buffer.byteLength(base + end);
   while (characters.length > 1 && bytes > limit) bytes -= Buffer.byteLength(characters.pop()!);
   // A name may not end in a dot or a space (Windows drops them unasked).
   const kept = characters.join("");
-  if (bytes <= limit) return end ? kept + end : kept.replace(/[. ]+$/, "") || kept;
+  if (bytes <= limit) return end ? kept + end : kept.replace(/[. ]+$/, "") || fallback;
   // The ending alone is too long, which no document's extension is: it is
   // cut like the rest, from its own end, and what Windows would drop from
   // the end of a name without saying so is not left there.
   const whole = Array.from(kept + end);
   bytes = Buffer.byteLength(whole.join(""));
   while (whole.length > 1 && bytes > limit) bytes -= Buffer.byteLength(whole.pop()!);
-  return whole.join("").replace(/[. ]+$/, "") || whole.join("");
+  return whole.join("").replace(/[. ]+$/, "") || fallback;
 }
 
 /**
