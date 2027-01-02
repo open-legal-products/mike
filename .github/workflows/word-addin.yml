@@ -72,6 +72,7 @@ jobs:
           cache: npm
           cache-dependency-path: word-addin/package-lock.json
       - run: npm ci
+      - uses: ./.github/actions/disable-microsoft-apt-source
       - run: npx playwright install --with-deps chromium webkit
       # Production React omits the passive-update-depth warning. Exercise the
       # real development bundle too, using the same hermetic Office/API mocks.
@@ -123,6 +124,8 @@ jobs:
       # Playwright suite serves dist/ with a different static server, so its
       # headers and proxy are only covered here.
       - run: npm run test:server
+
+      - uses: ./.github/actions/disable-microsoft-apt-source
 
       # Both engines: webkit is the browser the assertions were written for
       # (see header), chromium guards the honours-overflow-anchor path.

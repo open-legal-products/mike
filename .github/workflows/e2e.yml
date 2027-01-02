@@ -106,6 +106,7 @@ jobs:
       - run: npm ci --prefix frontend
       - name: Ensure lightningcss native binary
         run: npm install --no-save lightningcss --prefix frontend
+      - uses: ./.github/actions/disable-microsoft-apt-source
       - run: npx playwright install --with-deps chromium
       - name: Build web (production)
         if: matrix.renderer == 'production'
@@ -220,6 +221,8 @@ jobs:
           npx tsc --ignoreConfig --noEmit --module nodenext
           --moduleResolution nodenext --target es2022 --skipLibCheck
           --esModuleInterop --types node e2e/*.ts playwright.config.ts
+
+      - uses: ./.github/actions/disable-microsoft-apt-source
 
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium
