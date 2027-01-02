@@ -21,20 +21,7 @@ async function documentRows(db: Db, table: string, documentIds: string[], column
             db.from(table).select(columns).in("document_id", batch)));
     return sortRows(rows, "created_at");
 }
-/**
- * Tamper-evident manifest for one project: every document version with its
- * content_sha256, plus the accept/reject trail. To check an exported file
- * against what the workspace held, recompute its SHA-256 and compare.
- *
- * `sealManifest` then hashes the body and signs that digest with the
- * deployment's Ed25519 key, if it has one. Unsigned, the manifest shows the
- * *files* are unmodified but says nothing about itself.
- *
- * Versions written before content hashing shipped carry a null hash rather
- * than a wrong one, so an old file set reads as unverifiable and never as
- * verified.
- */
-export async function buildProjectExportManifest(db: Db, projectId: string) {
+async function readManifestBody(db: Db, projectId: string) {
     const { data: project, error: projectError } = await db
         .from("projects")
         .select("id, name, cm_number, created_at")
@@ -71,9 +58,7 @@ export async function buildProjectExportManifest(db: Db, projectId: string) {
     const versionsByDoc = groupByDocument(versions);
     const editsByDoc = groupByDocument(edits);
 
-    return sealManifest({
-        manifest_version: 1,
-        exported_at: new Date().toISOString(),
+    return {
         project,
         memory,
         documents: documents.map((doc) => ({
@@ -101,5 +86,40 @@ export async function buildProjectExportManifest(db: Db, projectId: string) {
                 resolved_at: e.resolved_at,
             })),
         })),
-    });
+    };
+}
+/**
+ * Reads allowed before giving up on a project that keeps changing. The body
+ * is read in many separate requests, so one read can mix moments.
+ */
+const MAX_MANIFEST_READS = 3;
+/**
+ * Tamper-evident manifest for one project: every document version with its
+ * content_sha256, plus the accept/reject trail. To check an exported file
+ * against what the workspace held, recompute its SHA-256 and compare.
+ *
+ * The body comes from many separate requests, so an edit made while it is
+ * read can give a body that never existed at one moment (a current version
+ * from before the edit beside the edit's trail). It is read again until two
+ * reads in a row agree, and only then sealed; a project that keeps changing
+ * fails the export rather than seal a mixed body.
+ *
+ * `sealManifest` then hashes the body and signs that digest with the
+ * deployment's Ed25519 key, if it has one. Unsigned, the manifest shows the
+ * *files* are unmodified but says nothing about itself.
+ *
+ * Versions written before content hashing shipped carry a null hash rather
+ * than a wrong one, so an old file set reads as unverifiable and never as
+ * verified.
+ */
+export async function buildProjectExportManifest(db: Db, projectId: string) {
+    let body = await readManifestBody(db, projectId);
+    for (let reads = 1; reads < MAX_MANIFEST_READS; reads++) {
+        const again = await readManifestBody(db, projectId);
+        if (JSON.stringify(again) === JSON.stringify(body)) {
+            return sealManifest({ manifest_version: 1, exported_at: new Date().toISOString(), ...body });
+        }
+        body = again;
+    }
+    throw new Error("Project changed during export");
 }
