@@ -511,6 +511,7 @@ export async function prepareProjectChatStream(
             db,
             messages,
             userEmail,
+            chatId,
         );
         const docAvailability = Object.entries(docIndex).map(([doc_id, info]) => ({
             doc_id,
