@@ -84,7 +84,7 @@ function displayText(
     return formatter.update(dateFormat, uses1904 ? value + DAYS_FROM_1900_TO_1904 : value);
 }
 
-/** Set the display text (`m`) on each number cell. Without it, the stored value (`v`) is shown. */
+/** Set the formatted display text (`m`) on each number cell. */
 export function applyNumberFormats(
     cells: ParsedCell[],
     formatter: NumberFormatter,
