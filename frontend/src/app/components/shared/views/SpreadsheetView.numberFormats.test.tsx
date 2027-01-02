@@ -43,3 +43,18 @@ it.each([
         ).toBeVisible();
     },
 );
+
+it("shortens a long decimal but keeps the same digits stored as text", async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("Totals");
+    sheet.getCell("A1").value = 0.1 + 0.2;
+    sheet.getCell("A2").value = "0.30000000000000004";
+    fetchFile.mockResolvedValue(
+        new Response(new Uint8Array(await workbook.xlsx.writeBuffer())),
+    );
+
+    render(<SpreadsheetView documentId="long-decimals" />);
+
+    expect(await screen.findByText("0.3 / 0.30000000000000004")).toBeVisible();
+    expect(screen.getByText("none / 0.30000000000000004")).toBeVisible();
+});

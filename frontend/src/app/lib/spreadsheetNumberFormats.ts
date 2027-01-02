@@ -5,7 +5,13 @@ type NumberFormatter = {
     update: (format: string, value: number) => unknown;
     is_date: (format: string, value: number) => boolean;
 };
-export type ParsedCell = { v?: unknown; m?: unknown; ct?: { fa?: string; t?: string } };
+export type ParsedCell = {
+    v?: unknown;
+    m?: unknown;
+    ct?: { fa?: string; t?: string };
+    /** LuckyExcel sets this to 1 on text cells. */
+    qp?: number;
+};
 
 /** Days between Excel's 1900 and 1904 date systems. */
 const DAYS_FROM_1900_TO_1904 = 1462;
@@ -42,9 +48,10 @@ export function findFormattedNumbers(sheets: LuckyExcelSheet[]): ParsedCell[] {
             const { fa = "General", t = "n" } = cell?.ct ?? {};
             if (!cell || cell.m != null || !fa || fa === "@") return false;
             const value = String(cell.v ?? "").trim();
-            // LuckyExcel does not mark unformatted text such as "1.10" as text, so
-            // only long decimals such as 0.30000000000000004 are safe to shorten.
-            if (fa === "General" && !/\.\d{10,}(E-\d+)?$/.test(value)) return false;
+            // LuckyExcel does not mark text returned by a formula, such as "1.10", as
+            // text, so only long decimals such as 0.30000000000000004 are shortened.
+            const isLongDecimal = /\.\d{10,}(E-\d+)?$/.test(value);
+            if (fa === "General" && (cell.qp === 1 || !isLongDecimal)) return false;
             return t === "n" && value !== "" && Number.isFinite(Number(value));
         });
 }
@@ -68,14 +75,20 @@ function displayText(
 ): unknown {
     const isUnderOneDay = value >= 0 && value < 1;
     // Under 24 hours, elapsed hours and the hour of the day are the same.
-    if (isUnderOneDay) format = format.replace(/\[(h+)\]/gi, "$1");
-    const isElapsed = /\[(h+|m+|s+)\]/i.test(format);
+    if (isUnderOneDay) {
+        format = format.replace(
+            /"[^"]*"|\\.|\[(h+)\]/gi,
+            (part, hours?: string) => hours ?? part,
+        );
+    }
+    const isElapsed = /\[(h+|m+|s+)\]/i.test(format.replace(/"[^"]*"|\\./g, ""));
     if (isElapsed || !formatter.is_date(format, value)) {
         return formatter.update(format, value);
     }
     const dateFormat = escapeDateDots(format);
     const tokens = format.replace(/"[^"]*"|\[[^\]]*\]|\\.|_.|\*./g, "");
-    if (/[hs]/i.test(tokens) && !/[yd]/i.test(tokens)) {
+    // Three or more m's are always a month; fewer can be minutes.
+    if (/[hs]/i.test(tokens) && !/[yd]|mmm/i.test(tokens)) {
         // Fortune-sheet cannot format a serial below 1. A whole day does not
         // change a time of day.
         return formatter.update(dateFormat, isUnderOneDay ? value + 1 : value);

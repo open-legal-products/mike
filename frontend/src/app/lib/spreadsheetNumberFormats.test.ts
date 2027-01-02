@@ -17,6 +17,7 @@ it.each([
     ["[h]:mm;@", "n", "0.3125", "7:30"],
     ["[h]:mm", "n", "1.3125", "31:30"],
     ["[mm]:ss", "n", "0.0625", undefined],
+    ['0.0 "[h]"', "n", "0.5", "0.5 [h]"],
     ["0.00", "s", "00123", undefined],
     ["yyyy-mm-dd", "n", "45717", undefined],
 ])("formats %s (type %s) of %s as %s", (fa, t, v, expected) => {
@@ -36,6 +37,17 @@ it.each([
 ])("formats dots in the date format %s", (fa, v, expected) => {
     const cell: { ct: object; v: string; m?: string } = { ct: { fa }, v };
     applyNumberFormats([cell], formatter, false);
+    expect(cell.m).toBe(expected);
+});
+
+it.each([
+    ["mmmm h:mm", "44255", "March 0:00"],
+    ['yyyy "[h]"', "44255", "2025 [h]"],
+    ["h:mm", "0.5", "12:00"],
+    ["mm:ss", "0.01", "14:24"],
+])("formats %s in a 1904 workbook", (fa, v, expected) => {
+    const cell: { ct: object; v: string; m?: string } = { ct: { fa }, v };
+    applyNumberFormats([cell], formatter, true);
     expect(cell.m).toBe(expected);
 });
 
